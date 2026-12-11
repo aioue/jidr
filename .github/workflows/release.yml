@@ -10,7 +10,9 @@ name: Release
 # the fingerprint dex the Linux job built; CI's `windows-zip` job proves both
 # on every pull request that touches them, and if this job fails the macOS
 # and Linux files and their checksums still ship. Then it
-# bumps the Homebrew cask in AbdurahmanAlmehdi/homebrew-tap and publishes
+# opens the winget-pkgs pull request for Jidr.Jidr with komac (#50, D54; it
+# needs WINGET_TOKEN, and its failure never fails the release), bumps the
+# Homebrew cask in AbdurahmanAlmehdi/homebrew-tap and publishes
 # server.json to the MCP Registry (GitHub OIDC, no secret). Called by release-please.yml when a release
 # PR is merged; run it by hand (Actions › Release › Run workflow) to rebuild
 # the DMG for an existing tag.
@@ -30,6 +32,10 @@ name: Release
 #                                  the cask step is skipped with a warning
 #   CLOUDFLARE_DEPLOY_HOOK         the jidr Pages project's deploy hook URL;
 #                                  rebuilds jidr.ly once the DMG is uploaded
+#   WINGET_TOKEN                   fine-grained token for komac: contents and
+#                                  pull requests write on the owner's fork of
+#                                  microsoft/winget-pkgs; without it the winget
+#                                  job is skipped with a warning
 on:
   workflow_call:
     inputs:
@@ -364,3 +370,42 @@ jobs:
             exit 0
           fi
           curl -fsS -X POST "$HOOK" > /dev/null
+
+  winget:
+    name: winget pull request
+    # Opens the microsoft/winget-pkgs pull request for the MSI with komac
+    # (#50, D54, Q20). It needs the Windows job's MSI on the release, so it
+    # only runs when that job succeeded, and nothing needs it: a failure here
+    # (komac, the token, winget-pkgs validation) leaves the release, the
+    # checksums and the other jobs alone. Inert until the owner has done the
+    # first manual Jidr.Jidr manifest and added WINGET_TOKEN: the step then
+    # warns and exits. winget-pkgs accepts unsigned MSIs, but SmartScreen
+    # reputation checks may add a manual-validation delay to the pull request.
+    needs: windows-x86_64
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - name: komac update Jidr.Jidr
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          # komac is GPL-3.0: run as a tool, never linked or vendored. The
+          # SHA-256 is the digest GitHub publishes for the release asset.
+          KOMAC_VERSION: 2.17.2
+          KOMAC_SHA256: b03b020eec98acfb0b53e284a6e21815b884be33de6785b97e7a120f0e748966
+        run: |
+          if [ -z "$WINGET_TOKEN" ]; then
+            echo "::warning::WINGET_TOKEN is not set; the winget-pkgs pull request was not opened"
+            exit 0
+          fi
+          version="${TAG#v}"
+          # The name xtask writes (msi_name in xtask/src/release.rs).
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/jidr-${version}-x86_64.msi"
+          curl -fsSL -o komac.tar.gz "https://github.com/russellbanks/Komac/releases/download/v${KOMAC_VERSION}/komac-${KOMAC_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${KOMAC_SHA256}  komac.tar.gz" | sha256sum -c -
+          mkdir komac
+          tar -xzf komac.tar.gz -C komac
+          # komac reads the token from GITHUB_TOKEN.
+          GITHUB_TOKEN="$WINGET_TOKEN" ./komac/komac update Jidr.Jidr \
+            --version "$version" --urls "$url" --submit
