@@ -4,11 +4,12 @@ name: Release
 # uploads them, with SHA256SUMS.txt, to that tag's GitHub Release. A Linux job
 # adds the x86_64 tarball, AppImage and .deb (the app, CLI, daemon and MCP;
 # #50, D49, D55) and their .sha256 files to the same release, and adds their
-# checksums to SHA256SUMS.txt. A Windows job adds the unsigned x86_64 preview
-# zip (jidr.exe: CLI, daemon and MCP; #50, D54) and its .sha256, with the
-# helper and the fingerprint dex the Linux job built; it isn't proven until the
-# first release that runs it (this workflow only runs on a tag or by hand), and
-# if it fails the macOS and Linux files and their checksums still ship. Then it
+# checksums to SHA256SUMS.txt. A Windows job adds the unsigned x86_64 CLI
+# zip (jidr.exe: CLI, daemon and MCP) and the unsigned per-user MSI (the app
+# and jidr.exe; #50, D54) with their .sha256 files, built with the helper and
+# the fingerprint dex the Linux job built; CI's `windows-zip` job proves both
+# on every pull request that touches them, and if this job fails the macOS
+# and Linux files and their checksums still ship. Then it
 # bumps the Homebrew cask in AbdurahmanAlmehdi/homebrew-tap and publishes
 # server.json to the MCP Registry (GitHub OIDC, no secret). Called by release-please.yml when a release
 # PR is merged; run it by hand (Actions › Release › Run workflow) to rebuild
@@ -201,9 +202,10 @@ jobs:
           if-no-files-found: error
 
   windows-x86_64:
-    name: Windows x86_64 zip
-    # The preview zip (#50, D54): jidr.exe, the helper and the injector from
-    # the Linux job. Unsigned, so no secret beyond the release upload.
+    name: Windows x86_64 zip and MSI
+    # The CLI zip and the per-user MSI (#50, D54), with the helper and the
+    # injector from the Linux job. WiX v3.14 is on the image (%WIX%).
+    # Unsigned (D54), so no secret beyond the release upload.
     needs: linux-x86_64
     runs-on: windows-latest
     timeout-minutes: 60
@@ -238,7 +240,11 @@ jobs:
       - name: Upload to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ inputs.tag }}" dist/jidr-*-x86_64-pc-windows-msvc.zip dist/*.zip.sha256 --clobber
+        run: |
+          gh release upload "${{ inputs.tag }}" \
+            dist/jidr-*-x86_64-pc-windows-msvc.zip \
+            dist/jidr-*-x86_64.msi \
+            dist/*.sha256 --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: windows-sums
@@ -248,7 +254,7 @@ jobs:
     name: SHA256SUMS.txt
     # The macOS job uploads SHA256SUMS.txt for the DMG and the .mcpb; this
     # adds the Linux packages' lines and, when the Windows job produced them,
-    # the zip's. It waits for the Windows job but runs whether or not it
+    # the zip's and the MSI's. It waits for the Windows job but runs whether or not it
     # succeeded; macOS and Linux must both have succeeded, as before.
     needs: [macos-arm64, linux-x86_64, windows-x86_64]
     if: ${{ !cancelled() && needs.macos-arm64.result == 'success' && needs.linux-x86_64.result == 'success' }}
@@ -273,7 +279,7 @@ jobs:
           if [ -f windows/SHA256SUMS.txt ]; then
             files+=(windows/SHA256SUMS.txt)
           else
-            echo "::warning::no Windows checksums; the Windows zip is not on this release"
+            echo "::warning::no Windows checksums; the Windows zip and MSI are not on this release"
           fi
           sort -u -k2,2 "${files[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt

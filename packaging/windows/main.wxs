@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Jidr's per-user MSI (#50, D54; Q4, Q19 in docs/research/windows-plan.md),
+  built by `cargo xtask release` on Windows with WiX v3.14's candle and light
+  (xtask/src/release.rs, `candle_args`). Every build-machine path and the
+  version come in as candle `-d` variables:
+
+    Version        the MSI ProductVersion, major.minor.build
+    JidrExe        jidr.exe (CLI, daemon and MCP)
+    JidrGuiExe     jidr-gui.exe (the desktop app)
+    Helper         the x86_64 on-device helper (helper\x86_64\jidr-helper)
+    Dex            the fingerprint scenario injector (helper\jidr-fingerprint.dex)
+    LicenseApache  LICENSE-APACHE
+    LicenseGpl     apps/jidr-gui/LICENSE-GPL (the app is GPL-3.0-only, D18)
+    Notice         NOTICE
+    Icon           apps/jidr-gui/assets/windows/jidr.ico (Add/Remove Programs)
+
+  Per-user (no admin prompt): it installs to %LOCALAPPDATA%\Programs\Jidr and
+  adds that folder to the user PATH. Each component's key path is an HKCU
+  registry value and each folder it creates has a RemoveFolder (ICE38, ICE64).
+  Uninstalling stops the daemon first and never touches %LOCALAPPDATA%\Jidr,
+  the data (`jidr uninstall` with its purge option deletes it).
+
+  Keep UpgradeCode: every Jidr MSI must share it so a new one replaces the
+  installed one.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Jidr" Language="1033" Version="$(var.Version)"
+           Manufacturer="Jidr contributors"
+           UpgradeCode="{1E4061D2-2222-42E4-984B-15C195AE1871}">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
+
+    <!-- A rebuild of the same version (a CI build installed over another)
+         replaces the installed one too, so there is never a second entry in
+         Settings › Apps. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Jidr is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="jidr.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="jidr.ico" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="LocalProgramsFolder" Name="Programs">
+          <!-- jidr-gui.exe starts jidr.exe from next to itself, and the
+               daemon looks for helper\ next to jidr.exe
+               (jidr_helper::host::search_dirs). -->
+          <Directory Id="INSTALLFOLDER" Name="Jidr">
+            <Directory Id="HelperFolder" Name="helper">
+              <Directory Id="HelperArchFolder" Name="x86_64" />
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="Binaries" Guid="{44FBD784-4F9B-42AA-8B54-E7C529665652}">
+        <RegistryValue Root="HKCU" Key="Software\Jidr\Installer" Name="Binaries"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <File Id="jidr.exe" Name="jidr.exe" Source="$(var.JidrExe)" />
+        <File Id="jidr_gui.exe" Name="jidr-gui.exe" Source="$(var.JidrGuiExe)" />
+        <File Id="LICENSE_APACHE" Name="LICENSE-APACHE" Source="$(var.LicenseApache)" />
+        <File Id="LICENSE_GPL" Name="LICENSE-GPL" Source="$(var.LicenseGpl)" />
+        <File Id="NOTICE" Name="NOTICE" Source="$(var.Notice)" />
+        <!-- The user PATH (HKCU\Environment), not the system one; removed
+             again on uninstall. -->
+        <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]" Action="set"
+                     Part="last" System="no" Permanent="no" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <!-- Removed only when empty: other per-user apps share it. -->
+        <RemoveFolder Id="RemoveLocalProgramsFolder" Directory="LocalProgramsFolder"
+                      On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="HelperFolder">
+      <Component Id="FingerprintDex" Guid="{69778802-C3BF-4A2C-9979-C6BABF345F59}">
+        <RegistryValue Root="HKCU" Key="Software\Jidr\Installer" Name="FingerprintDex"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <File Id="jidr_fingerprint.dex" Name="jidr-fingerprint.dex" Source="$(var.Dex)" />
+        <RemoveFolder Id="RemoveHelperFolder" Directory="HelperFolder" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="HelperArchFolder">
+      <Component Id="Helper" Guid="{51BAB364-27B4-4008-B8B6-C09BF9E3ECB5}">
+        <RegistryValue Root="HKCU" Key="Software\Jidr\Installer" Name="Helper"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <File Id="jidr_helper" Name="jidr-helper" Source="$(var.Helper)" />
+        <RemoveFolder Id="RemoveHelperArchFolder" Directory="HelperArchFolder"
+                      On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="{26EDE2F0-6E70-4D85-9F4C-D9EE882996C7}">
+        <RegistryValue Root="HKCU" Key="Software\Jidr\Installer" Name="StartMenuShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="JidrShortcut" Name="Jidr" Target="[INSTALLFOLDER]jidr-gui.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- Q19: whenever the product is removed (an uninstall, or the old
+         version's removal during an upgrade), stop the daemon before its
+         files go, so jidr.exe isn't in use. WixQuietExec (WixUtilExtension)
+         runs it without a console window, as the user, like the daemon; a
+         failure (no daemon running) never stops the removal. -->
+    <SetProperty Id="StopDaemon" Value="&quot;[INSTALLFOLDER]jidr.exe&quot; daemon stop"
+                 Sequence="execute" Before="StopDaemon">REMOVE~="ALL"</SetProperty>
+    <CustomAction Id="StopDaemon" BinaryKey="WixCA" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="StopDaemon" Before="RemoveFiles">REMOVE~="ALL"</Custom>
+    </InstallExecuteSequence>
+
+    <Feature Id="Jidr" Title="Jidr" Level="1">
+      <ComponentRef Id="Binaries" />
+      <ComponentRef Id="FingerprintDex" />
+      <ComponentRef Id="Helper" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Product>
+</Wix>

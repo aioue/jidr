@@ -1,7 +1,7 @@
 //! `cargo xtask release`: the macOS release artifacts (Phases 12a and 12b),
 //! or, on x86_64 Linux, the tarball, the AppImage and the `.deb` (#50, D55,
-//! see [`run_linux`]), or, on x86_64 Windows, the preview zip (#50, D54, see
-//! [`run_windows`]).
+//! see [`run_linux`]), or, on x86_64 Windows, the CLI zip and the per-user
+//! MSI (#50, D54, see [`run_windows`]).
 //!
 //! Builds `jidr` and `jidr-gui` in release mode and the arm64 on-device
 //! helper (`cargo xtask helper`, ADR-0003) and the fingerprint scenario
@@ -21,6 +21,7 @@
 //! `--dry-run`, the build is ad-hoc
 //! signed and CI gets a warning (D32).
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -30,12 +31,15 @@ use crate::{cargo, workspace_root};
 
 const USAGE: &str = "\
 usage: cargo xtask release [--dry-run] [--scan] [--out <dir>] [--helper <path>] [--dex <path>]
+                           [--msi-version <version>]
 
-  --dry-run      build and package locally; never sign, even if secrets exist
-  --scan         fail if the artifacts contain Google SDK binaries, system images or Magisk
-  --out DIR      output directory (default: <target>/release-artifacts)
-  --helper PATH  the x86_64 on-device helper to ship instead of building it (Windows only)
-  --dex PATH     the fingerprint injector to ship instead of building it (Windows only)";
+  --dry-run              build and package locally; never sign, even if secrets exist
+  --scan                 fail if the artifacts contain Google SDK binaries, system images or Magisk
+  --out DIR              output directory (default: <target>/release-artifacts)
+  --helper PATH          the x86_64 on-device helper to ship instead of building it (Windows only)
+  --dex PATH             the fingerprint injector to ship instead of building it (Windows only)
+  --msi-version VERSION  the MSI's version instead of the workspace's, e.g. a lower one to
+                         test upgrades (Windows only)";
 
 /// Env var with the Developer ID identity, e.g.
 /// `Developer ID Application: Name (TEAMID)` (Phase 12b).
@@ -48,6 +52,7 @@ struct Options {
     out: Option<PathBuf>,
     helper: Option<PathBuf>,
     dex: Option<PathBuf>,
+    msi_version: Option<String>,
     help: bool,
 }
 
@@ -70,6 +75,10 @@ fn parse_args(args: &[String]) -> Result<Options> {
                 let path = it.next().context("--dex needs a path")?;
                 opts.dex = Some(PathBuf::from(path));
             }
+            "--msi-version" => {
+                let version = it.next().context("--msi-version needs a version")?;
+                opts.msi_version = Some(version.clone());
+            }
             "-h" | "--help" => opts.help = true,
             other => bail!("unknown argument `{other}`\n{USAGE}"),
         }
@@ -77,13 +86,17 @@ fn parse_args(args: &[String]) -> Result<Options> {
     Ok(opts)
 }
 
-/// `--helper` and `--dex` only feed the Windows zip; elsewhere they would be
-/// ignored without a word, so they are an error.
+/// `--helper`, `--dex` and `--msi-version` only feed the Windows zip and
+/// MSI; elsewhere they would be ignored without a word, so they are an error.
 fn windows_only_options(opts: &Options, windows: bool) -> Result<()> {
     if !windows {
-        for (option, set) in [("--helper", &opts.helper), ("--dex", &opts.dex)] {
-            if set.is_some() {
-                bail!("{option} is for the Windows zip only (Windows only)");
+        for (option, set) in [
+            ("--helper", opts.helper.is_some()),
+            ("--dex", opts.dex.is_some()),
+            ("--msi-version", opts.msi_version.is_some()),
+        ] {
+            if set {
+                bail!("{option} is for the Windows zip and MSI only (Windows only)");
             }
         }
     }
@@ -466,24 +479,54 @@ fn assemble_linux(root: &Path, bin: &Path, helper: &Path, dex: &Path, dir: &Path
 /// The Rust target the Windows zip is built for and named after.
 const WINDOWS_TRIPLE: &str = "x86_64-pc-windows-msvc";
 
-/// The PEs the Windows zip may hold, relative to its folder. The only one
-/// today is the CLI (the app comes with the MSI).
-const WINDOWS_OWN_PES: [&str; 1] = ["jidr.exe"];
+/// The PEs the Windows zip and the MSI may hold, relative to their folder.
+/// The zip has only the CLI; the MSI has the app too.
+const WINDOWS_OWN_PES: [&str; 2] = ["jidr.exe", "jidr-gui.exe"];
 
-/// The Windows preview release (#50, D54): `jidr.exe` (CLI, daemon and MCP),
-/// the x86_64 on-device helper, the fingerprint scenario injector, the
-/// licences and a `README.txt`, in
-/// `jidr-<version>-x86_64-pc-windows-msvc.zip` with a `.sha256`;
-/// `SHA256SUMS.txt` lists it. No GUI (it comes with the MSI) and no signing.
+/// The WiX v3 source of the MSI (D54), relative to the workspace.
+const MSI_SOURCE: &str = "packaging/windows/main.wxs";
+
+/// What the MSI installs, relative to its install folder
+/// (`%LOCALAPPDATA%\Programs\Jidr`): the app, the CLI, the helper folder the
+/// daemon looks for next to `jidr.exe` (`jidr_helper::host::search_dirs`)
+/// and the licences (the app is GPL-3.0-only, D18). [`MSI_SOURCE`] names
+/// each.
+const MSI_FILES: [&str; 7] = [
+    "jidr.exe",
+    "jidr-gui.exe",
+    "helper/x86_64/jidr-helper",
+    "helper/jidr-fingerprint.dex",
+    "LICENSE-APACHE",
+    "LICENSE-GPL",
+    "NOTICE",
+];
+
+/// The Windows release (#50, D54), unsigned, from one release build of
+/// `jidr` and `jidr-gui`:
+///
+/// - `jidr-<version>-x86_64-pc-windows-msvc.zip`, the portable CLI:
+///   `jidr.exe` (CLI, daemon and MCP), the x86_64 on-device helper, the
+///   fingerprint scenario injector, the licences and a `README.txt`;
+/// - `jidr-<msi version>-x86_64.msi`, the per-user installer with the app
+///   too ([`MSI_SOURCE`], [`MSI_FILES`]), built with WiX v3.14's `candle`
+///   and `light` and checked through an administrative extract.
+///
+/// Each gets a `.sha256`, and `SHA256SUMS.txt` lists both.
 ///
 /// The helper and the injector are Linux and Android builds: CI passes the
 /// Linux job's files with `--helper` and `--dex`; without them they are
-/// built here, which a Windows host may not manage.
+/// built here, which a Windows host may not manage. `--msi-version` builds
+/// the MSI with another version (CI's upgrade test installs a lower one
+/// first); the zip and the binaries keep the workspace's.
 fn run_windows(opts: &Options) -> Result<()> {
     let root = workspace_root();
     let helper = prebuilt(&root, opts.helper.as_deref(), "--helper")?;
     let dex = prebuilt(&root, opts.dex.as_deref(), "--dex")?;
     let version = workspace_version()?;
+    let msi_version = msi_version(opts.msi_version.as_deref().unwrap_or(&version))?;
+    let (wix, path) = (std::env::var_os("WIX"), std::env::var_os("PATH"));
+    let candle = wix_tool("candle.exe", wix.as_deref(), path.as_deref())?;
+    let light = wix_tool("light.exe", wix.as_deref(), path.as_deref())?;
     let target = target_dir(&root);
     let out = opts
         .out
@@ -494,7 +537,18 @@ fn run_windows(opts: &Options) -> Result<()> {
     refuse_inside_out(&out, dex.as_deref(), "--dex")?;
     println!("xtask: release {version} (Windows) → {}", out.display());
 
-    crate::run(&cargo(), &["build", "--release", "--locked", "-p", "jidr"])?;
+    crate::run(
+        &cargo(),
+        &[
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "jidr",
+            "-p",
+            "jidr-gui",
+        ],
+    )?;
     let bin = target.join("release");
     let helper = match helper {
         Some(path) => path,
@@ -513,37 +567,72 @@ fn run_windows(opts: &Options) -> Result<()> {
         std::fs::remove_dir_all(&out).with_context(|| format!("clearing {}", out.display()))?;
     }
     let staging = out.join("staging");
+    let mut findings = Vec::new();
+
+    // Zip.
     let name = format!("jidr-{version}-{WINDOWS_TRIPLE}");
     let dir = staging.join(&name);
     assemble_windows(&root, &bin, &helper, &dex, &dir, &version)?;
-    let findings = if opts.scan {
-        scan_windows(&dir)?
-    } else {
-        Vec::new()
-    };
+    if opts.scan {
+        findings.extend(scan_windows(&dir)?);
+    }
     let zip = format!("{name}.zip");
     zip_tree(&dir, &name, &out.join(&zip))?;
+
+    // MSI.
+    let msi = msi_name(&msi_version);
+    let wixobj = staging.join("main.wixobj");
+    let inputs = WixInputs {
+        version: &msi_version,
+        bin: &bin,
+        helper: &helper,
+        dex: &dex,
+        root: &root,
+    };
+    run_args(
+        &candle,
+        &candle_args(&inputs, &root.join(MSI_SOURCE), &wixobj)?,
+    )?;
+    run_args(&light, &light_args(&wixobj, &out.join(&msi))?)?;
+    let extract = staging.join("msi");
+    msi_admin_extract(&out.join(&msi), &extract, &staging.join("msi-admin.log"))?;
+    let folder = msi_install_folder(&extract)?;
+    let missing = missing_msi_files(&folder);
+    if !missing.is_empty() {
+        bail!(
+            "{msi} lacks {} (extracted to {})",
+            missing.join(", "),
+            folder.display()
+        );
+    }
+    if opts.scan {
+        findings.extend(scan_msi_extract(&extract, &folder)?);
+    }
     std::fs::remove_dir_all(&staging).ok();
 
-    let sum = sha256_line(&out.join(&zip), &zip)?;
-    std::fs::write(out.join(format!("{zip}.sha256")), &sum)?;
-    std::fs::write(out.join("SHA256SUMS.txt"), &sum)?;
+    let mut sums = String::new();
+    for artifact in [&zip, &msi] {
+        let sum = sha256_line(&out.join(artifact), artifact)?;
+        std::fs::write(out.join(format!("{artifact}.sha256")), &sum)?;
+        sums.push_str(&sum);
+    }
+    std::fs::write(out.join("SHA256SUMS.txt"), &sums)?;
     std::fs::write(out.join("VERSION"), format!("{version}\n"))?;
-    print!("{sum}");
+    print!("{sums}");
 
     if !findings.is_empty() {
         for f in &findings {
             println!("xtask: scan: {}: {}", f.path.display(), f.reason);
         }
         bail!(
-            "{} forbidden file(s) in the Windows zip (Google SDK, system images or Magisk)",
+            "{} forbidden file(s) in the Windows zip or MSI (Google SDK, system images or Magisk)",
             findings.len()
         );
     }
     if opts.scan {
         println!("xtask: scan ok: no Google SDK binaries, system images or Magisk");
     }
-    println!("xtask: release ok: {zip}");
+    println!("xtask: release ok: {zip}, {msi}");
     Ok(())
 }
 
@@ -567,7 +656,7 @@ fn prebuilt(root: &Path, path: Option<&Path>, option: &str) -> Result<Option<Pat
 /// The zip's folder: `jidr.exe`, `helper/x86_64/jidr-helper` and
 /// `helper/jidr-fingerprint.dex` next to it (where the daemon looks,
 /// `jidr_helper::host::search_dirs`), the licences and `README.txt`. There
-/// is no GUI, so no `LICENSE-GPL`.
+/// is no GUI (it comes with the MSI), so no `LICENSE-GPL`.
 fn assemble_windows(
     root: &Path,
     bin: &Path,
@@ -587,12 +676,15 @@ fn assemble_windows(
 }
 
 fn windows_readme(version: &str) -> String {
+    let msi = msi_name(version);
     format!(
-        "Jidr {version} for Windows (preview)\r\n\
+        "Jidr {version} for Windows: the command line\r\n\
          \r\n\
-         jidr.exe is the command line, the daemon and the MCP server. This preview is\r\n\
-         unsigned, so Windows SmartScreen may warn the first time you run it. There\r\n\
-         is no desktop app in this zip yet.\r\n\
+         jidr.exe is the command line, the daemon and the MCP server. For the\r\n\
+         desktop app, install {msi} from the same release instead:\r\n\
+         it has the app and jidr.exe and puts jidr on your PATH, without admin\r\n\
+         rights. Both are unsigned, so Windows SmartScreen may warn the first\r\n\
+         time; check them against SHA256SUMS.txt.\r\n\
          \r\n\
          Install: unzip this folder anywhere and put it on your PATH, then run\r\n\
          `jidr doctor`.\r\n\
@@ -606,9 +698,227 @@ fn windows_readme(version: &str) -> String {
     )
 }
 
-/// [`scan_linux`] for the Windows zip: `jidr.exe` is the one PE let through.
+/// [`scan_linux`] for the Windows zip's folder: `jidr.exe` and
+/// `jidr-gui.exe` are the only PEs let through, and only at its top.
 fn scan_windows(dir: &Path) -> Result<Vec<Finding>> {
     scan_linux(dir, &WINDOWS_OWN_PES)
+}
+
+/// [`scan_tree`] over the MSI's administrative extract: `jidr.exe` and
+/// `jidr-gui.exe` are let through only in `folder`, the install folder
+/// ([`msi_install_folder`]). The extract also holds a copy of the MSI.
+fn scan_msi_extract(extract: &Path, folder: &Path) -> Result<Vec<Finding>> {
+    let own: Vec<PathBuf> = WINDOWS_OWN_PES.iter().map(|p| folder.join(p)).collect();
+    Ok(scan_tree(extract)?
+        .into_iter()
+        .filter(|f| !own.contains(&f.path))
+        .collect())
+}
+
+/// The install folder inside the MSI's administrative extract: the one
+/// folder holding `jidr.exe` (where it sits depends on how `msiexec /a` lays
+/// out `LocalAppDataFolder`). Two `jidr.exe` are an error.
+fn msi_install_folder(extract: &Path) -> Result<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![extract.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+            let e = e?;
+            let kind = e.file_type()?;
+            if kind.is_dir() {
+                stack.push(e.path());
+            } else if kind.is_file() && e.file_name().eq_ignore_ascii_case("jidr.exe") {
+                found.push(dir.clone());
+            }
+        }
+    }
+    match found.as_slice() {
+        [folder] => Ok(folder.clone()),
+        [] => bail!("the MSI's extract {} has no jidr.exe", extract.display()),
+        _ => bail!(
+            "the MSI's extract {} has jidr.exe in {} folders",
+            extract.display(),
+            found.len()
+        ),
+    }
+}
+
+/// The entries of [`MSI_FILES`] that `folder` lacks.
+fn missing_msi_files(folder: &Path) -> Vec<&'static str> {
+    MSI_FILES
+        .iter()
+        .copied()
+        .filter(|f| !folder.join(f).is_file())
+        .collect()
+}
+
+/// The MSI's file name.
+fn msi_name(version: &str) -> String {
+    format!("jidr-{version}-x86_64.msi")
+}
+
+/// `version` as Windows Installer's `ProductVersion` wants it: three numbers,
+/// `major.minor.build`, at most 255.255.65535. A pre-release or build suffix
+/// (`0.12.0-rc.1`) is refused: Windows Installer has no such versions, and
+/// dropping it would make an upgrade to the final release a no-op.
+fn msi_version(version: &str) -> Result<String> {
+    let parts: Vec<&str> = version.split('.').collect();
+    let plain = parts.len() == 3
+        && parts.iter().zip([255u32, 255, 65535]).all(|(p, max)| {
+            p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u32>().is_ok_and(|n| n <= max)
+        });
+    if !plain {
+        bail!(
+            "the MSI needs a version of three numbers, major.minor.build (at most 255.255.65535), not `{version}`: Windows Installer has no pre-release versions"
+        );
+    }
+    Ok(version.to_owned())
+}
+
+/// WiX's `candle.exe` or `light.exe` (`tool`): in `<WIX>bin`, where the WiX
+/// v3 installer puts them and sets `WIX` (as on GitHub's `windows-latest`),
+/// else on `PATH`.
+fn wix_tool(tool: &str, wix: Option<&OsStr>, path: Option<&OsStr>) -> Result<PathBuf> {
+    let in_wix = wix.map(|w| PathBuf::from(w).join("bin").join(tool));
+    let on_path: Vec<PathBuf> = path
+        .map(|p| std::env::split_paths(p).map(|d| d.join(tool)).collect())
+        .unwrap_or_default();
+    in_wix
+        .into_iter()
+        .chain(on_path)
+        .find(|p| p.is_file())
+        .with_context(|| {
+            format!(
+                "{tool} not found: the MSI needs the WiX Toolset v3.14 (its installer sets %WIX%), or its bin folder on PATH"
+            )
+        })
+}
+
+/// What [`MSI_SOURCE`] is built from. Every build-machine path reaches it
+/// as a candle `-d` variable, so the source names none.
+struct WixInputs<'a> {
+    /// The MSI version ([`msi_version`]).
+    version: &'a str,
+    /// The release build's folder, with `jidr.exe` and `jidr-gui.exe`.
+    bin: &'a Path,
+    helper: &'a Path,
+    dex: &'a Path,
+    /// The workspace: the licences and the icon.
+    root: &'a Path,
+}
+
+/// The `-d` variables [`MSI_SOURCE`] uses, in order.
+fn wix_defines(i: &WixInputs) -> Result<Vec<(&'static str, String)>> {
+    Ok(vec![
+        ("Version", i.version.to_owned()),
+        ("JidrExe", path_str(&i.bin.join("jidr.exe"))?),
+        ("JidrGuiExe", path_str(&i.bin.join("jidr-gui.exe"))?),
+        ("Helper", path_str(i.helper)?),
+        ("Dex", path_str(i.dex)?),
+        ("LicenseApache", path_str(&i.root.join("LICENSE-APACHE"))?),
+        (
+            "LicenseGpl",
+            path_str(&i.root.join("apps/jidr-gui/LICENSE-GPL"))?,
+        ),
+        ("Notice", path_str(&i.root.join("NOTICE"))?),
+        (
+            "Icon",
+            path_str(&i.root.join("apps/jidr-gui/assets/windows/jidr.ico"))?,
+        ),
+    ])
+}
+
+/// `candle.exe`'s arguments: compile `wxs` to `obj` for x64, with
+/// [`wix_defines`] and WixUtilExtension (the quiet `daemon stop`, Q19).
+fn candle_args(i: &WixInputs, wxs: &Path, obj: &Path) -> Result<Vec<String>> {
+    let mut args: Vec<String> = ["-nologo", "-arch", "x64", "-ext", "WixUtilExtension"]
+        .map(String::from)
+        .into();
+    for (name, value) in wix_defines(i)? {
+        args.push(format!("-d{name}={value}"));
+    }
+    args.extend(["-out".into(), path_str(obj)?, path_str(wxs)?]);
+    Ok(args)
+}
+
+/// `light.exe`'s arguments: link `obj` into `msi`, with the ICE validation
+/// on, no `.wixpdb`, and ICE61 off: [`MSI_SOURCE`]'s `MajorUpgrade` lets an
+/// MSI replace an installed one of the same version on purpose (a rebuild
+/// installed over the last one leaves one entry in Settings › Apps), which
+/// ICE61 always warns about.
+fn light_args(obj: &Path, msi: &Path) -> Result<Vec<String>> {
+    let mut args: Vec<String> = [
+        "-nologo",
+        "-ext",
+        "WixUtilExtension",
+        "-spdb",
+        "-sice:ICE61",
+    ]
+    .map(String::from)
+    .into();
+    args.extend(["-out".into(), path_str(msi)?, path_str(obj)?]);
+    Ok(args)
+}
+
+/// Runs `program` with `args`, failing on a non-zero exit.
+fn run_args(program: &Path, args: &[String]) -> Result<()> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    crate::run(&path_str(program)?, &args)
+}
+
+/// `msiexec`'s arguments for an administrative extract of `msi` into
+/// `target`, logged to `log`, already quoted: `msiexec` reads
+/// `PROPERTY="value"` itself, which the standard argument quoting would
+/// break when a path has a space.
+fn msiexec_admin_args(msi: &Path, target: &Path, log: &Path) -> Result<Vec<String>> {
+    let quoted = |p: &Path| -> Result<String> {
+        let s = path_str(p)?;
+        if s.contains('"') {
+            bail!("a path for msiexec can't hold a double quote: {s}");
+        }
+        Ok(format!("\"{s}\""))
+    };
+    Ok(vec![
+        "/a".into(),
+        quoted(msi)?,
+        "/qn".into(),
+        format!("TARGETDIR={}", quoted(target)?),
+        "/l*v".into(),
+        quoted(log)?,
+    ])
+}
+
+/// Extracts `msi` into `target` (`msiexec /a`): files only, nothing is
+/// installed and nothing runs.
+fn msi_admin_extract(msi: &Path, target: &Path, log: &Path) -> Result<()> {
+    let args = msiexec_admin_args(msi, target, log)?;
+    println!("xtask: $ msiexec {}", args.join(" "));
+    let status = msiexec(&args)?;
+    if !status.success() {
+        bail!(
+            "`msiexec /a` failed with {status}; its log is {}",
+            log.display()
+        );
+    }
+    Ok(())
+}
+
+/// Runs `msiexec` with arguments that are already quoted
+/// ([`msiexec_admin_args`]). `Command::status` waits for it even though it
+/// is a GUI program.
+#[cfg(windows)]
+fn msiexec(args: &[String]) -> Result<std::process::ExitStatus> {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("msiexec");
+    for a in args {
+        cmd.raw_arg(a);
+    }
+    cmd.status().context("running msiexec")
+}
+
+#[cfg(not(windows))]
+fn msiexec(_args: &[String]) -> Result<std::process::ExitStatus> {
+    bail!("the MSI is built and checked on Windows only")
 }
 
 /// Writes the regular files under `dir` to a zip as `<top>/<relative path>`,
@@ -1349,12 +1659,16 @@ mod tests {
                 out: Some(PathBuf::from("dist")),
                 helper: None,
                 dex: None,
+                msi_version: None,
                 help: false
             }
         );
         let o = parse_args(&args(&["--helper", "h/jidr-helper", "--dex", "d.dex"])).unwrap();
         assert_eq!(o.helper, Some(PathBuf::from("h/jidr-helper")));
         assert_eq!(o.dex, Some(PathBuf::from("d.dex")));
+        let o = parse_args(&args(&["--msi-version", "0.0.1"])).unwrap();
+        assert_eq!(o.msi_version.as_deref(), Some("0.0.1"));
+        assert!(parse_args(&args(&["--msi-version"])).is_err());
         assert!(parse_args(&args(&["--helper"])).is_err());
         assert!(parse_args(&args(&["--dex"])).is_err());
         assert!(parse_args(&args(&["--out"])).is_err());
@@ -1375,6 +1689,13 @@ mod tests {
         assert!(err.to_string().contains("--dex"), "{err}");
         assert!(windows_only_options(&opts(None, None), false).is_ok());
         assert!(windows_only_options(&opts(Some("h"), Some("d")), true).is_ok());
+        let msi = Options {
+            msi_version: Some("0.0.1".into()),
+            ..Options::default()
+        };
+        let err = windows_only_options(&msi, false).unwrap_err();
+        assert!(err.to_string().contains("--msi-version"), "{err}");
+        assert!(windows_only_options(&msi, true).is_ok());
     }
 
     #[test]
@@ -1637,7 +1958,9 @@ mod tests {
             );
         }
         assert_eq!(names.len(), 6, "{names:?}");
-        assert!(readme.contains("Jidr 0.1.0 for Windows (preview)"));
+        assert!(readme.contains("Jidr 0.1.0 for Windows: the command line"));
+        assert!(readme.contains("jidr-0.1.0-x86_64.msi"), "{readme}");
+        assert!(!readme.to_lowercase().contains("preview"), "{readme}");
         assert!(
             line.ends_with("  x.zip\n") && line.len() == 64 + 2 + 5 + 1,
             "{line}"
@@ -1712,5 +2035,263 @@ mod tests {
         assert!(render_version("@VERSION@", "0.1.0<x>", "t").is_err());
         let manifest = include_str!("../../packaging/mcp/manifest.json");
         assert!(render_version(manifest, "0.1.0", "manifest.json").is_ok());
+    }
+
+    #[test]
+    fn msi_versions_are_three_plain_numbers() {
+        for v in ["0.11.0", "1.2.3", "0.0.1", "255.255.65535"] {
+            assert_eq!(msi_version(v).unwrap(), v);
+        }
+        for v in [
+            "0.12.0-rc.1",
+            "1.2.3+build",
+            "1.2",
+            "1.2.3.4",
+            "",
+            "256.0.0",
+            "0.256.0",
+            "0.0.65536",
+            "+1.2.3",
+            "a.b.c",
+        ] {
+            let err = msi_version(v).unwrap_err();
+            assert!(err.to_string().contains("major.minor.build"), "{v}: {err}");
+        }
+        assert_eq!(msi_name("0.11.0"), "jidr-0.11.0-x86_64.msi");
+    }
+
+    /// The MSI (#50, D54): `main.wxs` uses exactly the `-d` variables
+    /// `candle_args` defines and names no build-machine path; it is
+    /// per-user, on the user PATH, upgrades in place and stops the daemon
+    /// before removing files (Q4, Q19); every `MSI_FILES` entry is in it.
+    #[test]
+    fn the_msi_is_built_from_main_wxs_with_every_variable_defined() {
+        let root = workspace_root();
+        let wxs = std::fs::read_to_string(root.join(MSI_SOURCE)).unwrap();
+        let inputs = WixInputs {
+            version: "0.11.0",
+            bin: Path::new("/w/target/release"),
+            helper: Path::new("/w/h/jidr-helper"),
+            dex: Path::new("/w/h/jidr-fingerprint.dex"),
+            root: Path::new("/w"),
+        };
+        let obj = Path::new("/w/dist/staging/main.wixobj");
+        let source = Path::new("/w/packaging/windows/main.wxs");
+        let args = candle_args(&inputs, source, obj).unwrap();
+        assert_eq!(
+            args[..5],
+            ["-nologo", "-arch", "x64", "-ext", "WixUtilExtension"]
+        );
+        assert_eq!(
+            args[args.len() - 3..],
+            [
+                "-out",
+                "/w/dist/staging/main.wixobj",
+                "/w/packaging/windows/main.wxs"
+            ]
+        );
+        assert!(args.contains(&"-dVersion=0.11.0".to_owned()), "{args:?}");
+        // Joined the host's way (`\` on Windows).
+        let gui = Path::new("/w/target/release").join("jidr-gui.exe");
+        let icon = Path::new("/w").join("apps/jidr-gui/assets/windows/jidr.ico");
+        for define in [
+            format!("-dJidrGuiExe={}", gui.display()),
+            format!("-dIcon={}", icon.display()),
+        ] {
+            assert!(args.contains(&define), "{define}: {args:?}");
+        }
+        // The files the defines name exist in the workspace.
+        for (name, value) in wix_defines(&WixInputs {
+            root: &root,
+            ..inputs
+        })
+        .unwrap()
+        {
+            if ["LicenseApache", "LicenseGpl", "Notice", "Icon"].contains(&name) {
+                assert!(Path::new(&value).is_file(), "{name}: {value}");
+            }
+        }
+
+        let defined: std::collections::BTreeSet<String> = args
+            .iter()
+            .filter_map(|a| a.strip_prefix("-d"))
+            .filter_map(|a| a.split_once('=').map(|(k, _)| k.to_owned()))
+            .collect();
+        let used: std::collections::BTreeSet<String> = wxs
+            .split("$(var.")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(')').map(|(k, _)| k.to_owned()))
+            .collect();
+        assert_eq!(defined, used);
+
+        for needle in [
+            r#"InstallScope="perUser""#,
+            r#"<Directory Id="LocalAppDataFolder">"#,
+            r#"Name="Programs""#,
+            r#"<Directory Id="INSTALLFOLDER" Name="Jidr">"#,
+            r#"Root="HKCU""#,
+            r#"System="no""#,
+            r#"Part="last""#,
+            r#"Permanent="no""#,
+            r#"<Shortcut Id="JidrShortcut" Name="Jidr" Target="[INSTALLFOLDER]jidr-gui.exe""#,
+            r#"<Property Id="ARPPRODUCTICON" Value="jidr.ico" />"#,
+            "<MajorUpgrade",
+            "DowngradeErrorMessage=",
+            r#"&quot;[INSTALLFOLDER]jidr.exe&quot; daemon stop"#,
+            r#"Execute="deferred" Impersonate="yes" Return="ignore""#,
+            r#"<Custom Action="StopDaemon" Before="RemoveFiles">REMOVE~="ALL"</Custom>"#,
+        ] {
+            assert!(wxs.contains(needle), "main.wxs lacks {needle}");
+        }
+        // Every folder it creates under the profile has a RemoveFolder (ICE64).
+        for dir in [
+            "INSTALLFOLDER",
+            "LocalProgramsFolder",
+            "HelperFolder",
+            "HelperArchFolder",
+        ] {
+            assert!(
+                wxs.contains(&format!(r#"Directory="{dir}""#)),
+                "no RemoveFolder for {dir}"
+            );
+        }
+        // A fixed, braced UpgradeCode.
+        let code = wxs
+            .split("UpgradeCode=\"")
+            .nth(1)
+            .and_then(|r| r.split_once('"'))
+            .map(|(c, _)| c)
+            .unwrap();
+        assert!(
+            code.len() == 38 && code.starts_with('{') && code.ends_with('}'),
+            "{code}"
+        );
+        // No build-machine paths.
+        for bad in [":\\", "C:/", "/Users/", "/home/", "target\\release"] {
+            assert!(!wxs.contains(bad), "main.wxs names a build path ({bad})");
+        }
+        for file in MSI_FILES {
+            let name = file.rsplit('/').next().unwrap();
+            assert!(wxs.contains(&format!(r#"Name="{name}""#)), "{file}");
+        }
+
+        let light = light_args(obj, Path::new("/w/dist/jidr-0.11.0-x86_64.msi")).unwrap();
+        assert_eq!(
+            light,
+            [
+                "-nologo",
+                "-ext",
+                "WixUtilExtension",
+                "-spdb",
+                "-sice:ICE61",
+                "-out",
+                "/w/dist/jidr-0.11.0-x86_64.msi",
+                "/w/dist/staging/main.wixobj",
+            ]
+        );
+    }
+
+    #[test]
+    fn wix_tools_come_from_wix_then_path() {
+        let tmp = std::env::temp_dir().join(format!("jidr-wix-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let wix = tmp.join("WiX Toolset v3.14");
+        let on_path = tmp.join("tools");
+        std::fs::create_dir_all(wix.join("bin")).unwrap();
+        std::fs::create_dir_all(&on_path).unwrap();
+        std::fs::write(wix.join("bin/candle.exe"), b"MZ").unwrap();
+        std::fs::write(on_path.join("candle.exe"), b"MZ").unwrap();
+        std::fs::write(on_path.join("light.exe"), b"MZ").unwrap();
+        let path = std::env::join_paths([tmp.join("nothing"), on_path.clone()]).unwrap();
+
+        let candle = wix_tool("candle.exe", Some(wix.as_os_str()), Some(&path));
+        let light = wix_tool("light.exe", Some(wix.as_os_str()), Some(&path));
+        let no_wix = wix_tool("candle.exe", None, Some(&path));
+        let none = wix_tool("candle.exe", None, None);
+        std::fs::remove_dir_all(&tmp).unwrap();
+        assert_eq!(candle.unwrap(), wix.join("bin/candle.exe"));
+        assert_eq!(light.unwrap(), on_path.join("light.exe"));
+        assert_eq!(no_wix.unwrap(), on_path.join("candle.exe"));
+        let err = none.unwrap_err().to_string();
+        assert!(
+            err.contains("candle.exe") && err.contains("WiX Toolset v3.14"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn msiexec_admin_args_are_quoted() {
+        let args = msiexec_admin_args(
+            Path::new("/w/my dist/jidr-0.11.0-x86_64.msi"),
+            Path::new("/w/my dist/staging/msi"),
+            Path::new("/w/my dist/staging/msi-admin.log"),
+        )
+        .unwrap();
+        assert_eq!(
+            args,
+            [
+                "/a",
+                "\"/w/my dist/jidr-0.11.0-x86_64.msi\"",
+                "/qn",
+                "TARGETDIR=\"/w/my dist/staging/msi\"",
+                "/l*v",
+                "\"/w/my dist/staging/msi-admin.log\"",
+            ]
+        );
+        assert!(msiexec_admin_args(Path::new("a\"b"), Path::new("t"), Path::new("l")).is_err());
+    }
+
+    /// The MSI's administrative extract: the install folder is found, its
+    /// files are complete, and `jidr.exe` / `jidr-gui.exe` pass only there.
+    #[test]
+    fn msi_extract_is_checked_and_scanned() {
+        let tmp = std::env::temp_dir().join(format!("jidr-msi-extract-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let folder = tmp.join("LocalAppDataFolder/Programs/Jidr");
+        std::fs::create_dir_all(folder.join("helper/x86_64")).unwrap();
+        std::fs::write(folder.join("jidr.exe"), b"MZ\x90\0").unwrap();
+        std::fs::write(folder.join("jidr-gui.exe"), b"MZ\x90\0").unwrap();
+        std::fs::write(folder.join("helper/x86_64/jidr-helper"), b"\x7fELF\x02").unwrap();
+        std::fs::write(folder.join("helper/jidr-fingerprint.dex"), b"dex\n035").unwrap();
+        for name in ["LICENSE-APACHE", "LICENSE-GPL", "NOTICE"] {
+            std::fs::write(folder.join(name), b"text").unwrap();
+        }
+        // The admin image keeps a copy of the MSI (an OLE compound file).
+        std::fs::write(
+            tmp.join("jidr-0.11.0-x86_64.msi"),
+            [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1],
+        )
+        .unwrap();
+
+        let found = msi_install_folder(&tmp).unwrap();
+        let missing = missing_msi_files(&found);
+        let clean = scan_msi_extract(&tmp, &found).unwrap();
+
+        std::fs::create_dir_all(tmp.join("Other")).unwrap();
+        std::fs::write(tmp.join("Other/jidr-gui.exe"), b"MZ\x90\0").unwrap();
+        std::fs::write(folder.join("extra.dll"), b"MZ\x90\0").unwrap();
+        let dirty = scan_msi_extract(&tmp, &found).unwrap();
+        std::fs::remove_file(folder.join("NOTICE")).unwrap();
+        let missing_notice = missing_msi_files(&found);
+        std::fs::write(tmp.join("Other/jidr.exe"), b"MZ\x90\0").unwrap();
+        let two = msi_install_folder(&tmp);
+        std::fs::remove_dir_all(&tmp).unwrap();
+
+        assert_eq!(found, folder);
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(clean.is_empty(), "{clean:?}");
+        let paths: Vec<_> = dirty
+            .iter()
+            .map(|f| f.path.strip_prefix(&tmp).unwrap().to_path_buf())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("LocalAppDataFolder/Programs/Jidr/extra.dll"),
+                PathBuf::from("Other/jidr-gui.exe"),
+            ]
+        );
+        assert_eq!(missing_notice, ["NOTICE"]);
+        assert!(two.unwrap_err().to_string().contains("2 folders"));
     }
 }
