@@ -41,11 +41,11 @@ const label = { yes: "Yes", partly: "Partly", planned: "Planned", no: "No" };
 
 const faq: [string, string][] = [
   ["Is Jidr free?", "Yes. Jidr is free and open source, with no paid tier and no account. The desktop app is GPL-3.0-only and everything else is Apache-2.0. Sponsorships fund the work."],
-  ["Does Jidr run on Windows or Linux?", "Partly. Jidr runs on macOS 14 or later on Apple Silicon and on x86_64 Linux with KVM, where the desktop app comes as an AppImage, a .deb or a tarball. On x86_64 Windows 11 there is a preview of the command line, the daemon and the MCP server as a zip on GitHub releases (from the first release after Windows support landed; check the release's assets); there is no desktop app there yet, so for the app on Windows Genymotion Desktop is the option today."],
+  ["Does Jidr run on Windows or Linux?", "Yes, with limits. Jidr runs on macOS 14 or later on Apple Silicon and on x86_64 Linux with KVM, where the desktop app comes as an AppImage, a .deb or a tarball. On x86_64 Windows 11 the desktop app, the command line, the daemon and the MCP server come in an unsigned per-user MSI on GitHub releases (from the first release after the installer landed; check the release's assets), and a CLI-only zip is there too. Windows 11 is the tested version; Windows 10 22H2 is untested."],
   ["Which Android images does Jidr use?", "Google's official Android Emulator system images (API 29 to 37, arm64), downloaded on your Mac under the Android SDK License. Jidr runs them with the AOSP emulator and never modifies Android Studio's SDK."],
   ["Can Jidr root a device like Genymotion's root toggle?", "Yes, two ways: Shell root (adb root) on images that allow it, and Full root, which patches Magisk into a per-device copy of the ramdisk and verifies it with su -c id. Both revert in one step."],
   ["Can I use Jidr in CI or from an AI agent?", "Yes. Every action is a jidr CLI command with --json output and stable exit codes, and jidr mcp is an MCP server that lets Claude and other agents see and drive a device."],
-  ["What does Genymotion do that Jidr doesn't?", "Today: the desktop app on Windows, operator and SIM identity, IMEI changes, disk I/O limits, gamepad passthrough, Device Link and file-based camera injection. Most of these are planned; the issue links in the table track them."],
+  ["What does Genymotion do that Jidr doesn't?", "Today: a signed Windows installer (Jidr's MSI is unsigned), operator and SIM identity, IMEI changes, disk I/O limits, gamepad passthrough, Device Link and file-based camera injection. Most of these are planned; the issue links in the table track them."],
 ];
 const faqLd = {
   "@context": "https://schema.org",
@@ -84,7 +84,7 @@ const description =
             </div>
             <div class="feat">
               <h4 aria-level="3">Choose Genymotion if</h4>
-              <p>You need the desktop app on Windows, cloud devices, commercial support, or one of the features Jidr hasn't built yet: operator and SIM identity, IMEI changes, disk I/O limits, gamepad or Device Link.</p>
+              <p>You need a signed Windows installer, a tested Windows 10 setup, cloud devices, commercial support, or one of the features Jidr hasn't built yet: operator and SIM identity, IMEI changes, disk I/O limits, gamepad or Device Link.</p>
             </div>
           </div>
         </section>
@@ -111,7 +111,7 @@ const description =
                     </td>
                   </tr>
                 ))}
-                <tr><td>Platforms</td><td><span class="paid">Windows, macOS, Linux</span></td><td><span class="paid">macOS 14+ on Apple Silicon; Linux x86_64; Windows x86_64 (command line, preview)</span></td></tr>
+                <tr><td>Platforms</td><td><span class="paid">Windows, macOS, Linux</span></td><td><span class="paid">macOS 14+ on Apple Silicon; Linux x86_64; Windows 11 x86_64 (MSI)</span></td></tr>
                 <tr><td>Licence</td><td><span class="paid">Proprietary</span></td><td><span class="paid">Open source (Apache-2.0, app GPL-3.0)</span></td></tr>
                 <tr><td>Price</td><td><span class="paid">Free tier and paid plans</span></td><td><span class="yes"><Icon name="check" class="ic i14" />Free</span></td></tr>
               </tbody>

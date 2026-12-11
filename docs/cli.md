@@ -74,9 +74,9 @@ jidr device start Phone
 
 **MCP.** Add Jidr to Claude Code with `claude mcp add jidr -- jidr mcp` (or the full path, `~/.local/bin/jidr`, if Claude Code doesn't see your `PATH`). The `.mcpb` bundle for Claude Desktop is macOS-only, since Claude Desktop has no official Linux build. See [mcp.md](mcp.md).
 
-## Windows (preview)
+## Windows
 
-On x86_64 Windows, Jidr ships `jidr.exe`: the CLI, the daemon and the MCP server (D54). There is no desktop app, installer or winget package yet. The zip is unsigned and marked preview. GitHub releases carry it from the first release after Windows support landed; check the release's assets for the `x86_64-pc-windows-msvc` zip. Everything in the Quick start above works the same way.
+On x86_64 Windows, Jidr ships as an unsigned per-user MSI and as a zip (D54). The MSI, `jidr-<version>-x86_64.msi`, holds the desktop app `jidr-gui.exe`, `jidr.exe` (the CLI, the daemon and the MCP server), the on-device helper and the licences. The zip, `jidr-<version>-x86_64-pc-windows-msvc.zip`, is for a CLI-only install. GitHub releases carry the MSI from the first release after the installer landed; check the release's assets. winget is coming, but not available yet. Everything in the Quick start above works the same way.
 
 You need:
 
@@ -85,7 +85,27 @@ You need:
 - about 10 GB of free disk space for the SDK and one system image;
 - for USB phones, the maker's USB driver.
 
-The [latest release](https://github.com/jidr-dev/jidr/releases/latest) has `jidr-<version>-x86_64-pc-windows-msvc.zip` and its `.sha256`. In PowerShell:
+### The MSI
+
+The [latest release](https://github.com/jidr-dev/jidr/releases/latest) has `jidr-<version>-x86_64.msi` and its `.sha256` (both are also in `SHA256SUMS.txt`). In PowerShell:
+
+```powershell
+$version = "X.Y.Z"   # the latest release, without the v
+$name = "jidr-$version-x86_64.msi"
+Invoke-WebRequest "https://github.com/jidr-dev/jidr/releases/download/v$version/$name" -OutFile $name
+Invoke-WebRequest "https://github.com/jidr-dev/jidr/releases/download/v$version/$name.sha256" -OutFile "$name.sha256"
+Get-FileHash $name -Algorithm SHA256   # compare with the .sha256 file
+```
+
+Then double-click the MSI, or run `msiexec /i $name`. It installs without administrator rights to `%LOCALAPPDATA%\Programs\Jidr`, adds that folder to your user `PATH` (open a new terminal, then `jidr --version` and `jidr doctor`) and adds a "Jidr" shortcut to the Start menu that opens the app. `jidr.exe` and its `helper\` folder stay together there: the daemon finds the on-device helper next to it.
+
+The MSI isn't signed, so SmartScreen may say "Windows protected your PC". Check the `.sha256` first, then choose "More info", then "Run anyway".
+
+To upgrade, install a newer MSI: it replaces the old version in place and leaves one entry in Settings › Apps (it refuses to install an older version over a newer one). To uninstall, use Settings › Apps (or `msiexec /x <the MSI>`): it stops the daemon first, removes the program files, the `PATH` entry and the shortcut, and keeps `%LOCALAPPDATA%\Jidr` (devices, the SDK, caches and logs). To remove those too, run `jidr uninstall --purge` before you remove the app: it stops devices and the daemon, removes Jidr's MCP entries, caches and logs, and deletes devices and the private SDK (see `uninstall` below).
+
+### The zip
+
+For a command-line-only install, take `jidr-<version>-x86_64-pc-windows-msvc.zip` (it has a `.sha256`) from the same release. In PowerShell:
 
 ```powershell
 $version = "X.Y.Z"   # the latest release, without the v
@@ -106,7 +126,7 @@ jidr doctor
 
 `jidr.exe` and its `helper\` folder must stay together in `$HOME\Jidr\bin`: the daemon finds the on-device helper in `helper\` next to it. To upgrade, run the same steps with the new version: they overwrite the files in that folder and add nothing to `Path` twice, so the new version is the one that runs. Stop the daemon first (`jidr daemon stop`; devices keep running), because Windows won't overwrite a running `jidr.exe`. A daemon of the old version that is still running is reported by the next command, and `--restart-stale` replaces it. The path to `jidr.exe` stays `C:\Users\<you>\Jidr\bin\jidr.exe` across upgrades.
 
-The zip isn't signed, so SmartScreen may say "Windows protected your PC" the first time `jidr.exe` runs. Choose "More info", then "Run anyway", or check the `.sha256` first as above.
+The zip isn't signed either, so SmartScreen may say "Windows protected your PC" the first time `jidr.exe` runs. Choose "More info", then "Run anyway", or check the `.sha256` first as above.
 
 **Hypervisor.** The emulator needs the Windows Hypervisor Platform. `jidr doctor` and `jidr sdk status` report `"hypervisor": true` once it works, or say what to fix in `hypervisor_problem`. Jidr never changes Windows settings for you.
 

@@ -54,15 +54,15 @@ On x86_64 Linux with KVM, Jidr ships the desktop app and the `jidr` binary (the 
 
 The app uses your desktop's title bar and shortcuts with Ctrl. Screen recordings are WebM and stop at 180 s, the emulator's limit. [docs/cli.md](docs/cli.md#linux) has the steps, the KVM setup and what differs from the Mac. iOS simulators need a Mac with Xcode.
 
-### Windows (preview)
+### Windows
 
-On Windows 11 on x64, Jidr ships the CLI, the daemon and the MCP server as one `jidr.exe`. There is no released desktop app, installer or winget package for Windows yet (CI builds the app as a `windows-app-preview` artifact, not part of a release), and the zip is unsigned, so Windows SmartScreen may warn the first time you run it. It's a preview: GitHub releases carry the Windows zip from the first release after Windows support landed, so check the release's assets. You need:
+On Windows 11 on x64, the release carries an installer: an unsigned per-user MSI, `jidr-<version>-x86_64.msi` (it has a `.sha256`, and is in `SHA256SUMS.txt`). It holds the desktop app (`jidr-gui.exe`), `jidr.exe` (the CLI, the daemon and the MCP server), the on-device helper and the licences. It needs no admin rights: it installs to `%LOCALAPPDATA%\Programs\Jidr`, adds that folder to your user `PATH` (a new terminal sees `jidr`) and adds a "Jidr" shortcut to the Start menu. GitHub releases carry the MSI from the first release after the installer landed, so check the release's assets. You need:
 
 - Windows 11 on x64 (Windows 10 22H2 isn't blocked, but it's untested);
 - the Windows Hypervisor Platform turned on in Windows Features, and virtualization turned on in the BIOS/UEFI;
 - for USB phones, the maker's USB driver.
 
-From the [latest release](https://github.com/jidr-dev/jidr/releases/latest), take `jidr-<version>-x86_64-pc-windows-msvc.zip` (it has a `.sha256`), unzip it, and put its folder on your `PATH`. Then run `jidr doctor` to check the hypervisor. [docs/cli.md](docs/cli.md#windows-preview) has the steps and what differs from the Mac. iOS simulators need a Mac with Xcode.
+From the [latest release](https://github.com/jidr-dev/jidr/releases/latest), take the MSI, check it against its `.sha256`, and double-click it. The MSI is unsigned, so Windows SmartScreen may say "Windows protected your PC": choose "More info", then "Run anyway". A newer MSI upgrades Jidr in place. To remove it, use Settings › Apps (it stops the daemon first); your devices, SDK, caches and logs in `%LOCALAPPDATA%\Jidr` stay. winget is coming, but not available yet. For a command-line-only install there is still the zip, `jidr-<version>-x86_64-pc-windows-msvc.zip`. Run `jidr doctor` to check the hypervisor. [docs/cli.md](docs/cli.md#windows) has the steps and what differs from the Mac. iOS simulators need a Mac with Xcode.
 
 ## Quick start (CLI)
 
