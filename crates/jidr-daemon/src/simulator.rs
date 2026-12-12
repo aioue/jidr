@@ -1821,7 +1821,7 @@ impl SimulatorProvider {
             recs.insert(s.udid.clone(), stop.clone());
         }
         let result = async {
-            let mut child = simctl.record(&s.udid, &path)?;
+            let mut child = simctl.record(&s.udid, &path).await?;
             ctx.report(None, "Recording");
             let started = tokio::time::Instant::now();
             let cancel = ctx.cancel.clone();

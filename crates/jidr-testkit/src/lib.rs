@@ -7,9 +7,12 @@
 //! keeps state is a Rust closure instead: [`install_fake_fn`].
 //!
 //! The fake tool is `$JIDR_FAKE_TOOL` (CI and `cargo xtask ci` build it once
-//! and set it), else it is built once per test process with `escargot`.
+//! and set it), else it is built with `escargot` behind a file lock and
+//! renamed into place, so parallel test processes never see it half-written
+//! (#173).
 
 use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -22,9 +25,10 @@ use serde_json::{Value, json};
 /// Names the prebuilt `jidr-fake-tool` executable.
 pub const FAKE_TOOL_ENV: &str = "JIDR_FAKE_TOOL";
 
-/// The `jidr-fake-tool` executable: `$JIDR_FAKE_TOOL`, else built once per
-/// process into `<target>/jidr-testkit` (its own folder, so it never waits
-/// on the build lock of the `cargo test` that runs us).
+/// The `jidr-fake-tool` executable: `$JIDR_FAKE_TOOL`, else built into
+/// `<target>/jidr-testkit` (its own folder, so it never waits on the build
+/// lock of the `cargo test` that runs us) and copied next to it under a file
+/// lock, once per process.
 pub fn fake_tool() -> io::Result<PathBuf> {
     static TOOL: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     TOOL.get_or_init(locate).clone().map_err(io::Error::other)
@@ -51,14 +55,72 @@ fn locate() -> Result<PathBuf, String> {
         .map(|t| root.join(t))
         .unwrap_or_else(|| root.join("target"))
         .join("jidr-testkit");
-    escargot::CargoBuild::new()
-        .manifest_path(root.join("Cargo.toml"))
-        .package("jidr-fake-tool")
-        .bin("jidr-fake-tool")
-        .target_dir(target)
-        .run()
-        .map(|r| r.path().to_path_buf())
+    let build = || {
+        escargot::CargoBuild::new()
+            .manifest_path(root.join("Cargo.toml"))
+            .package("jidr-fake-tool")
+            .bin("jidr-fake-tool")
+            .target_dir(&target)
+            .run()
+            .map(|r| r.path().to_path_buf())
+            .map_err(io::Error::other)
+    };
+    publish(&target, build)
         .map_err(|e| format!("building jidr-fake-tool (set ${FAKE_TOOL_ENV} to skip it): {e}"))
+}
+
+/// Runs `build` and copies what it made to `<dir>/<its file name>`, one test
+/// process at a time (`<dir>/build.lock`), and returns that copy.
+///
+/// Cargo rewrites its output even when nothing changed, so another process
+/// reading it straight from `target/…/debug` could find it missing or
+/// half-written (#173). The copy is only replaced when it differs, and then
+/// by a rename, so readers outside the lock see the old file or the new one.
+fn publish(dir: &Path, build: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("build.lock"))?;
+    lock.lock()?;
+    let built = build()?;
+    let name = built
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the build made no file"))?;
+    let out = dir.join(name);
+    if !same_contents(&built, &out)? {
+        let tmp = sibling(&out);
+        std::fs::copy(&built, &tmp)?;
+        std::fs::rename(&tmp, &out)?;
+    }
+    drop(lock);
+    Ok(out)
+}
+
+/// Whether `a` and `b` hold the same bytes (false when `b` is missing).
+fn same_contents(a: &Path, b: &Path) -> io::Result<bool> {
+    let Ok(mb) = std::fs::metadata(b) else {
+        return Ok(false);
+    };
+    if std::fs::metadata(a)?.len() != mb.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (
+        BufReader::new(File::open(a)?),
+        BufReader::new(File::open(b)?),
+    );
+    let (mut x, mut y) = ([0u8; 8192], [0u8; 8192]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
 }
 
 /// Installs a fake `name` in `dir` acting out `rules` (a JSON list) and
@@ -380,6 +442,56 @@ mod tests {
         assert_eq!(c.line(), "-s emulator-5554 shell id");
         assert_eq!(call(&["devices"]).serial(), None);
         assert_eq!(call(&["-s"]).rest(), ["-s"], "a lone -s is an argument");
+    }
+
+    /// Several test processes at once (threads here: each opens its own lock
+    /// file handle, which excludes the others like another process would).
+    /// The build rewrites its output slowly, as cargo re-links it, yet every
+    /// caller gets a whole copy and no two builds overlap (#173).
+    #[test]
+    fn parallel_builds_publish_one_whole_tool() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let built = out.join("debug").join("tool");
+        std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+        let tool: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
+        let (building, builds) = (AtomicUsize::new(0), AtomicUsize::new(0));
+
+        std::thread::scope(|s| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        let p = publish(&out, || {
+                            assert_eq!(building.fetch_add(1, Ordering::SeqCst), 0, "overlap");
+                            builds.fetch_add(1, Ordering::SeqCst);
+                            let _ = std::fs::remove_file(&built);
+                            let mut f = File::create(&built)?;
+                            f.write_all(&tool[..tool.len() / 2])?;
+                            std::thread::sleep(Duration::from_millis(20));
+                            f.write_all(&tool[tool.len() / 2..])?;
+                            building.fetch_sub(1, Ordering::SeqCst);
+                            Ok(built.clone())
+                        })
+                        .unwrap();
+                        assert_eq!(p, out.join("tool"));
+                        // What `install_fake` does with it, outside the lock.
+                        assert_eq!(std::fs::read(&p).unwrap(), tool);
+                    })
+                })
+                .collect();
+            for w in workers {
+                w.join().unwrap();
+            }
+        });
+        assert_eq!(builds.load(Ordering::SeqCst), 8);
+        let left: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "temporary copies left: {left:?}");
     }
 
     #[test]

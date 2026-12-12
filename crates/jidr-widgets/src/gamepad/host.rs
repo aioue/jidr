@@ -1,5 +1,6 @@
 //! The game controllers on this machine, read with `gilrs` (IOKit on
-//! macOS, evdev and libudev on Linux, #50). Other hosts are refused for now.
+//! macOS, evdev and libudev on Linux, #50, XInput on Windows, D54) through
+//! the process's one [`super::reader`]. Other hosts are refused for now.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -76,88 +77,72 @@ mod unsupported {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod imp {
-    use std::sync::atomic::Ordering;
+    use std::sync::OnceLock;
     use std::time::Duration;
 
     use gilrs::{EventType, Gilrs};
     use jidr_core::JidrError;
 
     use super::super::hid::{Axis, Button};
+    use super::super::reader::{Reader, Source};
     use super::*;
 
     /// How long to wait for the system to report the connected controllers.
     const SETTLE: Duration = Duration::from_millis(300);
-    /// How often the reader checks its stop flag.
-    const TICK: Duration = Duration::from_millis(100);
 
-    fn start() -> JidrResult<Gilrs> {
+    /// The process's one reader (#178): a `Gilrs` per call would leave a
+    /// backend thread behind each time.
+    fn reader() -> &'static Reader {
+        static READER: OnceLock<Reader> = OnceLock::new();
+        READER.get_or_init(|| Reader::new(Arc::new(|| start().map(|g| Box::new(g) as _))))
+    }
+
+    fn start() -> JidrResult<GilrsSource> {
         let mut g = Gilrs::new()
             .map_err(|e| JidrError::unexpected(format!("reading game controllers: {e}")))?;
         // Controllers arrive as events once the HID manager has run.
         while g.next_event_blocking(Some(SETTLE)).is_some() {}
-        Ok(g)
+        Ok(GilrsSource(g))
     }
 
-    fn controllers(g: &Gilrs) -> Vec<Controller> {
-        g.gamepads()
-            .filter(|(_, p)| p.is_connected())
-            .map(|(id, p)| Controller {
-                id: id.into(),
-                name: p.name().to_string(),
-                vendor: p.vendor_id(),
-                product: p.product_id(),
-            })
-            .collect()
+    struct GilrsSource(Gilrs);
+
+    impl Source for GilrsSource {
+        fn controllers(&self) -> Vec<Controller> {
+            self.0
+                .gamepads()
+                .filter(|(_, p)| p.is_connected())
+                .map(|(id, p)| Controller {
+                    id: id.into(),
+                    name: p.name().to_string(),
+                    vendor: p.vendor_id(),
+                    product: p.product_id(),
+                })
+                .collect()
+        }
+
+        fn next(&mut self, timeout: Duration) -> Option<(usize, Vec<PadEvent>)> {
+            let ev = if timeout.is_zero() {
+                self.0.next_event()
+            } else {
+                self.0.next_event_blocking(Some(timeout))
+            }?;
+            Some((ev.id.into(), map(ev.event)))
+        }
     }
 
     pub fn list() -> JidrResult<Vec<Controller>> {
-        start().map(|g| controllers(&g))
+        reader().list()
     }
 
-    /// Opens controller `id` (default: the first) on a reader thread that
-    /// sends its events until `stop`, the receiver closing, or the
-    /// controller going away.
+    /// Opens controller `id` (default: the first): its events go to `tx`
+    /// until `stop`, the receiver closing, or the controller going away.
     pub fn open(
         id: Option<usize>,
         tx: mpsc::Sender<PadEvent>,
         stop: Arc<AtomicBool>,
     ) -> JidrResult<Controller> {
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .name("jidr-gamepad".into())
-            .spawn(move || {
-                let mut g = match start() {
-                    Ok(g) => g,
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(e));
-                        return;
-                    }
-                };
-                let chosen = pick(&controllers(&g), id);
-                let want = chosen.as_ref().map(|c| c.id).ok();
-                let _ = ready_tx.send(chosen);
-                let Some(want) = want else { return };
-                while !stop.load(Ordering::Relaxed) {
-                    let Some(ev) = g.next_event_blocking(Some(TICK)) else {
-                        continue;
-                    };
-                    if usize::from(ev.id) != want {
-                        continue;
-                    }
-                    for pe in map(ev.event) {
-                        if tx.blocking_send(pe).is_err() {
-                            return;
-                        }
-                    }
-                    if ev.event == EventType::Disconnected {
-                        return;
-                    }
-                }
-            })
-            .map_err(|e| JidrError::unexpected(format!("starting the controller reader: {e}")))?;
-        ready_rx
-            .recv()
-            .map_err(|_| JidrError::unexpected("the controller reader stopped"))?
+        reader().open(id, tx, stop)
     }
 
     fn button(b: gilrs::Button) -> Option<Button> {

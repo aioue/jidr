@@ -22,6 +22,11 @@ use crate::running::Running;
 
 pub mod hid;
 pub mod host;
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    allow(dead_code)
+)]
+mod reader;
 
 use hid::{Pad, PadEvent};
 
