@@ -53,6 +53,21 @@ mod unix {
             .unwrap_or(false)
     }
 
+    /// True while `pid` runs and hasn't exited (`ps`). Unlike [`alive`], a
+    /// zombie counts as gone: it has exited and holds no files, but its
+    /// parent hasn't reaped it yet (a daemon the desktop app started).
+    pub fn running(pid: u32) -> bool {
+        Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|o| {
+                let stat = String::from_utf8_lossy(&o.stdout);
+                let stat = stat.trim();
+                o.status.success() && !stat.is_empty() && !stat.starts_with('Z')
+            })
+    }
+
     /// `pid` and its direct children (the emulator launcher and its QEMU).
     pub fn tree(pid: u32) -> Vec<u32> {
         let mut pids = vec![pid];
@@ -216,6 +231,12 @@ mod windows {
             .is_some_and(|sys| sys.process(Pid::from_u32(pid)).is_some())
     }
 
+    /// True while `pid` runs and hasn't exited: Windows has no zombies, so
+    /// the same as [`alive`].
+    pub fn running(pid: u32) -> bool {
+        alive(pid)
+    }
+
     /// `pid` and all its descendants (the launcher, its QEMU and QEMU's own
     /// children).
     pub fn tree(pid: u32) -> Vec<u32> {
@@ -319,6 +340,23 @@ mod tests {
         child.wait().unwrap();
         assert!(!alive(pid));
         assert!(!terminate(pid, Kill::Hard), "nothing left to end");
+    }
+
+    /// `jidr daemon stop` waits on this (W9): a daemon the desktop app
+    /// started and that has exited, not yet reaped, must not count.
+    #[test]
+    fn an_exited_child_not_yet_waited_for_is_not_running() {
+        let mut child = sleeper();
+        let pid = child.id();
+        assert!(running(pid));
+        assert!(terminate(pid, Kill::Hard));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while running(pid) {
+            assert!(std::time::Instant::now() < end, "still running");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child.wait().unwrap();
+        assert!(!running(pid));
     }
 
     #[test]

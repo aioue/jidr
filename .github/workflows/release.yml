@@ -7,15 +7,17 @@ name: Release
 # checksums to SHA256SUMS.txt. A Windows job adds the unsigned x86_64 CLI
 # zip (jidr.exe: CLI, daemon and MCP) and the unsigned per-user MSI (the app
 # and jidr.exe; #50, D54) with their .sha256 files, built with the helper and
-# the fingerprint dex the Linux job built; CI's `windows-zip` job proves both
-# on every pull request that touches them, and if this job fails the macOS
+# the fingerprint dex the Linux job built. It installs, upgrades and
+# uninstalls the MSI (packaging/windows/smoke.ps1, as CI's `windows-zip` job
+# does on pull requests) before uploading, and never replaces an MSI the
+# release already has: winget pins its SHA-256. If this job fails the macOS
 # and Linux files and their checksums still ship. Then it
 # opens the winget-pkgs pull request for Jidr.Jidr with komac (#50, D54; it
 # needs WINGET_TOKEN, and its failure never fails the release), bumps the
 # Homebrew cask in AbdurahmanAlmehdi/homebrew-tap and publishes
 # server.json to the MCP Registry (GitHub OIDC, no secret). Called by release-please.yml when a release
 # PR is merged; run it by hand (Actions › Release › Run workflow) to rebuild
-# the DMG for an existing tag.
+# the DMG for an existing tag (a manual run opens no winget pull request).
 #
 # With the Developer ID secrets the app gets a hardened-runtime signature and
 # the DMG is signed, notarized and stapled (Phase 12b). Without them the DMG
@@ -32,10 +34,13 @@ name: Release
 #                                  the cask step is skipped with a warning
 #   CLOUDFLARE_DEPLOY_HOOK         the jidr Pages project's deploy hook URL;
 #                                  rebuilds jidr.ly once the DMG is uploaded
-#   WINGET_TOKEN                   fine-grained token for komac: contents and
-#                                  pull requests write on the owner's fork of
-#                                  microsoft/winget-pkgs; without it the winget
-#                                  job is skipped with a warning
+#   WINGET_TOKEN                   classic personal access token with only the
+#                                  public_repo scope, on the account that owns
+#                                  the microsoft/winget-pkgs fork, for komac. A
+#                                  fine-grained token can't open a pull request
+#                                  to a public repository its owner isn't a
+#                                  member of. Without it the winget job is
+#                                  skipped with a warning
 on:
   workflow_call:
     inputs:
@@ -243,14 +248,50 @@ jobs:
         run: |
           version="$(cat dist/VERSION)"
           [ "v${version}" = "${{ inputs.tag }}" ] || { echo "::error::built ${version}, tag is ${{ inputs.tag }}"; exit 1; }
+      - name: Build a lower-versioned MSI from the same sources
+        run: >-
+          cargo xtask release --out old-msi --msi-version 0.0.1
+          --helper linux-helper/x86_64/jidr-helper
+          --dex linux-helper/jidr-fingerprint.dex
+      - name: Smoke test the MSI (install, upgrade, PATH, shortcut, uninstall)
+        # The plan's release-job smoke test (Q19); the same script as CI's.
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $version = (Get-Content dist/VERSION).Trim()
+          ./packaging/windows/smoke.ps1 -Old old-msi/jidr-0.0.1-x86_64.msi -New "dist/jidr-$version-x86_64.msi" -Version $version
       - name: Upload to the GitHub Release
+        # A manual re-run rebuilds the MSI with a new SHA-256, and winget's
+        # manifest pins the one first released: an MSI already on the release
+        # is kept, with its .sha256, and its line goes into SHA256SUMS.txt.
+        # The zip is replaced as before.
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
-          gh release upload "${{ inputs.tag }}" \
-            dist/jidr-*-x86_64-pc-windows-msvc.zip \
-            dist/jidr-*-x86_64.msi \
-            dist/*.sha256 --clobber
+          version="$(cat dist/VERSION)"
+          msi="jidr-${version}-x86_64.msi"
+          zip="jidr-${version}-x86_64-pc-windows-msvc.zip"
+          files=("dist/$zip" "dist/$zip.sha256")
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          if grep -qxF "$msi" <<<"$assets"; then
+            echo "::notice::$msi is already on $TAG; it and its .sha256 are kept"
+            mkdir kept
+            if ! gh release download "$TAG" --pattern "$msi.sha256" --dir kept; then
+              gh release download "$TAG" --pattern "$msi" --dir kept
+              printf '%s  %s\n' "$(sha256sum "kept/$msi" | cut -d' ' -f1)" "$msi" > "kept/$msi.sha256"
+            fi
+            cat "dist/$zip.sha256" "kept/$msi.sha256" > dist/SHA256SUMS.txt
+          else
+            files+=("dist/$msi" "dist/$msi.sha256")
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-msi-logs
+          path: msi-logs
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: windows-sums
@@ -381,8 +422,13 @@ jobs:
     # first manual Jidr.Jidr manifest and added WINGET_TOKEN: the step then
     # warns and exits. winget-pkgs accepts unsigned MSIs, but SmartScreen
     # reputation checks may add a manual-validation delay to the pull request.
+    # Not on a manual run: it would submit a version winget-pkgs already
+    # has. Called from release-please.yml, the event is the caller's push.
     needs: windows-x86_64
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
+    # komac needs only WINGET_TOKEN: none of this workflow's token or OIDC.
+    permissions: {}
     continue-on-error: true
     timeout-minutes: 15
     steps:

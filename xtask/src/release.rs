@@ -2140,6 +2140,13 @@ mod tests {
             r#"&quot;[INSTALLFOLDER]jidr.exe&quot; daemon stop"#,
             r#"Execute="deferred" Impersonate="yes" Return="ignore""#,
             r#"<Custom Action="StopDaemon" Before="RemoveFiles">REMOVE~="ALL"</Custom>"#,
+            // The app is closed first, so it can't restart the daemon.
+            r#"<util:CloseApplication Id="CloseJidrApp" Target="jidr-gui.exe" CloseMessage="yes""#,
+            r#"RebootPrompt="no" TerminateProcess="1""#,
+            r#"<Custom Action="WixCloseApplications" Before="StopDevices">"#,
+            // Devices stop on a real uninstall only, before the daemon.
+            r#"&quot;[INSTALLFOLDER]jidr.exe&quot; device stop --all"#,
+            r#"<Custom Action="StopDevices" Before="StopDaemon">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>"#,
         ] {
             assert!(wxs.contains(needle), "main.wxs lacks {needle}");
         }

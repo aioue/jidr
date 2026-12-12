@@ -18,13 +18,15 @@
   Per-user (no admin prompt): it installs to %LOCALAPPDATA%\Programs\Jidr and
   adds that folder to the user PATH. Each component's key path is an HKCU
   registry value and each folder it creates has a RemoveFolder (ICE38, ICE64).
-  Uninstalling stops the daemon first and never touches %LOCALAPPDATA%\Jidr,
-  the data (`jidr uninstall` with its purge option deletes it).
+  It closes a running desktop app before files change. Uninstalling stops the
+  devices and the daemon first and never touches %LOCALAPPDATA%\Jidr, the
+  data (`jidr uninstall` with its purge option deletes it).
 
   Keep UpgradeCode: every Jidr MSI must share it so a new one replaces the
   installed one.
 -->
-<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
   <Product Id="*" Name="Jidr" Language="1033" Version="$(var.Version)"
            Manufacturer="Jidr contributors"
            UpgradeCode="{1E4061D2-2222-42E4-984B-15C195AE1871}">
@@ -104,16 +106,39 @@
       </Component>
     </DirectoryRef>
 
+    <!-- Close a running desktop app before any file is replaced or removed:
+         its bridge restarts the daemon from [INSTALLFOLDER]jidr.exe within
+         seconds of StopDaemon, which would leave both files in use. The app
+         gets WM_CLOSE and 5 s to exit, then is terminated; never a reboot
+         prompt. The wixlib schedules this before InstallFiles, which is after
+         RemoveFiles, so it is moved ahead of StopDevices below. -->
+    <util:CloseApplication Id="CloseJidrApp" Target="jidr-gui.exe" CloseMessage="yes"
+                           RebootPrompt="no" TerminateProcess="1" Timeout="5" />
+
+    <!-- Q19: on a real uninstall only, stop the running devices, so no
+         emulator is left that no installed Jidr controls. With no daemon
+         running, the command starts one, which adopts leftover emulators;
+         StopDaemon then stops it. An upgrade keeps devices running: the new
+         daemon adopts them. -->
+    <SetProperty Id="StopDevices"
+                 Value="&quot;[INSTALLFOLDER]jidr.exe&quot; device stop --all"
+                 Sequence="execute" Before="StopDevices">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</SetProperty>
+    <CustomAction Id="StopDevices" BinaryKey="WixCA" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+
     <!-- Q19: whenever the product is removed (an uninstall, or the old
          version's removal during an upgrade), stop the daemon before its
-         files go, so jidr.exe isn't in use. WixQuietExec (WixUtilExtension)
-         runs it without a console window, as the user, like the daemon; a
+         files go, so jidr.exe isn't in use (`daemon stop` returns once the
+         daemon's process has exited). WixQuietExec (WixUtilExtension) runs
+         these without a console window, as the user, like the daemon; a
          failure (no daemon running) never stops the removal. -->
     <SetProperty Id="StopDaemon" Value="&quot;[INSTALLFOLDER]jidr.exe&quot; daemon stop"
                  Sequence="execute" Before="StopDaemon">REMOVE~="ALL"</SetProperty>
     <CustomAction Id="StopDaemon" BinaryKey="WixCA" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
+      <Custom Action="WixCloseApplications" Before="StopDevices">VersionNT &gt; 400</Custom>
+      <Custom Action="StopDevices" Before="StopDaemon">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="StopDaemon" Before="RemoveFiles">REMOVE~="ALL"</Custom>
     </InstallExecuteSequence>
 
