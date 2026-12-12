@@ -20,10 +20,10 @@ use jidr_client::{SpawnOptions, connect_raw, spawn_daemon};
 use jidr_core::rpc::DIAL_METHOD;
 use jidr_core::{JidrError, JidrPaths, JidrResult};
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-/// How long to wait for the daemon to close after stdin closed.
+/// How long to wait for the daemon to close after stdin closed or a write to it failed.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 #[cfg(target_os = "macos")]
 use crate::server::{LAUNCHCTL_ENV, LAUNCHD_LABEL, home_uid};
@@ -49,13 +49,33 @@ fn fail(e: &JidrError) -> u8 {
 
 async fn run() -> JidrResult<()> {
     let paths = JidrPaths::discover()?;
-    let (mut daemon_rx, mut daemon_tx) = connect_raw(&paths, || start_daemon(&paths), None).await?;
+    let (daemon_rx, mut daemon_tx) = connect_raw(&paths, || start_daemon(&paths), None).await?;
     daemon_tx
         .write_all(dial_line().as_bytes())
         .await
         .map_err(|e| JidrError::unexpected(format!("writing to the daemon: {e}")))?;
 
-    let mut stdin = spawn_stdin();
+    bridge(daemon_rx, daemon_tx, spawn_stdin(), std::io::stdout()).await
+}
+
+/// Copies stdin's chunks to the daemon and the daemon's bytes to `stdout`
+/// until the daemon ends the connection. Once stdin ends, or a write to the
+/// daemon fails, stdin is no longer copied, but what the daemon already sent
+/// still is, for at most [`CLOSE_WAIT`]. A write fails when the daemon has
+/// already closed the connection: a shell that exited while the client's last
+/// bytes were on their way, say. Its close frame, which carries the exit
+/// code, is still unread, and the client waits for it.
+async fn bridge<R, W, O>(
+    mut daemon_rx: R,
+    mut daemon_tx: W,
+    mut stdin: mpsc::Receiver<Vec<u8>>,
+    mut stdout: O,
+) -> JidrResult<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    O: Write,
+{
     let mut stdin_open = true;
     let mut deadline: Option<tokio::time::Instant> = None;
     let mut buf = vec![0u8; 16 * 1024];
@@ -65,22 +85,23 @@ async fn run() -> JidrResult<()> {
                 Ok(0) => return Ok(()),
                 Ok(n) => {
                     // The SSH side is gone: nobody is left to answer.
-                    let mut stdout = std::io::stdout().lock();
                     if stdout.write_all(&buf[..n]).and_then(|()| stdout.flush()).is_err() {
                         return Ok(());
                     }
                 }
                 Err(e) => return Err(JidrError::unexpected(format!("reading from the daemon: {e}"))),
             },
-            chunk = stdin.recv(), if stdin_open => match chunk {
-                Some(chunk) => {
-                    if daemon_tx.write_all(&chunk).await.is_err() {
-                        return Ok(());
+            chunk = stdin.recv(), if stdin_open => {
+                let ended = match chunk {
+                    // A failed write leaves the daemon's last bytes to read.
+                    Some(chunk) => daemon_tx.write_all(&chunk).await.is_err(),
+                    None => {
+                        let _ = daemon_tx.shutdown().await;
+                        true
                     }
-                }
-                None => {
+                };
+                if ended {
                     stdin_open = false;
-                    let _ = daemon_tx.shutdown().await;
                     deadline = Some(tokio::time::Instant::now() + CLOSE_WAIT);
                 }
             },
@@ -200,5 +221,75 @@ fn kickstart(home: &std::path::Path, ssh: bool) -> JidrResult<()> {
             "launchctl kickstart {target} failed: {} (log in to the Mac, or turn on automatic login, so the LaunchAgent is loaded)",
             String::from_utf8_lossy(&out.stderr).trim()
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    /// The writing half of a connection the daemon has already closed: every
+    /// write fails, and the first failure is reported once.
+    struct Closed(Option<oneshot::Sender<()>>);
+
+    impl AsyncWrite for Closed {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if let Some(failed) = self.0.take() {
+                let _ = failed.send(());
+            }
+            Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Regression: a remote shell that exited while the client's last bytes
+    /// (`exit\n` at the end of a piped stdin) were on their way had its
+    /// connection closed by the daemon before `dial` wrote them. The write
+    /// failed and `dial` exited, dropping the close frame (and the exit code)
+    /// the daemon had sent, so the client said "stream to <host> broke" and
+    /// exited 1. Here the daemon's bytes become readable only after the write
+    /// failed, so that order is forced every run.
+    #[tokio::test]
+    async fn after_a_failed_write_what_the_daemon_sent_still_reaches_stdout() {
+        let (daemon_rx, mut daemon) = tokio::io::duplex(1024);
+        let (failed, write_failed) = oneshot::channel();
+        let daemon_task = tokio::spawn(async move {
+            write_failed.await.unwrap();
+            daemon.write_all(b"the close frame").await.unwrap();
+            // Dropped: the daemon ends the connection.
+        });
+        // Stdin stays open: only the failed write ends its copy.
+        let (stdin_tx, stdin) = mpsc::channel(1);
+        stdin_tx.send(b"exit\n".to_vec()).await.unwrap();
+        let mut out = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            bridge(daemon_rx, Closed(Some(failed)), stdin, &mut out),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out), "the close frame");
+        daemon_task.await.unwrap();
+        drop(stdin_tx);
     }
 }
