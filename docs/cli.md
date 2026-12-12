@@ -101,7 +101,21 @@ Then double-click the MSI, or run `msiexec /i $name`. It installs without admini
 
 The MSI isn't signed, so SmartScreen may say "Windows protected your PC". Check the `.sha256` first, then choose "More info", then "Run anyway".
 
-To upgrade, install a newer MSI: it replaces the old version in place and leaves one entry in Settings › Apps (it refuses to install an older version over a newer one). To uninstall, use Settings › Apps (or `msiexec /x <the MSI>`): it stops the daemon first, removes the program files, the `PATH` entry and the shortcut, and keeps `%LOCALAPPDATA%\Jidr` (devices, the SDK, caches and logs). To remove those too, run `jidr uninstall --purge` before you remove the app: it stops devices and the daemon, removes Jidr's MCP entries, caches and logs, and deletes devices and the private SDK (see `uninstall` below).
+To upgrade, install a newer MSI: it replaces the old version in place and leaves one entry in Settings › Apps (it refuses to install an older version over a newer one). It closes the app and stops the daemon; running devices keep running, and the new daemon adopts them. To uninstall, use Settings › Apps (or `msiexec /x <the MSI>`): it closes the app, stops running devices and the daemon, removes the program files, the `PATH` entry and the shortcut, and keeps `%LOCALAPPDATA%\Jidr` (devices, the SDK, caches and logs). To remove those too, run `jidr uninstall --purge` before you remove the app: it stops devices and the daemon, removes Jidr's MCP entries, caches and logs, and deletes devices and the private SDK (see `uninstall` below).
+
+Before you upgrade or uninstall, quit the agent apps that run `jidr mcp` from `%LOCALAPPDATA%\Programs\Jidr` (Claude Desktop, Claude Code, Cursor). The MSI doesn't stop them, and a running `jidr.exe mcp` keeps the file in use, so Windows then asks for a restart.
+
+**Moving from the zip.** If you installed the zip below before, remove it first, or its `jidr.exe` stays ahead of the MSI's on your `PATH`. Stop the daemon, delete `$HOME\Jidr\bin`, take it off your user `Path`, then install the MSI:
+
+```powershell
+jidr daemon stop
+$bin = "$HOME\Jidr\bin"
+Remove-Item $bin -Recurse -Force
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+[Environment]::SetEnvironmentVariable("Path", ((($userPath -split ";") | Where-Object { $_ -and $_.TrimEnd("\") -ine $bin }) -join ";"), "User")
+```
+
+Then point every MCP entry that names `$HOME\Jidr\bin\jidr.exe` at `%LOCALAPPDATA%\Programs\Jidr\jidr.exe` ([mcp.md](mcp.md)). Don't keep both installs.
 
 ### The zip
 

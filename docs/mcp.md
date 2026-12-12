@@ -12,7 +12,7 @@ claude mcp add jidr -- jidr mcp
 
 On Linux ([cli.md](cli.md#linux)) the command is the same once `jidr` is on your `PATH`; if Claude Code doesn't see it, give the full path: `claude mcp add jidr -- ~/.local/bin/jidr mcp`. The tools are the same as on the Mac, except screen recording of a device.
 
-On Windows ([cli.md](cli.md#windows)) the same `claude mcp add jidr -- jidr mcp` works once `jidr.exe` is on your `PATH`; if Claude Code doesn't see it, give the full path: `claude mcp add jidr -- "$HOME\Jidr\bin\jidr.exe" mcp`. The tools are the same as on Linux.
+On Windows ([cli.md](cli.md#windows)) the same `claude mcp add jidr -- jidr mcp` works once `jidr.exe` is on your `PATH`; if Claude Code doesn't see it, give the full path. With the MSI that is `claude mcp add jidr -- "$env:LOCALAPPDATA\Programs\Jidr\jidr.exe" mcp` (PowerShell); with the zip, `"$HOME\Jidr\bin\jidr.exe"`. The tools are the same as on Linux.
 
 Claude Desktop (macOS): download `jidr-mcp-<version>-darwin-arm64.mcpb` from the [latest release](https://github.com/jidr-dev/jidr/releases/latest) and open it, or add Jidr by hand to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
