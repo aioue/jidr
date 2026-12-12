@@ -33,6 +33,7 @@ async fn tools_are_listed_with_annotations() {
         "command_list",
         "command_run",
         "jobs_list",
+        "jobs_wait",
         "jobs_cancel",
         "screenshot",
         "tap",

@@ -66,6 +66,7 @@ jobs:
               - 'xtask/src/fingerprint_dex.rs'
               - 'helpers/jidr-fingerprint/**'
               - 'packaging/linux/**'
+              - 'packaging/windows/**'
               - 'apps/jidr-gui/assets/linux/**'
               - 'apps/jidr-gui/assets/windows/**'
               - '.github/workflows/release.yml'
@@ -180,9 +181,12 @@ jobs:
             target/jidr-helper/jidr-fingerprint.dex
           if-no-files-found: error
 
-  # Runs the Windows branch of `cargo xtask release` (the preview zip, #50,
-  # D54) when the release code changes, so a broken zip shows up on the pull
-  # request rather than on release day.
+  # Runs the Windows branch of `cargo xtask release` (the CLI zip and the
+  # per-user MSI, #50, D54) when the release code changes, so a broken zip or
+  # MSI shows up on the pull request rather than on release day. The MSI is
+  # installed, upgraded and uninstalled here, and uploaded as `windows-msi`
+  # for the owner's hand check on a Windows 11 PC. (The job keeps its name,
+  # which branch protection may list.)
   windows-zip:
     name: Windows x86_64 zip
     needs: [changes, windows-helper]
@@ -202,6 +206,8 @@ jobs:
         with:
           name: windows-helper
           path: windows-helper
+      # WiX v3.14 is on the image; its installer sets %WIX%, where xtask
+      # finds candle.exe and light.exe.
       - run: cargo xtask release --scan --out dist --helper windows-helper/x86_64/jidr-helper --dex windows-helper/jidr-fingerprint.dex
       - name: Smoke test the zip
         run: |
@@ -209,39 +215,43 @@ jobs:
           $exe = (Get-ChildItem unzipped -Recurse -Filter jidr.exe | Select-Object -First 1).FullName
           & $exe --version
           if ($LASTEXITCODE -ne 0) { throw "jidr.exe --version exited with $LASTEXITCODE" }
-          # The runner has Visual Studio, so the run above can't show a missing
-          # Visual C++ Redistributable. The import table names its DLLs in
-          # ASCII: read the bytes (dumpbin needs the VS environment) and fail
-          # if the Visual C++ runtime is among them.
-          $text = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($exe))
-          foreach ($dll in 'VCRUNTIME', 'MSVCP') {
-            if ($text.IndexOf($dll, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-              throw "jidr.exe depends on $dll*.dll: build with +crt-static (.cargo/config.toml)"
+      - name: Check jidr.exe and jidr-gui.exe for the Visual C++ runtime
+        # The runner has Visual Studio, so running them can't show a missing
+        # Visual C++ Redistributable. The import table names its DLLs in
+        # ASCII: read the bytes (dumpbin needs the VS environment) and fail
+        # if the Visual C++ runtime is among them. These are the files the
+        # zip and the MSI ship.
+        run: |
+          foreach ($exe in 'target/release/jidr.exe', 'target/release/jidr-gui.exe') {
+            $text = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($exe))
+            foreach ($dll in 'VCRUNTIME', 'MSVCP') {
+              if ($text.IndexOf($dll, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "$exe depends on $dll*.dll: build with +crt-static (.cargo/config.toml)"
+              }
             }
           }
-      # The zip has no GUI yet (it comes with the MSI). Until then, hand the
-      # owner jidr-gui.exe next to jidr.exe and the helper folder to try by hand.
-      - name: Build jidr-gui.exe
-        run: cargo build --release --locked -p jidr-gui
-      - name: Check jidr-gui.exe for the Visual C++ runtime
+      - name: Build a lower-versioned MSI from the same sources
+        run: cargo xtask release --out old-msi --msi-version 0.0.1 --helper windows-helper/x86_64/jidr-helper --dex windows-helper/jidr-fingerprint.dex
+      - name: Smoke test the MSI (install, upgrade, PATH, shortcut, uninstall)
+        timeout-minutes: 15
         run: |
-          $text = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes('target/release/jidr-gui.exe'))
-          foreach ($dll in 'VCRUNTIME', 'MSVCP') {
-            if ($text.IndexOf($dll, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-              throw "jidr-gui.exe depends on $dll*.dll: build with +crt-static (.cargo/config.toml)"
-            }
-          }
-      - name: Stage the app preview
-        run: |
-          $zipDir = (Get-ChildItem unzipped -Recurse -Filter jidr.exe | Select-Object -First 1).Directory.FullName
-          New-Item -ItemType Directory -Force app-preview | Out-Null
-          Copy-Item (Join-Path $zipDir 'jidr.exe') app-preview/
-          Copy-Item target/release/jidr-gui.exe app-preview/
-          Copy-Item (Join-Path $zipDir 'helper') app-preview/helper -Recurse
+          $version = (Get-Content dist/VERSION).Trim()
+          ./packaging/windows/smoke.ps1 -Old old-msi/jidr-0.0.1-x86_64.msi -New "dist/jidr-$version-x86_64.msi" -Version $version
       - uses: actions/upload-artifact@v4
+        if: failure()
         with:
-          name: windows-app-preview
-          path: app-preview
+          name: windows-msi-logs
+          path: |
+            msi-logs
+            dist/staging/*.log
+            old-msi/staging/*.log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        # The owner's hand check on a Windows 11 PC (double-click install,
+        # SmartScreen, the Start menu, Settings › Apps).
+        with:
+          name: windows-msi
+          path: dist/jidr-*-x86_64.msi
           if-no-files-found: error
 
   emulator:

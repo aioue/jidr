@@ -1,8 +1,8 @@
 //! Synced folders (#27): `file.sync.start`, `file.sync.stop`, `file.sync.list`.
 //!
 //! One way, host to device. A sync copies the host folder to the device
-//! once, then watches it (`notify`: FSEvents on macOS, inotify on Linux)
-//! and mirrors each debounced batch of changes with `adb push` and `rm`.
+//! once, then watches it ([`FolderWatcher`]: FSEvents on macOS, inotify on
+//! Linux, where ignored folders get no watch) and mirrors each debounced batch of changes with `adb push` and `rm`.
 //! Deleting on the host deletes on the device; files that were only on the
 //! device are left alone.
 //!
@@ -38,7 +38,6 @@ use jidr_core::provider::{
     CallCtx, CommandProvider, CommandSpec, DaemonContext, PathNote, parse_params,
 };
 use jidr_core::{JidrError, JidrResult};
-use notify::Watcher;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,6 +47,7 @@ use uuid::Uuid;
 
 use crate::state::{State, lock};
 use jidr_core::sync::{DEFAULT_MAX_FILES, Debouncer, Ignore, device_folder};
+use jidr_core::watch::FolderWatcher;
 use plan::{Batch, Mirror, Op};
 
 /// adb pushes of one batch and the shell scripts.
@@ -424,13 +424,10 @@ impl SyncProvider {
                 .map_err(|e| JidrError::unexpected(format!("scanning the folder: {e}")))??
         };
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut watcher = notify::recommended_watcher(move |ev| {
+        // Ignored folders get no watch (#181).
+        let watcher = FolderWatcher::start(&local, ignore.clone(), move |ev| {
             let _ = tx.send(ev);
-        })
-        .map_err(|e| JidrError::unexpected(format!("can't watch {}: {e}", local.display())))?;
-        watcher
-            .watch(&local, notify::RecursiveMode::Recursive)
-            .map_err(|e| JidrError::unexpected(format!("can't watch {}: {e}", local.display())))?;
+        })?;
         let sync = SyncInfo {
             id,
             device: d.id,
@@ -480,11 +477,10 @@ impl SyncProvider {
                 g.keep = true;
             }
             self.state.emit("file.sync.started", to_value(&sync)?);
-            // The watcher lives as long as the task.
+            // The watcher lives as long as the run: stopped before the
+            // staging folder goes.
             let task = tokio::spawn(async move {
-                let reason = run.run(mirror, rx).await;
-                // Stopped before the staging folder goes.
-                drop(watcher);
+                let reason = run.run(mirror, rx, watcher).await;
                 run.stop(reason).await;
             });
             syncs.insert(sync.id, Entry { info: shared, task });
@@ -880,6 +876,7 @@ impl Run {
         &self,
         mirror: Mirror,
         mut rx: mpsc::UnboundedReceiver<notify::Result<notify::Event>>,
+        mut watcher: FolderWatcher,
     ) -> StopReason {
         let result = self.mirror(&mirror).await;
         self.finish(result.map(|pushed| (pushed, 0)));
@@ -890,7 +887,13 @@ impl Run {
                 .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
             tokio::select! {
                 ev = rx.recv() => match ev {
-                    Some(Ok(ev)) => self.note(&ev, &mut pending),
+                    Some(Ok(ev)) => {
+                        // New folders are watched before their files are looked for.
+                        if let Err(e) = watcher.follow(&ev) {
+                            self.error(&e.message);
+                        }
+                        self.note(&ev, &mut pending);
+                    }
                     Some(Err(e)) => self.error(&format!("watching {}: {e}", self.root.display())),
                     None => return StopReason::WatchFailed,
                 },

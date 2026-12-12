@@ -2,9 +2,9 @@
 //! 400 px with the device's aspect ratio while Settings scrolls (a still
 //! screen sends no new frames), the emulator turned through gRPC (as
 //! `sensor.rotate` does) showing in the frames' `quarter`, a swipe down from the top through the stream pulling the
-//! notification shade (seen with `dumpsys window` and `uiautomator dump`, not
-//! widgets commands: the emulator harness registers core providers only), and
-//! the device stopping closing the stream with `{}`.
+//! notification shade (seen with `dumpsys window`: SystemUI's NotificationShade
+//! window turns visible; not widgets commands: the emulator harness registers
+//! core providers only), and the device stopping closing the stream with `{}`.
 #![cfg(feature = "emulator")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -84,12 +84,47 @@ impl Adb {
         }
         lines
     }
+
+    /// The `mViewVisibility` and `isVisible` lines of SystemUI's
+    /// NotificationShade window in `dumpsys window windows`, trimmed. The
+    /// shade has had its own window since API 30: `0x4` (invisible) and
+    /// `false` while the shade is closed, `0x0` and `true` from about a second
+    /// after it starts to open (seen on API 30 and 35).
+    fn shade_window(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut inside = false;
+        for line in self.shell("dumpsys window windows").lines() {
+            let line = line.trim();
+            if line.starts_with("Window #") {
+                inside = line.contains("NotificationShade}");
+            } else if inside && (line.contains("mViewVisibility=") || line.contains("isVisible=")) {
+                lines.push(line.to_string());
+            }
+        }
+        lines
+    }
+
+    /// The package of the home screen (`com.google.android.apps.nexuslauncher`
+    /// on the google_apis images); empty when it can't be resolved.
+    fn home_package(&self) -> String {
+        let out = self.shell(
+            "cmd package resolve-activity --brief -a android.intent.action.MAIN \
+             -c android.intent.category.HOME",
+        );
+        out.lines()
+            .rev()
+            .find_map(|l| l.trim().split_once('/').map(|(pkg, _)| pkg.to_string()))
+            .unwrap_or_default()
+    }
 }
 
 /// Swipes the screen up and down from another thread until dropped, so it
 /// keeps drawing new frames (`streamScreenshot` sends one only when the
 /// screen changes).
-struct Scroller(Arc<AtomicBool>);
+struct Scroller {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
 
 impl Scroller {
     /// Scrolls a `width` x `height` screen.
@@ -98,19 +133,32 @@ impl Scroller {
         let stopped = stop.clone();
         let x = width / 2;
         let (top, bottom) = (height * 3 / 10, height * 7 / 10);
-        std::thread::spawn(move || {
-            while !stopped.load(Ordering::Relaxed) {
-                adb.shell(&format!("input swipe {x} {bottom} {x} {top} 300"));
-                adb.shell(&format!("input swipe {x} {top} {x} {bottom} 300"));
+        let thread = std::thread::spawn(move || {
+            for (from, to) in [(bottom, top), (top, bottom)].into_iter().cycle() {
+                if stopped.load(Ordering::Relaxed) {
+                    break;
+                }
+                adb.shell(&format!("input swipe {x} {from} {x} {to} 300"));
             }
         });
-        Self(stop)
+        Self {
+            stop,
+            thread: Some(thread),
+        }
     }
 }
 
 impl Drop for Scroller {
+    /// Stops the swipes and waits for the one under way: a swipe down that
+    /// lands after the test pressed HOME pulls the shade, as a swipe down
+    /// anywhere on the Pixel launcher's home screen does.
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            tokio::task::block_in_place(|| {
+                let _ = thread.join();
+            });
+        }
     }
 }
 
@@ -142,30 +190,6 @@ impl Drop for RestoreRotation {
             });
         });
     }
-}
-
-/// Resource ids that only show while the notification shade or the quick
-/// settings are pulled down. They are the names of SystemUI's views on API 30
-/// to 35: `quick_qs_panel`, `qs_frame`, `quick_settings_panel` and
-/// `qs_footer` for the quick settings, `notification_stack_scroller` and
-/// `qs_container` for the shade itself. On Android 17 CI none of them showed
-/// after the swipe, so they are one signal of [`ShadeState::signals`] among
-/// others.
-const SHADE_IDS: [&str; 6] = [
-    "quick_qs_panel",
-    "qs_frame",
-    "quick_settings_panel",
-    "qs_footer",
-    "notification_stack_scroller",
-    "qs_container",
-];
-
-/// The shade ids `dump` shows as nodes of `com.android.systemui`.
-fn shade_nodes(dump: &str) -> Vec<&'static str> {
-    SHADE_IDS
-        .into_iter()
-        .filter(|id| dump.contains(&format!("com.android.systemui:id/{id}\"")))
-        .collect()
 }
 
 /// The value of attribute `name` in one `<node ` of a dump.
@@ -216,58 +240,63 @@ fn excerpt(dump: &str) -> String {
     lines.join("\n").chars().take(8000).collect()
 }
 
-/// What the window manager and the UI dump show of the notification shade.
+/// What the window manager shows of the notification shade.
 struct ShadeState {
     /// [`Adb::focus`].
     focus: Vec<String>,
-    /// [`Adb::dump`]: the active window only, so the launcher on the home
-    /// screen and SystemUI once the shade is open and focused.
-    dump: String,
+    /// [`Adb::shade_window`].
+    window: Vec<String>,
 }
 
 impl ShadeState {
-    /// Reads the state; up to `tries` dumps while `uiautomator` fails.
-    fn read(adb: &Adb, tries: u32) -> Self {
-        let focus = adb.focus();
-        let mut dump = String::new();
-        for _ in 0..tries {
-            dump = adb.dump();
-            if !dump.is_empty() {
-                break;
-            }
+    fn read(adb: &Adb) -> Self {
+        Self {
+            focus: adb.focus(),
+            window: adb.shade_window(),
         }
-        Self { focus, dump }
     }
 
-    /// The signs of an open shade, any one enough; none on the home screen.
-    /// - The window manager's focus is SystemUI's `NotificationShade` window
-    ///   (the shade has its own window since API 30, focusable while
-    ///   expanded), whatever draws the shade.
-    /// - The dump, of the active window, has `com.android.systemui` nodes:
-    ///   the launcher's has none, an open shade's has only those, views or
-    ///   Compose.
-    /// - The dump has one of the [`SHADE_IDS`] (API 30 to 35).
+    /// The signs of an open shade, any one enough; none while it is closed.
+    /// - The NotificationShade window is visible (`isVisible=true` or
+    ///   `mViewVisibility=0x0`): SystemUI hides it while the shade is closed.
+    /// - The window manager's focus is on that window (it moves there a few
+    ///   seconds after the shade opens).
+    ///
+    /// Not SystemUI's nodes or ids in `uiautomator dump`: the expanded
+    /// shade's views exist while it is being pulled or put away, and on API 30
+    /// the dump showed them while the launcher had the focus.
     fn signals(&self) -> Vec<String> {
-        let mut signals = Vec::new();
+        let mut signals: Vec<String> = self
+            .window
+            .iter()
+            .filter(|l| {
+                l.split_whitespace()
+                    .any(|t| t == "isVisible=true" || t == "mViewVisibility=0x0")
+            })
+            .map(|l| format!("NotificationShade window: {l}"))
+            .collect();
         if let Some(line) = self.focus.iter().find(|l| l.contains("NotificationShade")) {
             signals.push(format!("focus: {line}"));
-        }
-        let systemui = nodes(&self.dump)
-            .filter(|node| attr(node, "package") == Some("com.android.systemui"))
-            .count();
-        if systemui > 0 {
-            signals.push(format!("{systemui} com.android.systemui nodes in the dump"));
-        }
-        let ids = shade_nodes(&self.dump);
-        if !ids.is_empty() {
-            signals.push(format!("shade ids {ids:?}"));
         }
         signals
     }
 
-    /// The focus lines and the dump's nodes, for a failure message.
+    /// Whether the window manager's focus is on `package` (true when it is
+    /// empty: the home package could not be resolved).
+    fn focused_on(&self, package: &str) -> bool {
+        package.is_empty()
+            || self
+                .focus
+                .iter()
+                .any(|l| l.contains("mCurrentFocus") && l.contains(package))
+    }
+
+    /// The focus lines and the shade window's lines, for a failure message.
     fn report(&self) -> String {
-        format!("focus: {:?}\n{}", self.focus, excerpt(&self.dump))
+        format!(
+            "focus: {:?}\nNotificationShade window: {:?}",
+            self.focus, self.window
+        )
     }
 }
 
@@ -503,19 +532,31 @@ async fn a_screen_stream_follows_rotation_and_a_swipe_pulls_the_shade() {
         Some(0),
         "no frame turned back upright within 20 s of turning the emulator back"
     );
+    // Dropping the scroller waits for its last swipe.
     drop(scroller);
     drop(restore);
 
-    // On the home screen nothing shows the shade open.
+    // The shade is closed and the home screen has the focus before the swipe:
+    // the shade collapsed and HOME pressed, then up to 15 s for the window
+    // manager to show both (its focus follows a few seconds behind).
+    adb.shell("cmd statusbar collapse");
     adb.shell("input keyevent KEYCODE_HOME");
-    screen.pump(1500).await;
-    let before = ShadeState::read(&adb, 3);
+    let home = adb.home_package();
+    let start = Instant::now();
+    let mut before = ShadeState::read(&adb);
+    while !(before.signals().is_empty() && before.focused_on(&home))
+        && start.elapsed() < Duration::from_secs(15)
+    {
+        screen.pump(500).await;
+        before = ShadeState::read(&adb);
+    }
     assert!(
         before.signals().is_empty(),
-        "the shade looks open on the home screen before the swipe: {:?}\n{}",
+        "the shade is still open 15 s after collapsing it and pressing HOME: {:?}\n{}",
         before.signals(),
         before.report()
     );
+    screen.pump(1000).await;
 
     // Drag down from the very top centre through the stream, in small steps
     // a few frames apart (a drag the status bar follows, not a fling),
@@ -534,17 +575,22 @@ async fn a_screen_stream_follows_rotation_and_a_swipe_pulls_the_shade() {
     screen.pump(500).await;
 
     let start = Instant::now();
-    let mut after = ShadeState::read(&adb, 1);
+    let mut after = ShadeState::read(&adb);
     while after.signals().is_empty() && start.elapsed() < Duration::from_secs(10) {
         screen.pump(500).await;
-        after = ShadeState::read(&adb, 1);
+        after = ShadeState::read(&adb);
     }
+    // What the screen shows, for the failure message.
+    let shown = if after.signals().is_empty() {
+        excerpt(&adb.dump())
+    } else {
+        String::new()
+    };
     adb.shell("cmd statusbar collapse");
     assert!(
         !after.signals().is_empty(),
-        "no sign of an open shade (focus on NotificationShade, com.android.systemui nodes or \
-         shade ids in `uiautomator dump`) 10 s after the swipe\n\
-         before:\n{}\nafter:\n{}",
+        "no sign of an open shade (NotificationShade window visible or focused) 10 s after \
+         the swipe\nbefore:\n{}\nafter:\n{}\n{shown}",
         before.report(),
         after.report()
     );

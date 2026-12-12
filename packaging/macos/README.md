@@ -43,6 +43,7 @@ Repository secrets for signing (without them the DMG is ad-hoc signed and the ru
 | `MAC_NOTARY_ISSUER_ID` | that key's issuer ID |
 | `RELEASE_PLEASE_TOKEN` | optional: a fine-grained token with contents and pull-requests write, so the release PR runs CI |
 | `HOMEBREW_TAP_TOKEN` | a fine-grained token with contents write on `AbdurahmanAlmehdi/homebrew-tap` only; without it the cask isn't updated and the run warns |
+| `WINGET_TOKEN` | optional: a classic personal access token with only the `public_repo` scope, on the account that owns the `microsoft/winget-pkgs` fork, for komac (a fine-grained token can't open the pull request); without it the winget job is skipped with a warning |
 
 Set them without printing anything, for example `base64 -i developer-id.p12 | gh secret set MAC_DEVELOPER_ID_P12_BASE64`, and check the file exists first: if `base64` fails, `gh` stores an empty secret.
 

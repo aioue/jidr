@@ -1179,7 +1179,24 @@ async fn pump(
 /// Asks the daemon at `endpoint` to exit (allowed before `hello`) and waits
 /// for its endpoint to disappear.
 pub async fn shutdown_daemon(endpoint: &Endpoint) -> JidrResult<()> {
-    let (_r, mut w) = transport::connect(endpoint)
+    let _conn = request_shutdown(endpoint).await?;
+    for _ in 0..100 {
+        if !endpoint.exists() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(JidrError::unexpected("the old daemon did not exit"))
+}
+
+/// Asks the daemon at `endpoint` to exit (allowed before `hello`) without
+/// waiting, for a caller that waits on the daemon's process instead. Hold
+/// the returned connection while waiting, so the request isn't dropped
+/// unread.
+pub async fn request_shutdown(
+    endpoint: &Endpoint,
+) -> JidrResult<(transport::Reader, transport::Writer)> {
+    let (r, mut w) = transport::connect(endpoint)
         .await
         .ctx(ErrorCode::Unexpected, format!("connecting to {endpoint}"))?;
     w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"daemon.shutdown\"}\n")
@@ -1188,13 +1205,7 @@ pub async fn shutdown_daemon(endpoint: &Endpoint) -> JidrResult<()> {
     w.flush()
         .await
         .ctx(ErrorCode::Unexpected, "asking the daemon to exit")?;
-    for _ in 0..100 {
-        if !endpoint.exists() {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Err(JidrError::unexpected("the old daemon did not exit"))
+    Ok((r, w))
 }
 
 /// Opens the raw byte stream to the local daemon without saying `hello`

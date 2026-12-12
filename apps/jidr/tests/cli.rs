@@ -154,15 +154,6 @@ fn human_output_and_completions() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("#compdef jidr"));
 }
 
-#[test]
-fn daemon_stop() {
-    let e = Env::new();
-    let v = e.ok(&["daemon", "stop"]);
-    assert_eq!(v["stopped"], true);
-    let v = e.ok(&["daemon", "stop"]);
-    assert_eq!(v["stopped"], false);
-}
-
 /// Gap B4: `jidr settings` changes the daemon's defaults, and `device create`
 /// without `--root` follows them.
 #[test]

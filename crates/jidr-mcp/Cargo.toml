@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 jidr-core.workspace = true
 jidr-client.workspace = true
+chrono.workspace = true
 rmcp = { workspace = true, features = ["server", "transport-io"] }
 tokio.workspace = true
 serde.workspace = true

@@ -5,6 +5,10 @@
 //! codes with what to do about them (install Xcode, select it, accept its
 //! licence: Jidr never accepts Apple's licence for the user).
 //!
+//! A daemon runs for days, and Xcode can move under it (an update, a
+//! rename). When the `simctl` it found is gone, the next call looks for it
+//! again from `xcode-select -p` and runs once more (#179).
+//!
 //! Only public `simctl` subcommands are used (`simctl help`, Xcode 27.1).
 //! Slimming (D51, [`slim`]) runs the simulator's own `launchctl` through
 //! `simctl spawn`.
@@ -12,6 +16,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -42,10 +47,64 @@ const LAUNCHCTL_PASSES: u64 = 3;
 
 const XCODE_HINT: &str = "iOS simulators need full Xcode (from the Mac App Store or developer.apple.com), not only the Command Line Tools; then run `sudo xcode-select -s /Applications/Xcode.app` and open Xcode once";
 
+/// A `simctl`. Clones share its path, so when one finds `simctl` again
+/// after Xcode moved, they all use the new one.
 #[derive(Debug, Clone)]
 pub struct Simctl {
-    bin: PathBuf,
+    bin: Arc<RwLock<PathBuf>>,
+    locator: Option<Locator>,
     timeout: Duration,
+}
+
+/// How to find `simctl` again when it has gone: the folder `xcode-select -p`
+/// names, else `xcrun --find simctl`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Locator {
+    pub xcode_select: PathBuf,
+    pub xcrun: PathBuf,
+}
+
+impl Default for Locator {
+    fn default() -> Self {
+        Self {
+            xcode_select: PathBuf::from("/usr/bin/xcode-select"),
+            xcrun: PathBuf::from("/usr/bin/xcrun"),
+        }
+    }
+}
+
+impl Locator {
+    /// Where `simctl` is now, if it is anywhere.
+    pub async fn locate(&self) -> Option<PathBuf> {
+        let exe = format!("simctl{}", std::env::consts::EXE_SUFFIX);
+        if let Some(dev) = first_line(&self.xcode_select, &["-p"]).await {
+            let p = Path::new(&dev).join("usr").join("bin").join(exe);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        first_line(&self.xcrun, &["--find", "simctl"])
+            .await
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+    }
+}
+
+/// The first line `program args` prints when it exits 0.
+async fn first_line(program: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(30), out)
+        .await
+        .ok()?
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next().unwrap_or_default().trim();
+    (out.status.success() && !line.is_empty()).then(|| line.to_string())
 }
 
 /// Captured result of one run.
@@ -99,12 +158,20 @@ impl StatusBar {
 }
 
 impl Simctl {
-    /// A `simctl` at `bin` (tests).
+    /// A `simctl` at `bin`, which isn't looked for again if it goes (tests,
+    /// `$JIDR_SIMCTL`).
     pub fn new(bin: impl Into<PathBuf>) -> Self {
         Self {
-            bin: bin.into(),
+            bin: Arc::new(RwLock::new(bin.into())),
+            locator: None,
             timeout: DEFAULT_TIMEOUT,
         }
+    }
+
+    /// Looks for `simctl` again with `locator` when it has gone.
+    pub fn with_locator(mut self, locator: Locator) -> Self {
+        self.locator = Some(locator);
+        self
     }
 
     /// Finds `simctl`: `$JIDR_SIMCTL`, else `xcrun --find simctl` on macOS.
@@ -130,7 +197,7 @@ impl Simctl {
             return Err(JidrError::sdk(format!("{err}; {XCODE_HINT}"))
                 .with_data(serde_json::json!({ "xcode": "missing" })));
         }
-        Ok(Self::new(path))
+        Ok(Self::new(path).with_locator(Locator::default()))
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -138,31 +205,51 @@ impl Simctl {
         self
     }
 
-    pub fn bin(&self) -> &Path {
-        &self.bin
+    /// The `simctl` in use.
+    pub fn bin(&self) -> PathBuf {
+        self.bin.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(&self.bin);
+    fn command(bin: &Path, args: &[&str], stdin: bool) -> Command {
+        let mut cmd = Command::new(bin);
         cmd.args(args)
-            .stdin(Stdio::null())
+            .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         cmd
     }
 
-    fn spawn_error(&self, e: std::io::Error) -> JidrError {
-        JidrError::sdk(format!(
-            "cannot run simctl at {}: {e}; {XCODE_HINT}",
-            self.bin.display()
-        ))
+    /// Starts `simctl args`. When `simctl` is gone (Xcode moved) and a
+    /// locator is set, finds it again and tries once more.
+    async fn start(&self, args: &[&str], stdin: bool) -> JidrResult<Child> {
+        let bin = self.bin();
+        let first = match Self::command(&bin, args, stdin).spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => e,
+            done => return done.map_err(|e| spawn_error(&bin, &e)),
+        };
+        let found = match &self.locator {
+            Some(l) => l.locate().await.filter(|p| *p != bin),
+            None => None,
+        };
+        let Some(found) = found else {
+            return Err(spawn_error(&bin, &first));
+        };
+        tracing::info!(
+            old = %bin.display(),
+            new = %found.display(),
+            "simctl moved (Xcode was updated or renamed); using the new one"
+        );
+        *self.bin.write().unwrap_or_else(|e| e.into_inner()) = found.clone();
+        Self::command(&found, args, stdin)
+            .spawn()
+            .map_err(|e| spawn_error(&found, &e))
     }
 
     /// Starts `simctl` without waiting (`io recordVideo`, `spawn … log
     /// stream`); the child is killed when dropped.
-    pub fn spawn(&self, args: &[&str]) -> JidrResult<Child> {
-        self.command(args).spawn().map_err(|e| self.spawn_error(e))
+    pub async fn spawn(&self, args: &[&str]) -> JidrResult<Child> {
+        self.start(args, false).await
     }
 
     /// Runs `simctl` and returns its output, whatever the exit status.
@@ -171,11 +258,7 @@ impl Simctl {
     }
 
     async fn raw_with_stdin(&self, args: &[&str], stdin: Option<&[u8]>) -> JidrResult<Output> {
-        let mut cmd = self.command(args);
-        if stdin.is_some() {
-            cmd.stdin(Stdio::piped());
-        }
-        let mut child = cmd.spawn().map_err(|e| self.spawn_error(e))?;
+        let mut child = self.start(args, stdin.is_some()).await?;
         if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
             pipe.write_all(bytes)
                 .await
@@ -302,9 +385,10 @@ impl Simctl {
 
     /// Starts recording the screen to `path` (QuickTime, H.264); send SIGINT
     /// with [`interrupt`] to finish the file.
-    pub fn record(&self, udid: &str, path: &Path) -> JidrResult<Child> {
+    pub async fn record(&self, udid: &str, path: &Path) -> JidrResult<Child> {
         let p = path_str(path)?;
         self.spawn(&["io", udid, "recordVideo", "--codec=h264", "--force", p])
+            .await
     }
 
     // ---- apps -----------------------------------------------------------
@@ -605,13 +689,20 @@ impl Simctl {
     }
 
     /// Follows the simulator's unified log as NDJSON lines.
-    pub fn log_stream(&self, udid: &str, predicate: Option<&str>) -> JidrResult<Child> {
+    pub async fn log_stream(&self, udid: &str, predicate: Option<&str>) -> JidrResult<Child> {
         let mut a = vec!["spawn", udid, "log", "stream", "--style", "ndjson"];
         if let Some(p) = predicate {
             a.extend(["--predicate", p]);
         }
-        self.spawn(&a)
+        self.spawn(&a).await
     }
+}
+
+fn spawn_error(bin: &Path, e: &std::io::Error) -> JidrError {
+    JidrError::sdk(format!(
+        "cannot run simctl at {}: {e}; {XCODE_HINT}",
+        bin.display()
+    ))
 }
 
 /// Sends SIGINT to a child (`recordVideo` finalises its file on it).

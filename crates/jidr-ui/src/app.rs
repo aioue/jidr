@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use jidr_core::{JidrPaths, JidrResult};
 use serde_json::Value;
-use slint::{ComponentHandle, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 use uuid::Uuid;
 
 use crate::bridge::{Bridge, Bridges, Conn, Data, HostKey, Update};
@@ -345,6 +345,44 @@ pub fn render_at(app: &AppWindow, state: &State, clock: &Clock) {
     );
 }
 
+/// Brings the running devices' "Running · 2 m" and uptime up to `clock`,
+/// in place: rows only change their text, so nothing is rebuilt. Nothing
+/// else renders while a device just runs, and a saved host's device tab
+/// shows that pill where a local one shows its screen, so it stood still
+/// (#140).
+pub fn tick_uptime(app: &AppWindow, state: &State, clock: &Clock) {
+    if !state
+        .devices()
+        .any(|(_, d)| matches!(d.device.status, jidr_core::DeviceStatus::Running))
+    {
+        return;
+    }
+    let lists = lists(state, clock);
+    retext(&app.get_devices(), &lists.devices);
+    let hosts = app.get_hosts();
+    for (i, fresh) in lists.hosts.iter().enumerate() {
+        if let Some(h) = hosts.row_data(i) {
+            let fresh: Vec<DeviceVm> = fresh.devices.iter().collect();
+            retext(&h.devices, &fresh);
+        }
+    }
+}
+
+/// Copies `fresh`'s status and uptime into the rows of `model` showing the
+/// same device whose text changed.
+fn retext(model: &ModelRc<DeviceVm>, fresh: &[DeviceVm]) {
+    for (i, vm) in fresh.iter().enumerate() {
+        let Some(mut row) = model.row_data(i) else {
+            continue;
+        };
+        if row.id == vm.id && (row.status != vm.status || row.uptime != vm.uptime) {
+            row.status = vm.status.clone();
+            row.uptime = vm.uptime.clone();
+            model.set_row_data(i, row);
+        }
+    }
+}
+
 fn job_title(j: &jidr_core::Job) -> String {
     match j.kind.as_str() {
         "image.install" | "sdk.install" => {
@@ -484,6 +522,8 @@ thread_local! {
     static STATE: Shared = Rc::default();
     /// The controllers' context, once the app runs.
     static CTX: RefCell<Option<Rc<Ctx>>> = const { RefCell::new(None) };
+    /// Ticks the running devices' uptime ([`tick_uptime`]).
+    static UPTIME: slint::Timer = slint::Timer::default();
 }
 
 /// The running app's context (UI thread only).
@@ -606,6 +646,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     crate::phones::wire(&ctx);
     crate::simulators::wire(&ctx);
     wire_hosts(&ctx);
+    UPTIME.with(|t| {
+        t.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            || {
+                if let Some(c) = crate::app::ctx() {
+                    tick_uptime(&c.app, &c.state.borrow(), &Clock::system());
+                }
+            },
+        );
+    });
     auto_open(&ctx);
     ctx.bridges.connect();
     app.run()?;
@@ -1103,6 +1154,51 @@ pub(crate) mod tests {
         assert!(pixels(&app) == alone_px);
     }
 
+    /// Regression (#140, hand check): a saved host's device tab showed
+    /// "Running · 1 s" until something else rendered, ~30 s later.
+    #[test]
+    fn a_remote_device_tabs_uptime_ticks() {
+        crate::offscreen::init().unwrap();
+        crate::i18n::set(crate::i18n::Lang::En);
+        let mut clock = crate::fixtures::clock();
+        let mut st = crate::fixtures::hosts_state();
+        let mini = HostKey::Remote("mac-mini".into());
+        let mut running = crate::fixtures::device_infos()[0].clone();
+        running.device.id = Uuid::from_u128(900);
+        if let Some(rt) = running.device.runtime.as_mut() {
+            rt.started_at = clock.now - chrono::Duration::seconds(1);
+        }
+        st.data
+            .get_mut(&mini)
+            .unwrap()
+            .devices
+            .push(running.clone());
+        st.tabs = vec![(mini, running.device.id)];
+        st.active = Some(0);
+        let app = AppWindow::new().unwrap();
+        render_at(&app, &st, &clock);
+        let tab = usize::try_from(app.get_active_device()).unwrap();
+        let shown = |app: &AppWindow| app.get_devices().row_data(tab).unwrap();
+        // Its row in the mac-mini section of the sidebar.
+        let in_section = |app: &AppWindow| {
+            let id = shown(app).id;
+            app.get_hosts()
+                .iter()
+                .find_map(|h| h.devices.iter().find(|d| d.id == id))
+                .unwrap()
+        };
+        assert_eq!(shown(&app).status, model::status_label(&running, clock.now));
+
+        clock.now += chrono::Duration::seconds(25);
+        tick_uptime(&app, &st, &clock);
+        let status = model::status_label(&running, clock.now);
+        assert!(status.contains("26"), "{status}");
+        assert_eq!(shown(&app).status, status);
+        assert_eq!(in_section(&app).status, status);
+        assert_eq!(shown(&app).uptime, in_section(&app).uptime);
+        assert!(shown(&app).uptime.contains("26"));
+    }
+
     #[test]
     fn a_remote_selection_starts_no_local_screen_log_or_preview() {
         crate::offscreen::init().unwrap();
@@ -1176,6 +1272,103 @@ pub(crate) mod tests {
         let f = fired.clone();
         app.on_shortcut(move |s| f.borrow_mut().push(s.to_string()));
         fired
+    }
+
+    /// Regression (#174): the Save snapshot sheet left the focus on the
+    /// window, so typing went nowhere and Return opened the selected device
+    /// behind the sheet.
+    #[test]
+    fn the_save_snapshot_sheet_takes_the_keyboard_and_return_saves() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::populated(crate::goldens::Variant::Dark).unwrap();
+        app.show().unwrap();
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let o = opened.clone();
+        app.on_open_device(move |i| o.borrow_mut().push(i));
+        let saved = Rc::new(RefCell::new(Vec::new()));
+        let s = saved.clone();
+        app.on_snapshot_save(move |n| s.borrow_mut().push(n.to_string()));
+
+        app.set_save_name("Before".into());
+        app.set_save_open(true);
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        let w = app.window();
+        for c in ["M", "e"] {
+            w.dispatch_event(WindowEvent::KeyPressed { text: c.into() });
+            w.dispatch_event(WindowEvent::KeyReleased { text: c.into() });
+        }
+        let ret: slint::SharedString = Key::Return.into();
+        w.dispatch_event(WindowEvent::KeyPressed { text: ret.clone() });
+        w.dispatch_event(WindowEvent::KeyReleased { text: ret });
+
+        assert_eq!(*saved.borrow(), ["Me"], "the name field had the focus");
+        assert!(opened.borrow().is_empty(), "Return stayed in the sheet");
+        assert!(!app.get_save_open());
+    }
+
+    fn type_text(app: &AppWindow, text: &str) {
+        for c in text.chars() {
+            let t: slint::SharedString = c.to_string().into();
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: t });
+        }
+    }
+
+    /// Regression (#164, diagnosed by Muhammad Aris): every keystroke in a
+    /// GPS coordinate field set `widgets`, which rebuilt the fields, so the
+    /// field lost the focus after one character.
+    #[test]
+    fn a_gps_field_keeps_the_focus_while_typing_and_follows_new_values() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::device_tab(crate::goldens::Variant::Dark, 0).unwrap();
+        app.set_player_panel_tab(1);
+        app.show().unwrap();
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        // Each edit is stored in `widgets`, as `widgets::gps_action` does.
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let (e, weak) = (edits.clone(), app.as_weak());
+        app.on_widget_action(move |action, value| {
+            e.borrow_mut().push((action.to_string(), value.to_string()));
+            let Some(app) = weak.upgrade() else { return };
+            let mut vm = app.get_widgets();
+            if action == "gps.lat" {
+                vm.gps_lat = value;
+            }
+            app.set_widgets(vm);
+        });
+
+        // Latitude, the first field under the map.
+        let at = slint::LogicalPosition::new(1190.0, 316.0);
+        let button = PointerEventButton::Left;
+        let w = app.window();
+        w.dispatch_event(WindowEvent::PointerPressed {
+            position: at,
+            button,
+        });
+        w.dispatch_event(WindowEvent::PointerReleased {
+            position: at,
+            button,
+        });
+        for c in ["3", ".", "8"] {
+            type_text(&app, c);
+            crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        }
+        let lat = |v: &str| ("gps.lat".to_string(), v.to_string());
+        assert_eq!(*edits.borrow(), [lat("3"), lat("3."), lat("3.8")]);
+
+        // A map click sets the value from elsewhere: the field shows it.
+        let mut vm = app.get_widgets();
+        vm.gps_lat = "32.8954".into();
+        app.set_widgets(vm);
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        edits.borrow_mut().clear();
+        // The "1" lands wherever the cursor was, in the new value.
+        type_text(&app, "1");
+        let typed = edits.borrow().first().map(|e| e.1.replacen('1', "", 1));
+        assert_eq!(typed.as_deref(), Some("32.8954"));
     }
 
     #[test]

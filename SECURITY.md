@@ -20,7 +20,7 @@ Jidr runs a local daemon and changes Android emulator images, so these areas mat
 - **Downloads:** the SDK, system images or Magisk installed without checking their SHA-256 (Magisk is pinned in `assets/magisk-pins.toml`), or fetched over a path an attacker can tamper with.
 - **Root and ramdisk patching:** a patched ramdisk affecting another device or the original image, or root reaching beyond the emulated device onto the Mac.
 - **File handling:** APKs, zips, GPX/KML files or snapshots dropped on the app writing outside the places they belong.
-- **The release artifact:** anything that undermines the DMG's signature or notarization.
+- **The release artifact:** anything that undermines the DMG's signature or notarization. The Windows MSI and zip are unsigned: check them against the release's `SHA256SUMS.txt` (or the `.sha256` next to each file) before you run them.
 
 Out of scope: the security of the Android images themselves (report those to Google), Magisk (report to its project), and the fact that a rooted emulator has root inside the emulator. That's the feature.
 

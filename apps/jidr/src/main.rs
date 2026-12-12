@@ -534,6 +534,43 @@ async fn run(mut cli: Cli, out: Out) -> JidrResult<()> {
     dispatch(&client, cli.cmd, out).await
 }
 
+/// How long `jidr daemon stop` waits for the daemon's process to exit.
+const DAEMON_EXIT_WITHIN: Duration = Duration::from_secs(10);
+
+/// `jidr daemon stop`: asks the local daemon to exit and returns once its
+/// process has exited, not just its endpoint. The daemon closes the
+/// endpoint first and winds down after, and the MSI's uninstall (Q19)
+/// removes jidr.exe as soon as this returns. A daemon of another release
+/// refuses `hello` and so its pid, so for it this waits on the endpoint.
+async fn stop_daemon(endpoint: &jidr_core::Endpoint, within: Duration) -> JidrResult<()> {
+    let Some(pid) = daemon_pid(endpoint).await else {
+        return jidr_client::shutdown_daemon(endpoint).await;
+    };
+    let _conn = jidr_client::request_shutdown(endpoint).await?;
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let running = tokio::task::spawn_blocking(move || jidr_sdk::host::process::running(pid))
+            .await
+            .unwrap_or(false);
+        if !running {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(JidrError::unexpected(format!(
+                "the daemon (pid {pid}) did not exit within {within:?}"
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The local daemon's pid from `daemon.status`; `None` when it doesn't say.
+async fn daemon_pid(endpoint: &jidr_core::Endpoint) -> Option<u32> {
+    let client = Client::connect(endpoint, "cli").await.ok()?;
+    let status = client.call("daemon.status", json!({})).await.ok()?;
+    status["pid"].as_u64().and_then(|p| u32::try_from(p).ok())
+}
+
 /// Commands that run without a daemon connection (`daemon stop`,
 /// `uninstall`); returns whether `cmd` was one of them.
 async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bool> {
@@ -549,7 +586,7 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
             });
             return Ok(true);
         }
-        jidr_client::shutdown_daemon(&endpoint).await?;
+        stop_daemon(&endpoint, DAEMON_EXIT_WITHIN).await?;
         out.ok(&json!({ "stopped": true }), |_| "Daemon stopped.".into());
         return Ok(true);
     }
@@ -2147,6 +2184,30 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression (W9, Q19): `daemon stop` returned once the daemon's
+    /// endpoint closed while its process still ran, so the MSI's uninstall
+    /// found jidr.exe in use. This daemon runs in the test's own process,
+    /// which doesn't exit: the stop must say so rather than succeed.
+    #[tokio::test]
+    async fn daemon_stop_waits_for_the_daemons_process_to_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let daemon = jidr_daemon::testing::TestDaemon::start(tmp.path())
+            .await
+            .unwrap();
+        let endpoint = daemon.paths.endpoint();
+        let e = stop_daemon(&endpoint, Duration::from_millis(300))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unexpected);
+        assert!(
+            e.message
+                .contains(&format!("(pid {}) did not exit", std::process::id())),
+            "{e:?}"
+        );
+        assert!(!endpoint.exists(), "the daemon was asked to exit");
+        daemon.stop().await;
+    }
 
     /// Regression (W6): Windows doesn't set `HOME`, so `jidr uninstall`
     /// failed with "HOME is not set" there.

@@ -45,3 +45,8 @@ Third-party attributions:
   (https://github.com/vstroebel/jpeg-encoder), licensed under the MIT
   License or the Apache License 2.0, and the IJG License: this software is
   based in part on the work of the Independent JPEG Group.
+- The Windows MSI embeds, unmodified, the WixUtilExtension custom-action DLL
+  (`wixca.dll`) from the WiX Toolset v3.14, Copyright (c) .NET Foundation and
+  contributors, licensed under the Microsoft Reciprocal License
+  (https://wixtoolset.org). It runs the MSI's quiet `jidr.exe` commands and
+  closes the desktop app on upgrade and uninstall.

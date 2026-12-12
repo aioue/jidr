@@ -22,6 +22,15 @@
 //! as is an empty file: such a put answers `placed: true` and opens nothing.
 //! When a sync ends, its open puts (parts and entries) go with it.
 //!
+//! Clients upload the same content to the same `<hash>/<name>`, so one file
+//! can serve commands of several connections (#169). An upload that several
+//! connections open is one entry until each has finished it (or closed),
+//! and the file is held for every connection that uploaded it: a
+//! `transfer.delete` while another connection holds it only lets go of the
+//! caller's hold, and the file goes when the last holder deletes it or
+//! closes. Uploads of one content under other names share the `.part`, so
+//! the first `finish` links the file to their names too.
+//!
 //! The `transfers_max_mb` cap is checked against a total of the folder that
 //! is recounted at most every [`RECOUNT_EVERY`], plus what was written and
 //! minus what was deleted since.
@@ -30,7 +39,7 @@
 //! path outside the folder, and `read`/`delete` refuse one after resolving
 //! `..` and symlinks.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -136,8 +145,12 @@ pub struct DeleteParams {
 #[derive(Debug, Clone)]
 struct Upload {
     id: Uuid,
-    /// The connection that holds it (`0` for the daemon's own calls).
+    /// The connection that opened it (`0` for the daemon's own calls); a
+    /// put's owner.
     conn: u64,
+    /// Every connection that opened it and hasn't finished it yet: an
+    /// upload of one content by several connections stays until each has.
+    users: BTreeSet<u64>,
     hash: String,
     size: u64,
     /// Where the finished content is kept: `<hash>/<name>`.
@@ -173,6 +186,7 @@ impl Upload {
         Self {
             id: Uuid::nil(),
             conn,
+            users: BTreeSet::from([conn]),
             hash,
             size,
             path,
@@ -211,7 +225,19 @@ const MAX_PUT_PATH: usize = 4096;
 struct Folder {
     dir: PathBuf,
     uploads: Mutex<HashMap<Uuid, Upload>>,
+    /// Finished uploads in use, by their path relative to the folder
+    /// (`<hash>/<name>`). Always locked before `usage`, never with `uploads`.
+    holds: Mutex<HashMap<PathBuf, Hold>>,
     usage: Mutex<Usage>,
+}
+
+/// Who holds an upload's file: the connections that uploaded it and haven't
+/// deleted it or closed.
+#[derive(Debug, Default)]
+struct Hold {
+    conns: BTreeSet<u64>,
+    /// A holder deleted it while others still held it: it goes with the last.
+    doomed: bool,
 }
 
 /// The folder's bytes, as last counted plus what was written since.
@@ -428,6 +454,32 @@ fn sha256_of(path: &Path) -> JidrResult<String> {
         h.update(&buf[..n]);
     }
     Ok(hex::encode(h.finalize()))
+}
+
+/// Puts `src`'s content at `dst` too, replacing what is there: a hard link,
+/// or a copy where links fail. False when neither worked.
+fn link(src: &Path, dst: &Path) -> bool {
+    let _ = fs::remove_file(dst);
+    fs::hard_link(src, dst)
+        .or_else(|_| fs::copy(src, dst).map(|_| ()))
+        .is_ok()
+}
+
+/// Lets go of connection `conn`'s holds on `rel` (a file, or a folder and
+/// what is in it). True when no other connection holds any of it: its holds
+/// are gone and it may be deleted. Else what others hold is doomed, to go
+/// with its last holder.
+fn let_go_under(holds: &mut HashMap<PathBuf, Hold>, rel: &Path, conn: u64) -> bool {
+    let mut free = true;
+    for (_, h) in holds.iter_mut().filter(|(p, _)| p.starts_with(rel)) {
+        h.conns.remove(&conn);
+        if !h.conns.is_empty() {
+            h.doomed = true;
+            free = false;
+        }
+    }
+    holds.retain(|p, h| !p.starts_with(rel) || !h.conns.is_empty());
+    free
 }
 
 /// Marks a file as just used, so the expiry pass leaves it be.
@@ -674,6 +726,59 @@ impl Folder {
         u.bytes = u.bytes.saturating_sub(n);
     }
 
+    /// Connection `conn` lets go of its hold on `rel`; a doomed file goes
+    /// with its last holder.
+    fn let_go(&self, rel: &Path, conn: u64) {
+        let mut holds = lock(&self.holds);
+        let Some(h) = holds.get_mut(rel) else {
+            return;
+        };
+        h.conns.remove(&conn);
+        if h.conns.is_empty() {
+            let doomed = h.doomed;
+            holds.remove(rel);
+            if doomed {
+                self.remove_doomed(rel);
+            }
+        }
+    }
+
+    /// Deletes a doomed file once its last holder let go, and its folder if
+    /// that is now empty. Called with `holds` locked.
+    fn remove_doomed(&self, rel: &Path) {
+        let path = self.dir.join(rel);
+        let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if fs::remove_file(&path).is_ok() {
+            self.release(len);
+        }
+        if let Some(parent) = path.parent().filter(|p| *p != self.dir) {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+
+    /// Connection `conn` closed: its holds go (and the doomed files it was
+    /// the last to hold), and it no longer keeps any upload open.
+    fn connection_closed(&self, conn: u64) {
+        {
+            let mut holds = lock(&self.holds);
+            let mut doomed = Vec::new();
+            holds.retain(|rel, h| {
+                h.conns.remove(&conn);
+                if h.conns.is_empty() && h.doomed {
+                    doomed.push(rel.clone());
+                }
+                !h.conns.is_empty()
+            });
+            for rel in doomed {
+                self.remove_doomed(&rel);
+            }
+        }
+        lock(&self.uploads).retain(|_, u| {
+            u.users.remove(&conn);
+            !(u.done && u.users.is_empty())
+        });
+    }
+
     /// Deletes an upload's part, counting it out of the folder.
     fn remove_part(&self, part: &Path) {
         let len = fs::metadata(part).map(|m| m.len()).unwrap_or(0);
@@ -687,16 +792,28 @@ impl Folder {
         let hash = check_hash(&p.sha256)?;
         create_dir(&self.dir).map_err(|e| io("creating the transfers folder", e))?;
         let path = self.dir.join(&hash).join(&p.name);
+        // Held before it is looked up: a delete can't take it from under
+        // this upload any more.
+        let held = PathBuf::from(&hash).join(&p.name);
+        let fresh = lock(&self.holds)
+            .entry(held.clone())
+            .or_default()
+            .conns
+            .insert(conn);
         // Hashed before the table is locked: it can take a while.
         let known = self.known(&hash, &path, p.size);
         if known {
             touch(&path);
         }
-        self.open(
+        let opened = self.open(
             max,
             staging,
             Upload::new(conn, hash, p.size, path, None, known),
-        )
+        );
+        if opened.is_err() && fresh {
+            self.let_go(&held, conn);
+        }
+        opened
     }
 
     /// `transfer.put`: an upload into sync `p.sync`'s staging folder, which
@@ -770,7 +887,7 @@ impl Folder {
         let same = ups.values().find(|u| u.same(&up)).map(|u| u.id);
         let owned = ups
             .values()
-            .filter(|u| u.conn == up.conn && Some(u.id) != same)
+            .filter(|u| u.users.contains(&up.conn) && Some(u.id) != same)
             .count();
         if owned >= MAX_OPEN_UPLOADS {
             return Err(reason(
@@ -780,6 +897,10 @@ impl Folder {
             ));
         }
         up.id = same.unwrap_or_else(Uuid::new_v4);
+        // The connections that opened it before keep it open too.
+        if let Some(before) = same.and_then(|id| ups.get(&id)) {
+            up.users.extend(before.users.iter().copied());
+        }
         // A put's part is its own: puts of one content to several paths
         // don't share it.
         up.part = match up.place {
@@ -856,12 +977,7 @@ impl Folder {
     fn known(&self, hash: &str, path: &Path, size: u64) -> bool {
         match self.find_known(hash, path, size) {
             Some(src) if src == path => true,
-            Some(src) => {
-                let _ = fs::remove_file(path);
-                fs::hard_link(&src, path)
-                    .or_else(|_| fs::copy(&src, path).map(|_| ()))
-                    .is_ok()
-            }
+            Some(src) => link(&src, path),
             None => false,
         }
     }
@@ -961,8 +1077,17 @@ impl Folder {
         self.ended(staging, &up)?;
         let used = self.used();
         let mut ups = lock(&self.uploads);
-        if up.done {
-            return Err(JidrError::usage("this upload is already complete"));
+        // Looked up again: another connection may have finished it (#169).
+        match ups.get(&p.id) {
+            None => return Err(gone(p.id)),
+            Some(u) if u.done => {
+                return Err(reason(
+                    "offset_mismatch",
+                    format!("the upload is complete: it holds all {} bytes", u.size),
+                    json!({ "offset": u.size }),
+                ));
+            }
+            Some(_) => {}
         }
         let Ok(have) = fs::metadata(&up.part).map(|m| m.len()) else {
             ups.remove(&p.id);
@@ -1006,13 +1131,14 @@ impl Folder {
             .ok_or_else(|| gone(p.id))?;
         check_owner(&up, conn)?;
         self.ended(staging, &up)?;
-        if up.done {
-            lock(&self.uploads).remove(&p.id);
-            return Ok(json!({ "path": text(up.target()), "size": up.size }));
+        // Complete already, or finished by another connection that
+        // uploaded the same content while this one did (#169).
+        if let Some(done) = self.finished(p.id, conn) {
+            return Ok(done);
         }
-        let have = fs::metadata(&up.part)
-            .map(|m| m.len())
-            .map_err(|_| gone(p.id))?;
+        let Ok(have) = fs::metadata(&up.part).map(|m| m.len()) else {
+            return self.finished(p.id, conn).ok_or_else(|| gone(p.id));
+        };
         if have != up.size {
             return Err(reason(
                 "incomplete",
@@ -1021,7 +1147,11 @@ impl Folder {
             ));
         }
         // Hashed with the table unlocked: it can take a while.
-        if sha256_of(&up.part)? != up.hash {
+        let hashed = sha256_of(&up.part);
+        if let Some(done) = self.finished(p.id, conn) {
+            return Ok(done);
+        }
+        if hashed? != up.hash {
             self.remove_part(&up.part);
             lock(&self.uploads).remove(&p.id);
             return Err(mismatch());
@@ -1032,12 +1162,41 @@ impl Folder {
         if let Some(parent) = up.path.parent() {
             fs::create_dir_all(parent).map_err(|e| io("creating the file's folder", e))?;
         }
+        let mut ups = lock(&self.uploads);
+        if !ups.get(&p.id).is_some_and(|u| !u.done) {
+            drop(ups);
+            return self.finished(p.id, conn).ok_or_else(|| gone(p.id));
+        }
         // Clear the target first: replacing a file another process has open
         // fails on Windows.
         let _ = fs::remove_file(&up.path);
         fs::rename(&up.part, &up.path).map_err(|e| io("finishing the upload", e))?;
-        lock(&self.uploads).remove(&p.id);
-        Ok(json!({ "path": text(&up.path), "size": up.size }))
+        // Uploads of this content under other names wrote the same part:
+        // their files are this one too.
+        for u in ups
+            .values_mut()
+            .filter(|u| u.place.is_none() && !u.done && u.part == up.part)
+        {
+            u.done = u.id == p.id || link(&up.path, &u.path);
+        }
+        drop(ups);
+        Ok(self
+            .finished(p.id, conn)
+            .unwrap_or_else(|| json!({ "path": text(&up.path), "size": up.size })))
+    }
+
+    /// `finish`'s answer for an upload whose content is in place, which
+    /// connection `conn` is now done with: the entry goes once every
+    /// connection that opened it is. `None` when it isn't complete.
+    fn finished(&self, id: Uuid, conn: u64) -> Option<Value> {
+        let mut ups = lock(&self.uploads);
+        let up = ups.get_mut(&id).filter(|u| u.done)?;
+        let answer = json!({ "path": text(up.target()), "size": up.size });
+        up.users.remove(&conn);
+        if up.users.is_empty() {
+            ups.remove(&id);
+        }
+        Some(answer)
     }
 
     /// The end of a checked put: the file goes into staging, then its
@@ -1143,7 +1302,9 @@ impl Folder {
 
     /// Deletes `p.path` for connection `conn`. In a staging folder only its
     /// owner may, and an emptied folder there stays: the sync would delete
-    /// it on the device, with any files that are only there.
+    /// it on the device, with any files that are only there. An upload that
+    /// another connection holds stays (`deleted: false, in_use: true`) and
+    /// goes with its last holder.
     fn delete(&self, conn: u64, staging: &Staging, p: DeleteParams) -> JidrResult<Value> {
         let path = resolve_inside(&self.dir, &p.path)?;
         let root = fs::canonicalize(&self.dir).map_err(|e| io("reading the folder", e))?;
@@ -1153,6 +1314,14 @@ impl Folder {
             ));
         }
         let staged = in_own_staging(&root, &path, conn, staging)?;
+        // Locked through the deletion: no upload takes a hold meanwhile.
+        let mut holds = lock(&self.holds);
+        if !staged
+            && let Ok(rel) = path.strip_prefix(&root)
+            && !let_go_under(&mut holds, rel, conn)
+        {
+            return Ok(json!({ "deleted": false, "in_use": true }));
+        }
         let gone = if path.is_dir() {
             let bytes = dir_size(&path);
             fs::remove_dir_all(&path).map(|()| bytes)
@@ -1183,6 +1352,7 @@ impl TransfersProvider {
         let folder = Arc::new(Folder {
             dir: state.paths.transfers_dir(),
             uploads: Mutex::new(HashMap::new()),
+            holds: Mutex::new(HashMap::new()),
             usage: Mutex::new(Usage::default()),
         });
         // A sync's open puts end with it.
@@ -1254,6 +1424,10 @@ impl CommandProvider for TransfersProvider {
             )
             .destructive(),
         ]
+    }
+
+    fn connection_closed(&self, conn: u64) {
+        self.folder.connection_closed(conn);
     }
 
     async fn call(&self, ctx: &CallCtx, method: &str, params: Value) -> JidrResult<Value> {

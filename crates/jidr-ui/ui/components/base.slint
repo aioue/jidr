@@ -481,6 +481,8 @@ export component TextField inherits Rectangle {
     property <length> unit-w: unit != "" ? u.preferred-width + 8px : 0px;
     /// Gives the text input the keyboard focus.
     public function grab-focus() { input.focus(); }
+    /// Selects all of its text, so typing replaces it.
+    public function select-all() { input.select-all(); }
     input := TextInput {
         x: Theme.rtl ? 10px + unit-w : 10px;
         width: parent.width - 20px - unit-w;
