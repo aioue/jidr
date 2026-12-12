@@ -10,7 +10,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-jidr-core.workspace = true
+jidr-core = { workspace = true, features = ["watch"] }
 jidr-sdk.workspace = true
 jidr-adb.workspace = true
 jidr-simctl.workspace = true

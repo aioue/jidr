@@ -10,7 +10,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-jidr-core.workspace = true
+jidr-core = { workspace = true, features = ["watch"] }
 jidr-tls.workspace = true
 tokio-rustls.workspace = true
 tokio.workspace = true

@@ -15,6 +15,8 @@ workspace = true
 [features]
 # Tests that need a running Android emulator (Linux KVM in CI, arm64 on an Apple Silicon Mac).
 emulator = []
+# The folder watcher of synced folders (`watch`), for the daemon and the client.
+watch = ["dep:notify"]
 
 [dependencies]
 serde.workspace = true
@@ -32,6 +34,7 @@ tokio.workspace = true
 # Inline screenshots (D53).
 png.workspace = true
 base64.workspace = true
+notify = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

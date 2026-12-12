@@ -482,3 +482,135 @@ async fn the_same_content_under_two_names_gets_two_ids_and_both_paths() {
     );
     h.stop().await;
 }
+
+/// Regression (#169): two connections uploading the same new file share one
+/// copy, and the first to finish and delete it took it from the second.
+#[tokio::test]
+async fn two_connections_uploading_the_same_new_file_both_get_it() {
+    let h = Harness::start().await;
+    let mut a = h.client().await;
+    let mut b = h.client().await;
+    let bytes = b"one new file, two uploads at once";
+    let up_a = upload(&mut a, "app.apk", bytes).await;
+    let up_b = upload(&mut b, "app.apk", bytes).await;
+    assert_eq!(up_a["id"], up_b["id"], "one upload, opened twice");
+    assert_eq!(
+        (up_a["offset"].clone(), up_b["offset"].clone()),
+        (json!(0), json!(0))
+    );
+
+    a.ok(
+        "transfer.write",
+        json!({ "id": up_a["id"], "offset": 0, "data": b64(bytes) }),
+    )
+    .await;
+    let done_a = a.ok("transfer.finish", json!({ "id": up_a["id"] })).await;
+    // b is still writing: told the server holds it all, it goes on to finish.
+    let e = b
+        .err(
+            "transfer.write",
+            json!({ "id": up_b["id"], "offset": 0, "data": b64(bytes) }),
+        )
+        .await;
+    assert_eq!(reason(&e), "offset_mismatch", "{e}");
+    assert_eq!(e["data"]["details"]["offset"], bytes.len());
+    let done_b = b.ok("transfer.finish", json!({ "id": up_b["id"] })).await;
+    assert_eq!(done_a["path"], done_b["path"]);
+    let path = done_a["path"].as_str().unwrap().to_owned();
+
+    // a's command ended first: its delete leaves b's copy.
+    let kept = a.ok("transfer.delete", json!({ "path": path })).await;
+    assert_eq!(kept, json!({ "deleted": false, "in_use": true }));
+    let read = b.ok("transfer.read", json!({ "path": path })).await;
+    assert_eq!(read["data"], b64(bytes));
+    // The last holder's delete removes it.
+    let gone = b.ok("transfer.delete", json!({ "path": path })).await;
+    assert_eq!(gone["deleted"], true);
+    assert!(!std::path::Path::new(&path).exists());
+    h.stop().await;
+}
+
+/// Regression (#169): uploads of one new content under two names share the
+/// part; the first `finish` took it from the other, whose `write` and
+/// `finish` were `not_found`.
+#[tokio::test]
+async fn two_names_uploaded_at_once_both_finish() {
+    let h = Harness::start().await;
+    let mut a = h.client().await;
+    let mut b = h.client().await;
+    let bytes = b"one content, two names";
+    let up_a = upload(&mut a, "a.bin", bytes).await;
+    let up_b = upload(&mut b, "b.bin", bytes).await;
+    a.ok(
+        "transfer.write",
+        json!({ "id": up_a["id"], "offset": 0, "data": b64(bytes) }),
+    )
+    .await;
+    a.ok("transfer.finish", json!({ "id": up_a["id"] })).await;
+    let e = b
+        .err(
+            "transfer.write",
+            json!({ "id": up_b["id"], "offset": 0, "data": b64(bytes) }),
+        )
+        .await;
+    assert_eq!(reason(&e), "offset_mismatch", "{e}");
+    let done = b.ok("transfer.finish", json!({ "id": up_b["id"] })).await;
+    assert_eq!(done["path"], up_b["path"]);
+    assert_eq!(
+        std::fs::read(done["path"].as_str().unwrap()).unwrap(),
+        bytes
+    );
+    h.stop().await;
+}
+
+/// Regression (#169): a file one connection deleted while another held it
+/// goes when that one closes.
+#[tokio::test]
+async fn a_file_deleted_while_held_goes_when_its_last_holder_closes() {
+    let h = Harness::start().await;
+    let mut a = h.client().await;
+    let mut b = h.client().await;
+    let bytes = b"held by b";
+    let up = upload(&mut a, "x.bin", bytes).await;
+    a.ok(
+        "transfer.write",
+        json!({ "id": up["id"], "offset": 0, "data": b64(bytes) }),
+    )
+    .await;
+    let path = a.ok("transfer.finish", json!({ "id": up["id"] })).await["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // b finds it known and holds it; it never deletes it itself.
+    let known = upload(&mut b, "x.bin", bytes).await;
+    assert_eq!(known["offset"], bytes.len());
+    b.ok("transfer.finish", json!({ "id": known["id"] })).await;
+    let kept = a.ok("transfer.delete", json!({ "path": path })).await;
+    assert_eq!(kept["in_use"], true);
+    assert!(std::path::Path::new(&path).exists());
+
+    drop(b);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::path::Path::new(&path).exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the doomed file outlived its last holder"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // A file nobody else holds is deleted at once, as before.
+    let bytes = b"only a's";
+    let up = upload(&mut a, "y.bin", bytes).await;
+    a.ok(
+        "transfer.write",
+        json!({ "id": up["id"], "offset": 0, "data": b64(bytes) }),
+    )
+    .await;
+    let path = a.ok("transfer.finish", json!({ "id": up["id"] })).await["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let gone = a.ok("transfer.delete", json!({ "path": path })).await;
+    assert_eq!(gone, json!({ "deleted": true }));
+    h.stop().await;
+}

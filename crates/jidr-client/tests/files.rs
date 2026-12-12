@@ -57,6 +57,11 @@ async fn daemon(tmp: &Path, pulled: Vec<u8>) -> (TestDaemon, Arc<Adb>) {
             match call.arg(0) {
                 "pull" => std::fs::write(call.arg(2), &pulled).unwrap(),
                 "push" => *seen.pushed.lock().unwrap() = std::fs::read(call.arg(1)).unwrap(),
+                // As the real one: an APK that isn't there fails.
+                "install" if !Path::new(call.rest().last().unwrap()).is_file() => {
+                    reply.err("adb: failed to stat: No such file or directory\n");
+                    return 1;
+                }
                 _ => {}
             }
             reply.out("Success\n");
@@ -164,6 +169,56 @@ async fn a_file_the_server_already_holds_is_not_sent_again() {
     // client's command, so it is left to the server's expiry.
     assert_eq!(stored(&c).await, 1);
     drop(c);
+    d.stop().await;
+}
+
+/// Regression (#169): two clients sending the same new file at once share
+/// one copy on the server, and the first to finish deleted it under the
+/// second, whose command then failed.
+#[tokio::test]
+async fn two_clients_sending_the_same_file_at_once_both_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, _adb) = daemon(tmp.path(), Vec::new()).await;
+    let a = remote(tmp.path(), &d).await;
+    let second = tmp.path().join("second");
+    std::fs::create_dir_all(&second).unwrap();
+    let b = remote(&second, &d).await;
+    let apk = tmp.path().join("app.apk");
+    std::fs::write(&apk, bytes(3000)).unwrap();
+    let params = json!({ "device": "P", "apk": apk });
+
+    // Both are sent before either command runs.
+    let sent_a = a
+        .prepare_files("file.install", params.clone())
+        .await
+        .unwrap();
+    let sent_b = b.prepare_files("file.install", params).await.unwrap();
+    assert_eq!(
+        sent_a.params()["apk"],
+        sent_b.params()["apk"],
+        "one copy on the server"
+    );
+    let done = a
+        .run("file.install", sent_a.params().clone(), |_| {})
+        .await
+        .unwrap();
+    sent_a.finish(&a, done).await.unwrap();
+    // a is done with its copy; b's is still there.
+    let done = b
+        .run("file.install", sent_b.params().clone(), |_| {})
+        .await
+        .unwrap();
+    sent_b.finish(&b, done).await.unwrap();
+
+    // b leaves the copy it found (another client's) to the server, which
+    // removes it once b is gone.
+    drop(b);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while stored(&a).await > 0 {
+        assert!(std::time::Instant::now() < deadline, "the copy stayed");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    drop(a);
     d.stop().await;
 }
 

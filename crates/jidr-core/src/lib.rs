@@ -15,6 +15,8 @@ pub mod simulator;
 pub mod stream;
 pub mod sync;
 pub mod track;
+#[cfg(feature = "watch")]
+pub mod watch;
 
 pub use cancel::Cancel;
 pub use error::{ErrorCode, JidrError, JidrResult, ResultExt};

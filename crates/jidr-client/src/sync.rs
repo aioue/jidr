@@ -4,7 +4,7 @@
 //! for a sync of a staging folder (`file.sync.start` without `local`) and
 //! keeps that folder equal to the local one: every file goes up with
 //! `transfer.put` (content the server already holds is linked there, not
-//! sent), and a `notify` watcher with the shared [`Debouncer`] puts each
+//! sent), and a [`FolderWatcher`] with the shared [`Debouncer`] puts each
 //! written file and `transfer.delete`s each path deleted or renamed away.
 //! The server's own sync engine pushes the staging folder to the device.
 //! Skipped names and the file limit are the ones a local sync uses
@@ -28,8 +28,8 @@ use std::time::{Duration, Instant, SystemTime};
 use futures::StreamExt as _;
 use jidr_core::rpc::Event;
 use jidr_core::sync::{DEFAULT_MAX_FILES, Debouncer, Ignore, device_folder, list_files};
+use jidr_core::watch::FolderWatcher;
 use jidr_core::{ErrorCode, JidrError, JidrResult, ResultExt};
-use notify::Watcher as _;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
@@ -154,7 +154,7 @@ pub struct RemoteSync<'a> {
     events: broadcast::Receiver<Event>,
     reconnects: watch::Receiver<u64>,
     changes: mpsc::UnboundedReceiver<notify::Result<notify::Event>>,
-    _watcher: notify::RecommendedWatcher,
+    watcher: FolderWatcher,
     progress: Option<mpsc::UnboundedSender<SyncEvent>>,
     ended: Option<Stopped>,
     /// A job was running when `run` was cancelled: check the whole folder.
@@ -214,13 +214,10 @@ impl<'a> RemoteSync<'a> {
         let mut reconnects = client.subscribe_reconnects();
         reconnects.borrow_and_update();
         let (tx, changes) = mpsc::unbounded_channel();
-        let mut watcher = notify::recommended_watcher(move |ev| {
+        // Ignored folders get no watch (#181).
+        let watcher = FolderWatcher::start(&root, ignore.clone(), move |ev| {
             let _ = tx.send(ev);
-        })
-        .map_err(|e| JidrError::unexpected(format!("can't watch {}: {e}", root.display())))?;
-        watcher
-            .watch(&root, notify::RecursiveMode::Recursive)
-            .map_err(|e| JidrError::unexpected(format!("can't watch {}: {e}", root.display())))?;
+        })?;
         let files = listing(&root, &ignore, max_files).await?;
 
         let params = json!({
@@ -257,7 +254,7 @@ impl<'a> RemoteSync<'a> {
             events,
             reconnects,
             changes,
-            _watcher: watcher,
+            watcher,
             progress: None,
             ended: None,
             busy: false,
@@ -354,7 +351,16 @@ impl<'a> RemoteSync<'a> {
                     }
                     None => {}
                 },
-                Step::Change(Some(Ok(ev))) => self.note(&ev),
+                Step::Change(Some(Ok(ev))) => {
+                    // New folders are watched before their files are looked for.
+                    if let Err(e) = self.watcher.follow(&ev) {
+                        self.send(SyncEvent::Failed {
+                            path: self.root.display().to_string(),
+                            message: e.message,
+                        });
+                    }
+                    self.note(&ev);
+                }
                 Step::Change(Some(Err(e))) => self.send(SyncEvent::Failed {
                     path: self.root.display().to_string(),
                     message: format!("watching {}: {e}", self.root.display()),

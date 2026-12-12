@@ -3084,6 +3084,7 @@ dependencies = [
  "chrono",
  "dirs",
  "hex",
+ "notify",
  "png",
  "schemars",
  "serde",
