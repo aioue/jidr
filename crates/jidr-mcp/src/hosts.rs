@@ -22,6 +22,11 @@ const CLIENT_NAME: &str = "mcp";
 /// (MCP starts the host's lease renewal there).
 pub type OnConnect = Box<dyn Fn(&str, &Arc<Client>) + Send + Sync>;
 
+/// Told about a saved host whose client was dropped because the host is gone
+/// from `hosts.json` or has another URL now (MCP forgets what it knew about
+/// the old server there).
+pub type OnDrop = Box<dyn Fn(&str) + Send + Sync>;
+
 /// The clients one MCP server calls, by host.
 pub struct Targets {
     /// This machine's client: where plain names and the machine-wide tools
@@ -36,6 +41,9 @@ pub struct Targets {
     /// Called with each saved host's client when its cell is first filled
     /// by a connect (not for X's, which [`Targets::only`] is given).
     on_connect: Option<OnConnect>,
+    /// Called with each saved host whose cell [`reload`](Self::reload)
+    /// dropped.
+    on_drop: Option<OnDrop>,
 }
 
 struct Saved {
@@ -82,6 +90,7 @@ impl Targets {
             only: None,
             saved: None,
             on_connect: None,
+            on_drop: None,
         }
     }
 
@@ -93,6 +102,7 @@ impl Targets {
             only: None,
             saved: Some(Saved::new(paths, ssh)),
             on_connect: None,
+            on_drop: None,
         }
     }
 
@@ -112,6 +122,7 @@ impl Targets {
             only: Some(host.to_owned()),
             saved: Some(saved),
             on_connect: None,
+            on_drop: None,
         }
     }
 
@@ -119,6 +130,12 @@ impl Targets {
     /// connect, once per host.
     pub(crate) fn on_connect(&mut self, f: OnConnect) {
         self.on_connect = Some(f);
+    }
+
+    /// Calls `f` with each saved host whose client is dropped because the
+    /// host was removed from `hosts.json` or re-pointed ([`reload`](Self::reload)).
+    pub(crate) fn on_drop(&mut self, f: OnDrop) {
+        self.on_drop = Some(f);
     }
 
     /// Where `device` goes: `(host, name)` with the `host/` prefix removed;
@@ -226,15 +243,59 @@ impl Targets {
     /// gone from it, or whose URL changed, loses its client: the cell is
     /// dropped (its `ssh` and lease watcher end once no call uses it), so
     /// routing, [`served`](Self::served) and the next connect follow the
-    /// file. X under `--host X` keeps its client.
+    /// file, and [`on_drop`](Self::on_drop) is told. X under `--host X`
+    /// keeps its client.
     fn reload(&self, saved: &Saved) -> JidrResult<Hosts> {
         let hosts = Hosts::load(&saved.paths)?;
-        lock(&saved.remote).retain(|name, cell| match &cell.url {
-            None => true,
-            Some(url) => hosts.get(name).is_some_and(|h| h.url == *url),
+        let mut dropped = Vec::new();
+        lock(&saved.remote).retain(|name, cell| {
+            let keep = match &cell.url {
+                None => true,
+                Some(url) => hosts.get(name).is_some_and(|h| h.url == *url),
+            };
+            if !keep {
+                dropped.push(name.clone());
+            }
+            keep
         });
         *lock(&saved.hosts) = Some(hosts.clone());
+        if let Some(f) = &self.on_drop {
+            for name in &dropped {
+                f(name);
+            }
+        }
         Ok(hosts)
+    }
+
+    /// Saved hosts only, no local client: routing and the host maps need no
+    /// connection.
+    #[cfg(test)]
+    pub(crate) fn saved_only(paths: JidrPaths, only: Option<&str>) -> Self {
+        Self {
+            local: None,
+            only: only.map(str::to_owned),
+            saved: Some(Saved::new(paths, SshOptions::default())),
+            on_connect: None,
+            on_drop: None,
+        }
+    }
+
+    /// Gives saved host `host` a cell under its URL in `hosts.json`, as its
+    /// first [`client`](Self::client) call does, without connecting.
+    #[cfg(test)]
+    pub(crate) fn open_cell(&self, host: &str) {
+        let Some(saved) = &self.saved else { return };
+        let Ok(hosts) = self.reload(saved) else {
+            return;
+        };
+        let Some(h) = hosts.get(host) else { return };
+        lock(&saved.remote).insert(
+            host.to_owned(),
+            Cell {
+                url: Some(h.url.clone()),
+                client: Arc::default(),
+            },
+        );
     }
 
     /// The client that holds this session's leases and runs the
@@ -399,12 +460,7 @@ mod tests {
     /// Routing never connects, so a `Targets` without a local client is
     /// enough: [`Targets::only`] needs one, so these use the saved hosts alone.
     fn targets(paths: JidrPaths, only: Option<&str>) -> Targets {
-        Targets {
-            local: None,
-            only: only.map(str::to_owned),
-            saved: Some(Saved::new(paths, SshOptions::default())),
-            on_connect: None,
-        }
+        Targets::saved_only(paths, only)
     }
 
     #[test]
@@ -478,6 +534,48 @@ mod tests {
         }
         let cells = t.saved.as_ref().map(|s| lock(&s.remote).len());
         assert_eq!(cells, Some(0));
+    }
+
+    /// A saved host that is re-pointed or removed loses its cell, and
+    /// `on_drop` hears of it once; a host whose URL is unchanged keeps it
+    /// (#171).
+    #[test]
+    fn a_repointed_or_removed_host_is_reported_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = saved(tmp.path(), &["mini", "lab", "pi"]);
+        let mut t = targets(paths.clone(), None);
+        let dropped = Arc::new(Mutex::new(Vec::new()));
+        let heard = dropped.clone();
+        t.on_drop(Box::new(move |h| lock(&heard).push(h.to_owned())));
+        for h in ["mini", "lab", "pi"] {
+            t.open_cell(h);
+        }
+        let cells = |t: &Targets| {
+            let mut c: Vec<String> = t
+                .saved
+                .as_ref()
+                .map(|s| lock(&s.remote).keys().cloned().collect())
+                .unwrap_or_default();
+            c.sort();
+            c
+        };
+        assert_eq!(cells(&t), ["lab", "mini", "pi"]);
+
+        let mut hosts = Hosts::load(&paths).unwrap();
+        hosts.remove("mini").unwrap();
+        hosts.add("mini", "ssh://me@elsewhere.test").unwrap();
+        hosts.save(&paths).unwrap();
+        t.served().unwrap();
+        assert_eq!(*lock(&dropped), ["mini"]);
+        assert_eq!(cells(&t), ["lab", "pi"]);
+
+        let mut hosts = Hosts::load(&paths).unwrap();
+        hosts.remove("lab").unwrap();
+        hosts.save(&paths).unwrap();
+        t.served().unwrap();
+        t.served().unwrap();
+        assert_eq!(*lock(&dropped), ["mini", "lab"], "told once each");
+        assert_eq!(cells(&t), ["pi"]);
     }
 
     #[test]

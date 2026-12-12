@@ -118,6 +118,13 @@ impl Prepared {
             .collect()
     }
 
+    /// Whether the command writes files that [`finish`](Self::finish)
+    /// fetches: named by the caller or left to the server. A caller that
+    /// stops waiting for the command keeps this to fetch them once it ends.
+    pub fn has_outputs(&self) -> bool {
+        !self.outputs.is_empty()
+    }
+
     /// Fetches the `out` files to the local paths the caller gave (or, for an
     /// output the caller left out, into the client's own capture folder under
     /// the server's file name), deletes the server's copies that were sent or

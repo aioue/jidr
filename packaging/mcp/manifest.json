@@ -36,6 +36,7 @@
     { "name": "simulator_lease", "description": "Get a fresh iOS simulator of your own (macOS with Xcode: here, on a saved Mac or on the Mac with the most room), booted and ready for input" },
     { "name": "simulator_release", "description": "Give a leased simulator back: it is shut down and deleted" },
     { "name": "jobs_list", "description": "List long-running operations" },
+    { "name": "jobs_wait", "description": "Wait for a long-running operation and fetch its result and files" },
     { "name": "jobs_cancel", "description": "Cancel a long-running operation" },
     { "name": "screenshot", "description": "PNG of the device screen, with its size and scale" },
     { "name": "tap", "description": "Tap at a point on the screen" },

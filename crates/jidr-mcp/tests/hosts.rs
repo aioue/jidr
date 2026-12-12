@@ -897,6 +897,169 @@ async fn a_lease_recorded_after_a_reconnect_moves_to_the_new_connection() {
     hosts.stop().await;
 }
 
+/// A `pool.get` that `command_run` gave up on at `timeout_s` is recorded
+/// once its job succeeds (#183). mini's `ssh` died while the clone booted,
+/// and the reconnect's renewals ran before MCP knew of the lease, so MCP
+/// moves it to the new connection when the job ends. `jobs_wait {job}` then
+/// answers on mini with the result, placed there, and `command_run
+/// pool.release {lease}` without `host` releases it on mini.
+#[tokio::test]
+async fn a_lease_whose_job_outlived_command_run_is_recorded_and_renewed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hosts = MultiHost::start(tmp.path(), None, vec![HostSpec::new("mini")]).await;
+    let mini = base_on(hosts.daemon(Some("mini"))).await;
+    let mcp = hosts.mcp().await;
+    let gate = hosts.daemon(Some("mini")).backend.gate_starts();
+
+    let pending = mcp
+        .ok(
+            "command_run",
+            json!({ "command": "pool.get", "host": "mini", "params": { "base": "Base" }, "timeout_s": 1 }),
+        )
+        .await;
+    assert_eq!(pending["pending"], true, "{pending}");
+    assert_eq!(pending["host"], "mini", "{pending}");
+    let job = pending["job"]["id"].as_str().unwrap().to_owned();
+    let first = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(l) = any_lease(&mini).await {
+                break l["holder"]["id"].as_u64().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("pool.get's lease");
+
+    hosts.kill_ssh("mini");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while any_lease(&mini)
+            .await
+            .is_some_and(|l| l["expires_at"].is_null())
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the lease in its grace period");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let r = mcp
+                .call(
+                    "command_run",
+                    json!({ "command": "host.budget", "host": "mini" }),
+                )
+                .await;
+            if r.is_error != Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("mini reconnected");
+    gate.add_permits(1);
+
+    let lease = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let l = only_lease(&mini).await;
+            if l["holder"]["kind"] == "connection"
+                && l["holder"]["id"].as_u64() != Some(first)
+                && l["expires_at"].is_null()
+            {
+                break l["id"].as_str().unwrap().to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the lease moved to MCP's new connection");
+
+    let done = mcp
+        .ok("jobs_wait", json!({ "job": job, "timeout_s": 30 }))
+        .await;
+    assert_eq!(done["lease"]["id"], lease.as_str(), "{done}");
+    assert_eq!(done["host"], "mini", "{done}");
+    let name = done["device"]["name"].as_str().unwrap();
+    assert_eq!(done["device_ref"], format!("mini/{name}"), "{done}");
+
+    let released = mcp
+        .ok(
+            "command_run",
+            json!({ "command": "pool.release", "params": { "lease": lease } }),
+        )
+        .await;
+    assert_eq!(released["released"], lease.as_str(), "{released}");
+    assert_eq!(mini.call("pool.list", json!({})).await.unwrap(), json!([]));
+
+    drop(mcp);
+    hosts.stop().await;
+}
+
+/// A fake `adb` on `d` with the ready phone [`SERIAL`], whose
+/// `screenrecord` runs for 4 s and whose `pull` writes `video`.
+fn recorder(d: &TestDaemon, video: Vec<u8>) {
+    let devices = format!(
+        "List of devices attached\n{SERIAL}            device usb:1-1 product:shiba model:Pixel_8 device:shiba transport_id:3\n\n"
+    );
+    jidr_testkit::install_fake_fn(
+        &d.studio.join("platform-tools"),
+        "adb",
+        move |call, reply| {
+            match (call.arg(0), call.arg(1)) {
+                ("devices", _) => reply.out(&devices),
+                ("track-devices", _) | ("shell", "screenrecord") => {
+                    let secs = if call.arg(0) == "shell" { 4 } else { 30 };
+                    reply.wait(Duration::from_secs(secs));
+                }
+                ("pull", _) => std::fs::write(call.arg(2), &video).unwrap(),
+                _ => {}
+            }
+            0
+        },
+    )
+    .unwrap();
+}
+
+/// A command that writes a file and is still running at `timeout_s` leaves
+/// the file on the server (`output_on_server`); `jobs_wait {job}` waits for
+/// it on its host and fetches the file to the path the agent gave (#183).
+#[tokio::test]
+async fn jobs_wait_fetches_a_pending_jobs_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hosts = MultiHost::start(tmp.path(), None, vec![HostSpec::new("mini")]).await;
+    let video = b"an MP4 from mini".to_vec();
+    recorder(hosts.daemon(Some("mini")), video.clone());
+    let mcp = hosts.mcp().await;
+    let local = tmp.path().join("out").join("rec.mp4");
+
+    let pending = mcp
+        .ok(
+            "command_run",
+            json!({
+                "command": "physical.record",
+                "params": { "device": format!("mini/{SERIAL}"), "path": local, "max_seconds": 30 },
+                "timeout_s": 1,
+            }),
+        )
+        .await;
+    assert_eq!(pending["pending"], true, "{pending}");
+    assert_eq!(pending["host"], "mini", "{pending}");
+    let on_server = pending["output_on_server"].as_array().unwrap();
+    assert_eq!(on_server.len(), 1, "{pending}");
+    assert!(!local.exists());
+
+    let job = pending["job"]["id"].as_str().unwrap();
+    let done = mcp
+        .ok("jobs_wait", json!({ "job": job, "timeout_s": 60 }))
+        .await;
+    assert_eq!(done["path"], json!(local), "{done}");
+    assert_eq!(std::fs::read(&local).unwrap(), video);
+
+    drop(mcp);
+    hosts.stop().await;
+}
+
 /// `simulator_lease {host}` and `simulator_release` by `host/UDID` go to
 /// that host, whose error says so. Linux only: on a Mac the daemon would
 /// run the real `xcrun`.
