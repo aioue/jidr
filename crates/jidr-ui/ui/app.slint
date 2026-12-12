@@ -312,7 +312,8 @@ export component AppWindow inherits Window {
                 RootUi.open = false;
                 return accept;
             }
-            if (ev.text == Key.Return && root.pull-open) {
+            // A sheet with a text field takes Return itself.
+            if (ev.text == Key.Return && (root.pull-open || root.save-open)) {
                 return reject;
             }
             if (ev.text == Key.Return && root.active-tab < 0 && root.selected-sim >= 0 && !root.sim-open) {

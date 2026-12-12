@@ -223,7 +223,7 @@ export component SaveSnapshotDialog inherits Sheet {
         width: root.sheet-width - 40px;
         spacing: 10px;
         FieldLabel { height: 16px; text: @tr("Name"); }
-        TextField {
+        name-field := TextField {
             text: root.name;
             focused-look: true;
             edited(t) => { root.name = t; }
@@ -245,6 +245,11 @@ export component SaveSnapshotDialog inherits Sheet {
             }
         }
         Hint { height: 15px; text: root.sizes-hint; }
+    }
+    // The suggested name, selected: typing replaces it, Return keeps it.
+    init => {
+        name-field.grab-focus();
+        name-field.select-all();
     }
     SheetFooter {
         y: root.body-height;

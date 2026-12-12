@@ -580,6 +580,27 @@ export component MorePanel inherits Rectangle {
     }
 }
 
+/// A labelled GPS coordinate field. Typing breaks the field's binding to
+/// `value`, so a new value from elsewhere (a map click, a route) is copied
+/// in; what was typed comes back equal and changes nothing.
+component GpsField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> unit;
+    in property <string> value;
+    callback edited(string);
+    callback accepted();
+    spacing: 5px;
+    changed value => { field.text = root.value; }
+    T { height: 16px; text: root.label; role: Role.label; color: Theme.text-secondary; }
+    field := TextField {
+        text: root.value;
+        unit: root.unit;
+        mono: true;
+        edited(t) => { root.edited(t); }
+        accepted => { root.accepted(); }
+    }
+}
+
 /// GPS (the device design GPS frame): OSM map, coordinates, route replay.
 export component GpsPanel inherits VerticalLayout {
     in property <WidgetsVm> vm;
@@ -665,27 +686,50 @@ export component GpsPanel inherits VerticalLayout {
     }
     // Coordinates (`.form2`).
     property <length> half: (self.width - 28px - 10px) / 2;
+    // One element per field, not a `for` over an array of the values: every
+    // keystroke sets `vm`, which rebuilt such a repeater and its text fields,
+    // so the field lost the focus after each key (#164).
+    property <length> start-x: Theme.rtl ? half + 10px : 0px;
+    property <length> end-x: Theme.rtl ? 0px : half + 10px;
     Rectangle {
         height: 2 * 51px + 10px;
-        for f[j] in [
-            { l: @tr("Latitude"), u: "°", v: root.vm.gps-lat, id: "gps.lat" },
-            { l: @tr("Longitude"), u: "°", v: root.vm.gps-lon, id: "gps.lon" },
-            { l: @tr("Altitude"), u: "m", v: root.vm.gps-alt, id: "gps.alt" },
-            { l: @tr("Bearing"), u: "°", v: root.vm.gps-bearing, id: "gps.bearing" },
-        ]: VerticalLayout {
-            property <int> column: Math.mod(j, 2);
-            x: Theme.rtl ? (1 - column) * (half + 10px) : column * (half + 10px);
-            y: floor(j / 2) * 61px;
-            width: half;
-            spacing: 5px;
-            T { height: 16px; text: f.l; role: Role.label; color: Theme.text-secondary; }
-            TextField {
-                text: f.v;
-                unit: f.u;
-                mono: true;
-                edited(t) => { root.action(f.id, t); }
-                accepted(t) => { root.action("gps.set", ""); }
-            }
+        GpsField {
+            x: root.start-x;
+            width: root.half;
+            label: @tr("Latitude");
+            unit: "°";
+            value: root.vm.gps-lat;
+            edited(t) => { root.action("gps.lat", t); }
+            accepted => { root.action("gps.set", ""); }
+        }
+        GpsField {
+            x: root.end-x;
+            width: root.half;
+            label: @tr("Longitude");
+            unit: "°";
+            value: root.vm.gps-lon;
+            edited(t) => { root.action("gps.lon", t); }
+            accepted => { root.action("gps.set", ""); }
+        }
+        GpsField {
+            x: root.start-x;
+            y: 61px;
+            width: root.half;
+            label: @tr("Altitude");
+            unit: "m";
+            value: root.vm.gps-alt;
+            edited(t) => { root.action("gps.alt", t); }
+            accepted => { root.action("gps.set", ""); }
+        }
+        GpsField {
+            x: root.end-x;
+            y: 61px;
+            width: root.half;
+            label: @tr("Bearing");
+            unit: "°";
+            value: root.vm.gps-bearing;
+            edited(t) => { root.action("gps.bearing", t); }
+            accepted => { root.action("gps.set", ""); }
         }
     }
     Button {
