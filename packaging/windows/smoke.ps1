@@ -34,6 +34,8 @@ $data = Join-Path $env:LOCALAPPDATA 'Jidr'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Jidr.lnk'
 $wi = New-Object -ComObject WindowsInstaller.Installer
 # The installed products sharing the MSI's UpgradeCode, with their versions.
+# A function's output is unrolled: one product comes back as a plain string,
+# so callers wrap the call in @(...) to index it.
 function Get-JidrProducts {
   $codes = $wi.GetType().InvokeMember('RelatedProducts', 'GetProperty', $null, $wi, @($upgradeCode))
   @(foreach ($code in $codes) {
@@ -62,7 +64,7 @@ function Get-UserPathEntries {
 try {
   Invoke-Msiexec install-old @('/i', "`"$old`"")
   if (-not (Test-Path "$folder\jidr.exe")) { throw "the old MSI didn't install $folder\jidr.exe" }
-  $products = Get-JidrProducts
+  $products = @(Get-JidrProducts)
   if ($products.Count -ne 1 -or $products[0] -ne '0.0.1') { throw "after the old install: products $($products -join ', ')" }
 
   # A daemon and the app from the old install: the upgrade must close the
@@ -75,7 +77,7 @@ try {
   Set-Content (Join-Path $data 'msi-smoke.txt') 'kept'
 
   Invoke-Msiexec upgrade @('/i', "`"$new`"", 'MSIRESTARTMANAGERCONTROL=Disable')
-  $products = Get-JidrProducts
+  $products = @(Get-JidrProducts)
   if ($products.Count -ne 1 -or $products[0] -ne $Version) { throw "after the upgrade: products $($products -join ', '), expected only $Version" }
   if ($app -and (Get-Apps).Count -ne 0) { throw "the upgrade left the old desktop app running" }
   if ((Get-Daemons).Count -ne 0) { throw "the upgrade left the old daemon running" }
@@ -100,7 +102,7 @@ try {
   if ((Get-Daemons).Count -ne 0) { throw "the uninstall left the daemon running" }
   if (Test-Path $folder) { throw "the uninstall left $folder" }
   if (Test-Path $shortcut) { throw "the uninstall left $shortcut" }
-  if ((Get-JidrProducts).Count -ne 0) { throw "the uninstall left a product registered" }
+  if (@(Get-JidrProducts).Count -ne 0) { throw "the uninstall left a product registered" }
   if (@(Get-UserPathEntries | Where-Object { $_ -ieq $folder }).Count -ne 0) { throw "the uninstall left $folder on the user PATH" }
   if (-not (Test-Path (Join-Path $data 'msi-smoke.txt'))) { throw "the uninstall removed $data" }
   "MSI ok: install, upgrade to $Version, PATH, shortcut, uninstall; $data kept"
