@@ -20,7 +20,7 @@ import { SimDetail, SimView } from "simulators.slint";
 import { DeviceSheet } from "device_form.slint";
 import { ConfirmDialog, ExhaustedDialog, LicenseDialog } from "forms.slint";
 import { Palette } from "palette.slint";
-import { DeviceView, WidgetPanel } from "player.slint";
+import { DeviceView, WidgetPanel, PlayerTools } from "player.slint";
 import { BatteryPanel, NetworkPanel, SensorsPanel, MorePanel, GpsPanel } from "widgets/panels.slint";
 import { RootBadge } from "components/status.slint";
 import { SnapshotsPage, SaveSnapshotDialog, RefuseRestoreDialog } from "snapshots.slint";
@@ -28,9 +28,9 @@ import { SetupWindow } from "wizard.slint";
 import { SettingsWindow } from "settings.slint";
 import { RootUi, RootLayer, RootSheetState, RootStep, RootStepState, RootStepVm, RootLogLine } from "../src/root/root.slint";
 export { RootUi, RootSheetState, RootStep, RootStepState, RootStepVm, RootLogLine }
-import { DeviceVm, JobVm, TabVm, SnapshotVm, DevState, DevKind, RootKind, FormFactor, JobTone, ConnState, RootChoice, ImageRowVm, OptionVm, DeviceForm, DetectRow, PlanRow, UsageRow, PaletteKind, PaletteItem, LogLine, WidgetsVm, SyncVm, BudgetVm, BudgetLevel, ExhaustedRow, PhoneVm, PhoneLook, SimVm, HostVm, HostRow } from "types.slint";
+import { DeviceVm, JobVm, TabVm, SnapshotVm, DevState, DevKind, RootKind, FormFactor, JobTone, ConnState, RootChoice, ImageRowVm, OptionVm, DeviceForm, DetectRow, PlanRow, UsageRow, PaletteKind, PaletteItem, LogLine, WidgetsVm, SyncVm, BudgetVm, BudgetLevel, ExhaustedRow, PhoneVm, PhoneLook, SimVm, HostVm, HostRow, PlayerTool } from "types.slint";
 
-export { Theme, Platform, Icons, DeviceVm, JobVm, TabVm, SnapshotVm, DevState, DevKind, RootKind, FormFactor, JobTone, ConnState, RootChoice, ImageRowVm, OptionVm, DeviceForm, DetectRow, PlanRow, UsageRow, PaletteKind, PaletteItem, LogLine, WidgetsVm, SyncVm, BudgetVm, BudgetLevel, ExhaustedRow, PhoneVm, PhoneLook, SimVm, HostVm, HostRow, SetupWindow, SettingsWindow }
+export { Theme, Platform, Icons, DeviceVm, JobVm, TabVm, SnapshotVm, DevState, DevKind, RootKind, FormFactor, JobTone, ConnState, RootChoice, ImageRowVm, OptionVm, DeviceForm, DetectRow, PlanRow, UsageRow, PaletteKind, PaletteItem, LogLine, WidgetsVm, SyncVm, BudgetVm, BudgetLevel, ExhaustedRow, PhoneVm, PhoneLook, SimVm, HostVm, HostRow, PlayerTool, PlayerTools, SetupWindow, SettingsWindow }
 
 export component AppWindow inherits Window {
     in-out property <[DeviceVm]> devices;
@@ -345,6 +345,7 @@ export component AppWindow inherits Window {
         conn-text: root.conn-text;
         select-tab(i) => { root.select-tab(i); }
         close-tab(i) => { root.close-tab(i); }
+        sidebar-visible: root.sidebar-visible;
         toggle-sidebar => { root.sidebar-visible = !root.sidebar-visible; }
         drag-window => { root.drag-window(); }
         // Device tab: its root badge and serial on the end side.

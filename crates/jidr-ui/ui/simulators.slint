@@ -308,13 +308,14 @@ export component SimView inherits Rectangle {
             height: 32px;
             spacing: 2px;
             for k[j] in root.host-name == "" ? [
-                { a: "screenshot", i: Icons.camera },
-                { a: "simulator", i: Icons.external-link },
+                { a: "screenshot", i: Icons.camera, t: @tr("Screenshot") },
+                { a: "simulator", i: Icons.external-link, t: @tr("Open in Simulator") },
             ] : [
-                { a: "screenshot", i: Icons.camera },
+                { a: "screenshot", i: Icons.camera, t: @tr("Screenshot") },
             ]: IconButton {
                 icon: k.i;
                 icon-size: Theme.icon-md;
+                tooltip: k.t;
                 clicked => { root.action(k.a); }
             }
             if root.host-name != "": Rectangle {

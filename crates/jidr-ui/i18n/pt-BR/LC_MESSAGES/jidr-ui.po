@@ -536,7 +536,7 @@ msgstr "Configurar o Android SDK"
 msgid "Find or install the emulator and an image"
 msgstr "Encontrar ou instalar o emulador e uma imagem"
 
-#: src/palette/mod.rs ui/device_form.slint
+#: src/palette/mod.rs ui/device_form.slint ui/shell.slint
 msgid "New device"
 msgstr "Novo dispositivo"
 
@@ -896,7 +896,7 @@ msgstr "Salvando…"
 msgid "Save"
 msgstr "Salvar"
 
-#: src/root/props/props.slint src/root/root.slint ui/device_form.slint ui/forms.slint ui/phones.slint ui/settings.slint ui/snapshots.slint ui/wizard.slint
+#: src/root/props/props.slint src/root/root.slint ui/device_form.slint ui/forms.slint ui/phones.slint ui/settings.slint ui/shell.slint ui/snapshots.slint ui/wizard.slint
 msgid "Cancel"
 msgstr "Cancelar"
 
@@ -1851,6 +1851,10 @@ msgid "Stop"
 msgstr "Parar"
 
 #: ui/launcher.slint
+msgid "More actions"
+msgstr "Mais ações"
+
+#: ui/launcher.slint
 msgid "Its whole state is saved and it uses no RAM. Resume picks up where it left off, in seconds."
 msgstr "Todo o estado está salvo e ele não usa RAM. Retomar continua de onde parou, em segundos."
 
@@ -2010,7 +2014,7 @@ msgstr "Conecte um celular com a depuração USB ativada."
 msgid "Logcat and Shell open on this computer only. In a terminal, run jidr phone logcat {} or jidr phone shell {} <command>"
 msgstr "Logcat e Shell só abrem neste computador. Em um terminal, execute jidr phone logcat {} ou jidr phone shell {} <command>"
 
-#: ui/phones.slint ui/simulators.slint
+#: ui/phones.slint ui/player.slint ui/simulators.slint
 msgid "Screenshot"
 msgstr "Captura de tela"
 
@@ -2058,11 +2062,11 @@ msgstr "Indisponível"
 msgid "Tools"
 msgstr "Ferramentas"
 
-#: ui/phones.slint
+#: ui/phones.slint ui/player.slint
 msgid "Stop recording"
 msgstr "Parar gravação"
 
-#: ui/phones.slint
+#: ui/phones.slint ui/player.slint
 msgid "Record"
 msgstr "Gravar"
 
@@ -2094,6 +2098,38 @@ msgstr "Solte um APK na tela aberta para instalá-lo, ou qualquer outro arquivo 
 msgid "Details"
 msgstr "Detalhes"
 
+#: ui/phones.slint ui/player.slint ui/wizard.slint
+msgid "Back"
+msgstr "Voltar"
+
+#: ui/phones.slint ui/player.slint
+msgid "Home"
+msgstr "Início"
+
+#: ui/phones.slint ui/player.slint
+msgid "Recent apps"
+msgstr "Apps recentes"
+
+#: ui/phones.slint ui/player.slint
+msgid "Volume down"
+msgstr "Diminuir volume"
+
+#: ui/phones.slint ui/player.slint
+msgid "Volume up"
+msgstr "Aumentar volume"
+
+#: ui/phones.slint ui/player.slint
+msgid "Power"
+msgstr "Ligar/desligar"
+
+#: ui/phones.slint
+msgid "Open logcat in Terminal"
+msgstr "Abrir o logcat no Terminal"
+
+#: ui/phones.slint
+msgid "Open a shell in Terminal"
+msgstr "Abrir um shell no Terminal"
+
 #: ui/phones.slint ui/simulators.slint
 msgid "Connecting to the screen…"
 msgstr "Conectando à tela…"
@@ -2119,8 +2155,44 @@ msgid "Pull"
 msgstr "Copiar"
 
 #: ui/player.slint
+msgid "Rotate left"
+msgstr "Girar para a esquerda"
+
+#: ui/player.slint
+msgid "Rotate right"
+msgstr "Girar para a direita"
+
+#: ui/player.slint
+msgid "Pixel-perfect"
+msgstr "Pixel a pixel"
+
+#: ui/player.slint
+msgid "Fullscreen"
+msgstr "Tela cheia"
+
+#: ui/player.slint
+msgid "Share the clipboard"
+msgstr "Compartilhar a área de transferência"
+
+#: ui/player.slint
+msgid "Exit fullscreen"
+msgstr "Sair da tela cheia"
+
+#: ui/player.slint
+msgid "Stop sharing the clipboard"
+msgstr "Parar de compartilhar a área de transferência"
+
+#: ui/player.slint
 msgid "Clipboard sharing works only with devices on this computer"
 msgstr "O compartilhamento da área de transferência só funciona com dispositivos deste computador"
+
+#: ui/player.slint
+msgid "Hide the widget panel"
+msgstr "Ocultar o painel de ferramentas"
+
+#: ui/player.slint
+msgid "Show the widget panel"
+msgstr "Mostrar o painel de ferramentas"
 
 #: ui/player.slint
 msgid "Filter tag, pid or text"
@@ -2133,6 +2205,14 @@ msgstr "Acompanhando"
 #: ui/player.slint
 msgid "Follow"
 msgstr "Acompanhar"
+
+#: ui/player.slint
+msgid "Clear logcat"
+msgstr "Limpar o logcat"
+
+#: ui/player.slint
+msgid "Close logcat"
+msgstr "Fechar o logcat"
 
 #: ui/player.slint
 msgid "Paused"
@@ -2464,8 +2544,20 @@ msgid "Its devices stay on that computer; this one stops showing them, and their
 msgstr "Os dispositivos continuam naquele computador; este deixa de mostrá-los e as abas deles fecham. Você pode adicionar o host de novo depois."
 
 #: ui/shell.slint
+msgid "Close tab"
+msgstr "Fechar aba"
+
+#: ui/shell.slint
 msgid "Library"
 msgstr "Biblioteca"
+
+#: ui/shell.slint
+msgid "Hide the sidebar"
+msgstr "Ocultar a barra lateral"
+
+#: ui/shell.slint
+msgid "Show the sidebar"
+msgstr "Mostrar a barra lateral"
 
 # unsure: dispositivos possíveis for fit; alternative cabem ~{n} dispositivos
 #: ui/shell.slint
@@ -2602,6 +2694,10 @@ msgstr "Os agentes recebem um simulador próprio com a ferramenta MCP simulator_
 #: ui/snapshots.slint
 msgid "Saved on every stop · used for fast start"
 msgstr "Salvo a cada parada · usado para início rápido"
+
+#: ui/snapshots.slint
+msgid "Delete snapshot"
+msgstr "Apagar snapshot"
 
 #: ui/snapshots.slint
 msgid "No snapshots yet. A snapshot saves memory and disk exactly as they are, tagged with the root mode."
@@ -2826,6 +2922,26 @@ msgid "Android controls"
 msgstr "Controles do Android"
 
 #: ui/widgets/panels.slint
+msgid "Up"
+msgstr "Cima"
+
+#: ui/widgets/panels.slint
+msgid "Left"
+msgstr "Esquerda"
+
+#: ui/widgets/panels.slint
+msgid "Select"
+msgstr "Selecionar"
+
+#: ui/widgets/panels.slint
+msgid "Right"
+msgstr "Direita"
+
+#: ui/widgets/panels.slint
+msgid "Down"
+msgstr "Baixo"
+
+#: ui/widgets/panels.slint
 msgid "Previous"
 msgstr "Anterior"
 
@@ -3000,6 +3116,18 @@ msgid "Choose a file…"
 msgstr "Escolher um arquivo…"
 
 #: ui/widgets/panels.slint
+msgid "Play the route"
+msgstr "Reproduzir a rota"
+
+#: ui/widgets/panels.slint
+msgid "Resume the route"
+msgstr "Retomar a rota"
+
+#: ui/widgets/panels.slint
+msgid "Pause the route"
+msgstr "Pausar a rota"
+
+#: ui/widgets/panels.slint
 msgid "Loop"
 msgstr "Repetir"
 
@@ -3058,10 +3186,6 @@ msgstr "Em {}"
 #: ui/wizard.slint
 msgid "Use an existing SDK…"
 msgstr "Usar um SDK existente…"
-
-#: ui/wizard.slint
-msgid "Back"
-msgstr "Voltar"
 
 #: ui/wizard.slint
 msgid "Decline"

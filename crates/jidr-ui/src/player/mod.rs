@@ -786,6 +786,9 @@ fn drop_bench_hooks(ctx: &Rc<Ctx>) {
 }
 
 #[cfg(test)]
+mod toolbar_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::{State, render};

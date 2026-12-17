@@ -7,7 +7,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { T, Role, Tone, Tones, Icon, IconButton, Button, ButtonKind, Pill, Kbd, Segmented, TextField, Scroll, InfoTip } from "components/base.slint";
 import { StatusPill } from "components/status.slint";
-import { DeviceVm, DevState, DevKind, FormFactor, LogLine } from "types.slint";
+import { DeviceVm, DevState, DevKind, FormFactor, LogLine, PlayerTool } from "types.slint";
 
 /// Our own sample app for snapshots (no Android or Google UI): the
 /// delivery screen from the design.
@@ -65,6 +65,27 @@ export component MockScreen inherits Rectangle {
     }
 }
 
+/// The device toolbar's buttons, top to bottom (`Toolbar`). Each has a
+/// label and its shortcut, if any, for its tooltip (#205): the shortcuts
+/// are the ones `meta-key` and `fullscreen-key` handle in app.slint.
+export global PlayerTools {
+    out property <[PlayerTool]> all: [
+        { id: "back", icon: Theme.rtl ? Icons.arrow-right : Icons.arrow-left, sep: false, label: @tr("Back"), kbd: "" },
+        { id: "home", icon: Icons.circle, sep: false, label: @tr("Home"), kbd: "" },
+        { id: "recents", icon: Icons.square, sep: true, label: @tr("Recent apps"), kbd: "" },
+        { id: "volume-up", icon: Icons.volume-2, sep: false, label: @tr("Volume up"), kbd: "" },
+        { id: "volume-down", icon: Icons.volume-1, sep: true, label: @tr("Volume down"), kbd: "" },
+        { id: "rotate-left", icon: Icons.rotate-ccw, sep: false, label: @tr("Rotate left"), kbd: "" },
+        { id: "rotate-right", icon: Icons.rotate-cw, sep: false, label: @tr("Rotate right"), kbd: "" },
+        { id: "power", icon: Icons.power, sep: true, label: @tr("Power"), kbd: "" },
+        { id: "screenshot", icon: Icons.camera, sep: false, label: @tr("Screenshot"), kbd: Platform.shift-cmd("S") },
+        { id: "record", icon: Icons.circle-dot, sep: false, label: @tr("Record"), kbd: "" },
+        { id: "pixel-perfect", icon: Icons.scan, sep: false, label: @tr("Pixel-perfect"), kbd: Platform.alt-cmd("0") },
+        { id: "fullscreen", icon: Icons.maximize-2, sep: false, label: @tr("Fullscreen"), kbd: Platform.ctrl-cmd("F") },
+        { id: "clipboard", icon: Icons.clipboard, sep: false, label: @tr("Share the clipboard"), kbd: "" },
+    ];
+}
+
 /// The vertical device toolbar (`.vtool`), 48 px.
 component Toolbar inherits Rectangle {
     in property <bool> pixel-perfect;
@@ -88,24 +109,15 @@ component Toolbar inherits Rectangle {
         padding-bottom: 8px;
         spacing: 2px;
         alignment: start;
-        for t[i] in [
-            { id: "back", icon: Theme.rtl ? Icons.arrow-right : Icons.arrow-left, sep: false },
-            { id: "home", icon: Icons.circle, sep: false },
-            { id: "recents", icon: Icons.square, sep: true },
-            { id: "volume-up", icon: Icons.volume-2, sep: false },
-            { id: "volume-down", icon: Icons.volume-1, sep: true },
-            { id: "rotate-left", icon: Icons.rotate-ccw, sep: false },
-            { id: "rotate-right", icon: Icons.rotate-cw, sep: false },
-            { id: "power", icon: Icons.power, sep: true },
-            { id: "screenshot", icon: Icons.camera, sep: false },
-            { id: "record", icon: Icons.circle-dot, sep: false },
-            { id: "pixel-perfect", icon: Icons.scan, sep: false },
-            { id: "fullscreen", icon: Icons.maximize-2, sep: false },
-            { id: "clipboard", icon: Icons.clipboard, sep: false },
-        ]: Rectangle {
+        for t[i] in PlayerTools.all: Rectangle {
             height: t.sep ? 43px : 34px;
             if t.id != "clipboard" || !root.remote: IconButton {
                 y: 1px;
+                tooltip: t.id == "record" && root.recording ? @tr("Stop recording")
+                    : t.id == "fullscreen" && root.fullscreen ? @tr("Exit fullscreen")
+                    : t.id == "clipboard" && root.clipboard-shared ? @tr("Stop sharing the clipboard")
+                    : t.label;
+                shortcut: t.kbd;
                 icon: t.id == "fullscreen" && root.fullscreen ? Icons.minimize-2 : t.icon;
                 // Fullscreen is view state: it works before the device runs.
                 enabled: root.running || t.id == "fullscreen";
@@ -138,6 +150,8 @@ component Toolbar inherits Rectangle {
         y: parent.height - 8px - self.height;
         icon: Theme.rtl ? Icons.panel-left : Icons.panel-right;
         on: root.panel-open;
+        tooltip: root.panel-open ? @tr("Hide the widget panel") : @tr("Show the widget panel");
+        shortcut: Platform.cmd("J");
         clicked => { root.tool("panel"); }
     }
 }
@@ -190,8 +204,8 @@ component Logcat inherits Rectangle {
                 kbd: Platform.cmd("F");
                 clicked => { root.toggle-follow(); }
             }
-            Button { small: true; icon-only: true; has-icon: true; kind: ButtonKind.tertiary; icon: Icons.trash-2; clicked => { root.clear(); } }
-            Button { small: true; icon-only: true; has-icon: true; kind: ButtonKind.tertiary; icon: Icons.x; clicked => { root.close(); } }
+            Button { small: true; icon-only: true; has-icon: true; kind: ButtonKind.tertiary; icon: Icons.trash-2; tooltip: @tr("Clear logcat"); clicked => { root.clear(); } }
+            Button { small: true; icon-only: true; has-icon: true; kind: ButtonKind.tertiary; icon: Icons.x; tooltip: @tr("Close logcat"); kbd: Platform.cmd("L"); clicked => { root.close(); } }
         }
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border-default; }
     }

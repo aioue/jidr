@@ -105,6 +105,7 @@ component SnapCard inherits Rectangle {
         has-icon: true;
         kind: ButtonKind.tertiary;
         icon: Icons.trash-2;
+        tooltip: @tr("Delete snapshot");
         clicked => { root.delete(); }
     }
 }

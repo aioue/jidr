@@ -16,4 +16,15 @@ export global Platform {
     pure public function shift-cmd(key: string) -> string {
         return mac ? "⇧⌘" + key : "Ctrl+Shift+" + key;
     }
+
+    /// "⌥⌘0" on macOS, "Ctrl+Alt+0" elsewhere.
+    pure public function alt-cmd(key: string) -> string {
+        return mac ? "⌥⌘" + key : "Ctrl+Alt+" + key;
+    }
+
+    /// "⌃⌘F" on macOS; elsewhere Ctrl and the Super (Windows) key, which
+    /// Slint reports as `meta`.
+    pure public function ctrl-cmd(key: string) -> string {
+        return mac ? "⌃⌘" + key : "Ctrl+Super+" + key;
+    }
 }
