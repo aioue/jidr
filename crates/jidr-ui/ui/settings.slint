@@ -707,7 +707,9 @@ export component SettingsWindow inherits Window {
             }
         }
         T {
+            x: 0px;
             y: 30px;
+            width: parent.width;
             height: 36px;
             text: @tr("Devices on these computers show in the sidebar under each host's name. The jidr CLI shares this list (jidr remote).");
             color: Theme.text-secondary;
@@ -715,7 +717,9 @@ export component SettingsWindow inherits Window {
             vertical-alignment: top;
         }
         if root.hosts-error != "": T {
+            x: 0px;
             y: 74px;
+            width: parent.width;
             height: 32px;
             text: root.hosts-error;
             font-size: 12px;
