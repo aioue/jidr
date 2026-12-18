@@ -567,7 +567,7 @@ msgstr "إعداد Android SDK"
 msgid "Find or install the emulator and an image"
 msgstr "العثور على المحاكي وصورة نظام أو تثبيتهما"
 
-#: src/palette/mod.rs ui/device_form.slint
+#: src/palette/mod.rs ui/device_form.slint ui/shell.slint
 msgid "New device"
 msgstr "جهاز جديد"
 
@@ -931,7 +931,7 @@ msgstr "جارٍ الحفظ…"
 msgid "Save"
 msgstr "حفظ"
 
-#: src/root/props/props.slint src/root/root.slint ui/device_form.slint ui/forms.slint ui/phones.slint ui/settings.slint ui/snapshots.slint ui/wizard.slint
+#: src/root/props/props.slint src/root/root.slint ui/device_form.slint ui/forms.slint ui/phones.slint ui/settings.slint ui/shell.slint ui/snapshots.slint ui/wizard.slint
 msgid "Cancel"
 msgstr "إلغاء"
 
@@ -1915,6 +1915,10 @@ msgid "Stop"
 msgstr "إيقاف"
 
 #: ui/launcher.slint
+msgid "More actions"
+msgstr "مزيد من الإجراءات"
+
+#: ui/launcher.slint
 msgid "Its whole state is saved and it uses no RAM. Resume picks up where it left off, in seconds."
 msgstr "حالته كاملةً محفوظة ولا يستهلك ذاكرة. «استئناف» يكمل من حيث توقف، في ثوانٍ."
 
@@ -2075,7 +2079,7 @@ msgstr "وصّل هاتفًا مفعَّلًا عليه تصحيح أخطاء US
 msgid "Logcat and Shell open on this computer only. In a terminal, run jidr phone logcat {} or jidr phone shell {} <command>"
 msgstr "يفتح Logcat وShell على هذا الحاسوب فقط. في الطرفية، شغّل jidr phone logcat ⁨{}⁩ أو jidr phone shell ⁨{}⁩ <command>"
 
-#: ui/phones.slint ui/simulators.slint
+#: ui/phones.slint ui/player.slint ui/simulators.slint
 msgid "Screenshot"
 msgstr "لقطة شاشة"
 
@@ -2123,11 +2127,11 @@ msgstr "غير متاح"
 msgid "Tools"
 msgstr "الأدوات"
 
-#: ui/phones.slint
+#: ui/phones.slint ui/player.slint
 msgid "Stop recording"
 msgstr "إيقاف التسجيل"
 
-#: ui/phones.slint
+#: ui/phones.slint ui/player.slint
 msgid "Record"
 msgstr "تسجيل"
 
@@ -2159,6 +2163,38 @@ msgstr "أفلت ملف APK على الشاشة المفتوحة لتثبيته�
 msgid "Details"
 msgstr "التفاصيل"
 
+#: ui/phones.slint ui/player.slint ui/wizard.slint
+msgid "Back"
+msgstr "رجوع"
+
+#: ui/phones.slint ui/player.slint
+msgid "Home"
+msgstr "الشاشة الرئيسية"
+
+#: ui/phones.slint ui/player.slint
+msgid "Recent apps"
+msgstr "التطبيقات الأخيرة"
+
+#: ui/phones.slint ui/player.slint
+msgid "Volume down"
+msgstr "خفض الصوت"
+
+#: ui/phones.slint ui/player.slint
+msgid "Volume up"
+msgstr "رفع الصوت"
+
+#: ui/phones.slint ui/player.slint
+msgid "Power"
+msgstr "زر التشغيل"
+
+#: ui/phones.slint
+msgid "Open logcat in Terminal"
+msgstr "فتح logcat في الطرفية"
+
+#: ui/phones.slint
+msgid "Open a shell in Terminal"
+msgstr "فتح Shell في الطرفية"
+
 #: ui/phones.slint ui/simulators.slint
 msgid "Connecting to the screen…"
 msgstr "جارٍ الاتصال بالشاشة…"
@@ -2184,8 +2220,44 @@ msgid "Pull"
 msgstr "جلب"
 
 #: ui/player.slint
+msgid "Rotate left"
+msgstr "تدوير لليسار"
+
+#: ui/player.slint
+msgid "Rotate right"
+msgstr "تدوير لليمين"
+
+#: ui/player.slint
+msgid "Pixel-perfect"
+msgstr "دقة البكسل"
+
+#: ui/player.slint
+msgid "Fullscreen"
+msgstr "ملء الشاشة"
+
+#: ui/player.slint
+msgid "Share the clipboard"
+msgstr "مشاركة الحافظة"
+
+#: ui/player.slint
+msgid "Exit fullscreen"
+msgstr "الخروج من ملء الشاشة"
+
+#: ui/player.slint
+msgid "Stop sharing the clipboard"
+msgstr "إيقاف مشاركة الحافظة"
+
+#: ui/player.slint
 msgid "Clipboard sharing works only with devices on this computer"
 msgstr "مشاركة الحافظة تعمل فقط مع الأجهزة على هذا الحاسوب"
+
+#: ui/player.slint
+msgid "Hide the widget panel"
+msgstr "إخفاء لوحة الأدوات"
+
+#: ui/player.slint
+msgid "Show the widget panel"
+msgstr "إظهار لوحة الأدوات"
 
 #: ui/player.slint
 msgid "Filter tag, pid or text"
@@ -2199,6 +2271,14 @@ msgstr "قيد التتبّع"
 #: ui/player.slint
 msgid "Follow"
 msgstr "تتبّع"
+
+#: ui/player.slint
+msgid "Clear logcat"
+msgstr "مسح logcat"
+
+#: ui/player.slint
+msgid "Close logcat"
+msgstr "إغلاق logcat"
 
 #: ui/player.slint
 msgid "Paused"
@@ -2533,8 +2613,20 @@ msgid "Its devices stay on that computer; this one stops showing them, and their
 msgstr "تبقى أجهزته على ذلك الحاسوب؛ ويتوقف هذا الحاسوب عن عرضها وتُغلق ألسنتها. يمكنك إضافة المضيف مجددًا لاحقًا."
 
 #: ui/shell.slint
+msgid "Close tab"
+msgstr "إغلاق التبويب"
+
+#: ui/shell.slint
 msgid "Library"
 msgstr "المكتبة"
+
+#: ui/shell.slint
+msgid "Hide the sidebar"
+msgstr "إخفاء الشريط الجانبي"
+
+#: ui/shell.slint
+msgid "Show the sidebar"
+msgstr "إظهار الشريط الجانبي"
 
 # unsure: drops 'fit' to stay short: 'running {} of about {n} devices'. Longer: «{} من نحو {n} أجهزة تتسع لها الذاكرة».
 #: ui/shell.slint
@@ -2674,6 +2766,10 @@ msgstr "يحصل الوكلاء على محاكٍ خاص بهم بأداة MCP �
 #: ui/snapshots.slint
 msgid "Saved on every stop · used for fast start"
 msgstr "تُحفظ عند كل إيقاف · للتشغيل السريع"
+
+#: ui/snapshots.slint
+msgid "Delete snapshot"
+msgstr "حذف اللقطة"
 
 #: ui/snapshots.slint
 msgid "No snapshots yet. A snapshot saves memory and disk exactly as they are, tagged with the root mode."
@@ -2900,6 +2996,26 @@ msgid "Android controls"
 msgstr "عناصر تحكم أندرويد"
 
 #: ui/widgets/panels.slint
+msgid "Up"
+msgstr "أعلى"
+
+#: ui/widgets/panels.slint
+msgid "Left"
+msgstr "يسار"
+
+#: ui/widgets/panels.slint
+msgid "Select"
+msgstr "تحديد"
+
+#: ui/widgets/panels.slint
+msgid "Right"
+msgstr "يمين"
+
+#: ui/widgets/panels.slint
+msgid "Down"
+msgstr "أسفل"
+
+#: ui/widgets/panels.slint
 msgid "Previous"
 msgstr "السابق"
 
@@ -3073,6 +3189,18 @@ msgid "Choose a file…"
 msgstr "اختيار ملف…"
 
 #: ui/widgets/panels.slint
+msgid "Play the route"
+msgstr "تشغيل المسار"
+
+#: ui/widgets/panels.slint
+msgid "Resume the route"
+msgstr "استئناف المسار"
+
+#: ui/widgets/panels.slint
+msgid "Pause the route"
+msgstr "إيقاف المسار مؤقتًا"
+
+#: ui/widgets/panels.slint
 msgid "Loop"
 msgstr "تكرار"
 
@@ -3132,10 +3260,6 @@ msgstr "إلى ⁨{}⁩"
 #: ui/wizard.slint
 msgid "Use an existing SDK…"
 msgstr "استخدام SDK موجود…"
-
-#: ui/wizard.slint
-msgid "Back"
-msgstr "رجوع"
 
 #: ui/wizard.slint
 msgid "Decline"

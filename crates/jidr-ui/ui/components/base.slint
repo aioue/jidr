@@ -203,6 +203,37 @@ export component Kbd inherits Rectangle {
     }
 }
 
+/// Tooltip content (`.tip`): a short label, then the shortcut if there is
+/// one. Shown by `Tooltip` after its 500 ms hover delay (Tooltip spec).
+component Tip inherits Rectangle {
+    in property <string> text;
+    in property <string> kbd;
+    property <length> pad: 8px;
+    property <length> gap: 8px;
+    // Min and preferred sizes, not `width`: Slint sizes the tooltip's
+    // popup from them, and a fixed size isn't seen through `Tooltip`.
+    min-width: label.preferred-width + 2 * pad + (kbd != "" ? keys.width + gap : 0px);
+    preferred-width: self.min-width;
+    min-height: 28px;
+    preferred-height: self.min-height;
+    border-radius: Theme.radius-sm;
+    background: Theme.elevation-2-surface;
+    border-width: 1px;
+    border-color: Theme.border-default;
+    label := T {
+        x: Theme.rtl && kbd != "" ? pad + keys.width + gap : pad;
+        width: self.preferred-width;
+        text: root.text;
+        font-size: 12px;
+        horizontal-alignment: left;
+    }
+    keys := Kbd {
+        visible: kbd != "";
+        x: Theme.rtl ? pad : parent.width - pad - self.width;
+        text: root.kbd;
+    }
+}
+
 export enum ButtonKind { secondary, primary, tertiary, destructive }
 
 /// Button (`.btn`): md 30 px or sm 24 px, optional icon and kbd hint.
@@ -214,9 +245,13 @@ export component Button inherits Rectangle {
     in property <bool> small: false;
     in property <bool> enabled: true;
     in property <string> kbd;
-    /// Icon-only square button.
+    /// Icon-only square button. It needs a `tooltip`.
     in property <bool> icon-only: false;
+    /// What the button does, in a tooltip with `kbd` (Tooltip spec).
+    in property <string> tooltip;
     callback clicked();
+    accessible-role: button;
+    accessible-label: icon-only ? root.tooltip : root.text;
     property <length> pad: small ? 8px : 12px;
     property <length> gap: small ? 6px : 8px;
     property <length> isz: small ? Theme.icon-sm : Theme.icon-md;
@@ -257,7 +292,7 @@ export component Button inherits Rectangle {
         horizontal-alignment: left;
     }
     kbdv := Kbd {
-        visible: kbd != "";
+        visible: kbd != "" && !icon-only;
         x: Theme.rtl ? pad : parent.width - pad - self.width;
         text: kbd;
         tint: fg;
@@ -266,6 +301,9 @@ export component Button inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    if root.tooltip != "": Tooltip {
+        Tip { text: root.tooltip; kbd: root.kbd; }
     }
 }
 
@@ -295,8 +333,14 @@ export component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> size: 32px;
     in property <length> icon-size: Theme.icon-lg;
+    /// What the button does, shown in a tooltip after 500 ms (Tooltip
+    /// spec: required on every icon-only button).
     in property <string> tooltip;
+    /// Its keyboard shortcut, if any (`Platform.cmd("J")`), after the label.
+    in property <string> shortcut;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.tooltip;
     width: size;
     height: size;
     border-radius: Theme.radius-md;
@@ -311,6 +355,9 @@ export component IconButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    if root.tooltip != "": Tooltip {
+        Tip { text: root.tooltip; kbd: root.shortcut; }
     }
 }
 

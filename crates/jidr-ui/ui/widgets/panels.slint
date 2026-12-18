@@ -445,17 +445,18 @@ export component MorePanel inherits Rectangle {
                         width: 96px;
                         height: 96px;
                         for k in [
-                            { id: "dpad_up", x: 32px, y: 0px, icon: Icons.chevron-up },
-                            { id: "dpad_left", x: 0px, y: 32px, icon: Icons.chevron-left },
-                            { id: "dpad_center", x: 32px, y: 32px, icon: Icons.circle },
-                            { id: "dpad_right", x: 64px, y: 32px, icon: Icons.chevron-right },
-                            { id: "dpad_down", x: 32px, y: 64px, icon: Icons.chevron-down },
+                            { id: "dpad_up", x: 32px, y: 0px, icon: Icons.chevron-up, t: @tr("Up") },
+                            { id: "dpad_left", x: 0px, y: 32px, icon: Icons.chevron-left, t: @tr("Left") },
+                            { id: "dpad_center", x: 32px, y: 32px, icon: Icons.circle, t: @tr("Select") },
+                            { id: "dpad_right", x: 64px, y: 32px, icon: Icons.chevron-right, t: @tr("Right") },
+                            { id: "dpad_down", x: 32px, y: 64px, icon: Icons.chevron-down, t: @tr("Down") },
                         ]: Button {
                             x: k.x;
                             y: k.y;
                             icon-only: true;
                             has-icon: true;
                             icon: k.icon;
+                            tooltip: k.t;
                             clicked => { root.action("key.press", k.id); }
                         }
                     }
@@ -807,6 +808,7 @@ export component GpsPanel inherits VerticalLayout {
                 icon-only: true;
                 has-icon: true;
                 icon: !root.vm.route-active ? Icons.play : root.vm.route-paused ? Icons.play : Icons.pause;
+                tooltip: !root.vm.route-active ? @tr("Play the route") : root.vm.route-paused ? @tr("Resume the route") : @tr("Pause the route");
                 clicked => { root.action("gps.route.toggle", ""); }
             }
             Segmented {

@@ -214,6 +214,19 @@ export struct PaletteItem {
     state: DevState,
 }
 
+/// A button of the device toolbar (`PlayerTools`).
+export struct PlayerTool {
+    /// What `tool(id)` receives.
+    id: string,
+    icon: image,
+    /// A divider follows it.
+    sep: bool,
+    /// Its tooltip (#205).
+    label: string,
+    /// Its shortcut, or "".
+    kbd: string,
+}
+
 /// One logcat line (threadtime format).
 export struct LogLine {
     ts: string,

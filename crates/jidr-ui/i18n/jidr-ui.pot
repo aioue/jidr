@@ -531,7 +531,7 @@ msgstr ""
 msgid "Find or install the emulator and an image"
 msgstr ""
 
-#: src/palette/mod.rs ui/device_form.slint
+#: src/palette/mod.rs ui/device_form.slint ui/shell.slint
 msgid "New device"
 msgstr ""
 
@@ -889,7 +889,7 @@ msgstr ""
 msgid "Save"
 msgstr ""
 
-#: src/root/props/props.slint src/root/root.slint ui/device_form.slint ui/forms.slint ui/phones.slint ui/settings.slint ui/snapshots.slint ui/wizard.slint
+#: src/root/props/props.slint src/root/root.slint ui/device_form.slint ui/forms.slint ui/phones.slint ui/settings.slint ui/shell.slint ui/snapshots.slint ui/wizard.slint
 msgid "Cancel"
 msgstr ""
 
@@ -1836,6 +1836,10 @@ msgid "Stop"
 msgstr ""
 
 #: ui/launcher.slint
+msgid "More actions"
+msgstr ""
+
+#: ui/launcher.slint
 msgid "Its whole state is saved and it uses no RAM. Resume picks up where it left off, in seconds."
 msgstr ""
 
@@ -1995,7 +1999,7 @@ msgstr ""
 msgid "Logcat and Shell open on this computer only. In a terminal, run jidr phone logcat {} or jidr phone shell {} <command>"
 msgstr ""
 
-#: ui/phones.slint ui/simulators.slint
+#: ui/phones.slint ui/player.slint ui/simulators.slint
 msgid "Screenshot"
 msgstr ""
 
@@ -2043,11 +2047,11 @@ msgstr ""
 msgid "Tools"
 msgstr ""
 
-#: ui/phones.slint
+#: ui/phones.slint ui/player.slint
 msgid "Stop recording"
 msgstr ""
 
-#: ui/phones.slint
+#: ui/phones.slint ui/player.slint
 msgid "Record"
 msgstr ""
 
@@ -2079,6 +2083,38 @@ msgstr ""
 msgid "Details"
 msgstr ""
 
+#: ui/phones.slint ui/player.slint ui/wizard.slint
+msgid "Back"
+msgstr ""
+
+#: ui/phones.slint ui/player.slint
+msgid "Home"
+msgstr ""
+
+#: ui/phones.slint ui/player.slint
+msgid "Recent apps"
+msgstr ""
+
+#: ui/phones.slint ui/player.slint
+msgid "Volume down"
+msgstr ""
+
+#: ui/phones.slint ui/player.slint
+msgid "Volume up"
+msgstr ""
+
+#: ui/phones.slint ui/player.slint
+msgid "Power"
+msgstr ""
+
+#: ui/phones.slint
+msgid "Open logcat in Terminal"
+msgstr ""
+
+#: ui/phones.slint
+msgid "Open a shell in Terminal"
+msgstr ""
+
 #: ui/phones.slint ui/simulators.slint
 msgid "Connecting to the screen…"
 msgstr ""
@@ -2104,7 +2140,43 @@ msgid "Pull"
 msgstr ""
 
 #: ui/player.slint
+msgid "Rotate left"
+msgstr ""
+
+#: ui/player.slint
+msgid "Rotate right"
+msgstr ""
+
+#: ui/player.slint
+msgid "Pixel-perfect"
+msgstr ""
+
+#: ui/player.slint
+msgid "Fullscreen"
+msgstr ""
+
+#: ui/player.slint
+msgid "Share the clipboard"
+msgstr ""
+
+#: ui/player.slint
+msgid "Exit fullscreen"
+msgstr ""
+
+#: ui/player.slint
+msgid "Stop sharing the clipboard"
+msgstr ""
+
+#: ui/player.slint
 msgid "Clipboard sharing works only with devices on this computer"
+msgstr ""
+
+#: ui/player.slint
+msgid "Hide the widget panel"
+msgstr ""
+
+#: ui/player.slint
+msgid "Show the widget panel"
 msgstr ""
 
 #: ui/player.slint
@@ -2117,6 +2189,14 @@ msgstr ""
 
 #: ui/player.slint
 msgid "Follow"
+msgstr ""
+
+#: ui/player.slint
+msgid "Clear logcat"
+msgstr ""
+
+#: ui/player.slint
+msgid "Close logcat"
 msgstr ""
 
 #: ui/player.slint
@@ -2446,7 +2526,19 @@ msgid "Its devices stay on that computer; this one stops showing them, and their
 msgstr ""
 
 #: ui/shell.slint
+msgid "Close tab"
+msgstr ""
+
+#: ui/shell.slint
 msgid "Library"
+msgstr ""
+
+#: ui/shell.slint
+msgid "Hide the sidebar"
+msgstr ""
+
+#: ui/shell.slint
+msgid "Show the sidebar"
 msgstr ""
 
 #: ui/shell.slint
@@ -2581,6 +2673,10 @@ msgstr ""
 
 #: ui/snapshots.slint
 msgid "Saved on every stop · used for fast start"
+msgstr ""
+
+#: ui/snapshots.slint
+msgid "Delete snapshot"
 msgstr ""
 
 #: ui/snapshots.slint
@@ -2805,6 +2901,26 @@ msgid "Android controls"
 msgstr ""
 
 #: ui/widgets/panels.slint
+msgid "Up"
+msgstr ""
+
+#: ui/widgets/panels.slint
+msgid "Left"
+msgstr ""
+
+#: ui/widgets/panels.slint
+msgid "Select"
+msgstr ""
+
+#: ui/widgets/panels.slint
+msgid "Right"
+msgstr ""
+
+#: ui/widgets/panels.slint
+msgid "Down"
+msgstr ""
+
+#: ui/widgets/panels.slint
 msgid "Previous"
 msgstr ""
 
@@ -2978,6 +3094,18 @@ msgid "Choose a file…"
 msgstr ""
 
 #: ui/widgets/panels.slint
+msgid "Play the route"
+msgstr ""
+
+#: ui/widgets/panels.slint
+msgid "Resume the route"
+msgstr ""
+
+#: ui/widgets/panels.slint
+msgid "Pause the route"
+msgstr ""
+
+#: ui/widgets/panels.slint
 msgid "Loop"
 msgstr ""
 
@@ -3035,10 +3163,6 @@ msgstr ""
 
 #: ui/wizard.slint
 msgid "Use an existing SDK…"
-msgstr ""
-
-#: ui/wizard.slint
-msgid "Back"
 msgstr ""
 
 #: ui/wizard.slint

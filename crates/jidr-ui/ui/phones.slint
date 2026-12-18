@@ -380,31 +380,32 @@ export component PhoneView inherits Rectangle {
             // A saved host's phone: no Logcat or Shell, which open a
             // terminal with this machine's adb.
             for k[j] in root.host-name == "" ? [
-                { a: "back", i: Icons.arrow-left },
-                { a: "home", i: Icons.circle },
-                { a: "recents", i: Icons.square },
-                { a: "volume_down", i: Icons.volume-1 },
-                { a: "volume_up", i: Icons.volume-2 },
-                { a: "power", i: Icons.power },
-                { a: "screenshot", i: Icons.camera },
-                { a: "record", i: Icons.video },
-                { a: "install", i: Icons.download },
-                { a: "logcat", i: Icons.scroll-text },
-                { a: "shell", i: Icons.square-terminal },
+                { a: "back", i: Icons.arrow-left, t: @tr("Back") },
+                { a: "home", i: Icons.circle, t: @tr("Home") },
+                { a: "recents", i: Icons.square, t: @tr("Recent apps") },
+                { a: "volume_down", i: Icons.volume-1, t: @tr("Volume down") },
+                { a: "volume_up", i: Icons.volume-2, t: @tr("Volume up") },
+                { a: "power", i: Icons.power, t: @tr("Power") },
+                { a: "screenshot", i: Icons.camera, t: @tr("Screenshot") },
+                { a: "record", i: Icons.video, t: @tr("Record") },
+                { a: "install", i: Icons.download, t: @tr("Install APK…") },
+                { a: "logcat", i: Icons.scroll-text, t: @tr("Open logcat in Terminal") },
+                { a: "shell", i: Icons.square-terminal, t: @tr("Open a shell in Terminal") },
             ] : [
-                { a: "back", i: Icons.arrow-left },
-                { a: "home", i: Icons.circle },
-                { a: "recents", i: Icons.square },
-                { a: "volume_down", i: Icons.volume-1 },
-                { a: "volume_up", i: Icons.volume-2 },
-                { a: "power", i: Icons.power },
-                { a: "screenshot", i: Icons.camera },
-                { a: "record", i: Icons.video },
-                { a: "install", i: Icons.download },
+                { a: "back", i: Icons.arrow-left, t: @tr("Back") },
+                { a: "home", i: Icons.circle, t: @tr("Home") },
+                { a: "recents", i: Icons.square, t: @tr("Recent apps") },
+                { a: "volume_down", i: Icons.volume-1, t: @tr("Volume down") },
+                { a: "volume_up", i: Icons.volume-2, t: @tr("Volume up") },
+                { a: "power", i: Icons.power, t: @tr("Power") },
+                { a: "screenshot", i: Icons.camera, t: @tr("Screenshot") },
+                { a: "record", i: Icons.video, t: @tr("Record") },
+                { a: "install", i: Icons.download, t: @tr("Install APK…") },
             ]: IconButton {
                 icon: k.i;
                 icon-size: Theme.icon-md;
                 on: k.a == "record" && root.recording;
+                tooltip: k.a == "record" && root.recording ? @tr("Stop recording") : k.t;
                 clicked => { root.action(k.a); }
             }
             if root.host-name != "": Rectangle {

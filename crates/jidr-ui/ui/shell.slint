@@ -79,6 +79,8 @@ export component TabItem inherits Rectangle {
         size: 18px;
         icon-size: 12px;
         icon: Icons.x;
+        tooltip: @tr("Close tab");
+        shortcut: Platform.cmd("W");
         clicked => { root.close(); }
     }
 }
@@ -93,6 +95,8 @@ export component TitleBar inherits Rectangle {
     in property <string> conn-text;
     callback select-tab(int);
     callback close-tab(int);
+    /// For the sidebar button's tooltip.
+    in property <bool> sidebar-visible: true;
     callback toggle-sidebar();
     callback drag-window();
     height: Theme.window-titlebar-height;
@@ -151,6 +155,7 @@ export component TitleBar inherits Rectangle {
         IconButton {
             icon: Theme.rtl ? Icons.panel-right : Icons.panel-left;
             icon-size: Theme.icon-md;
+            tooltip: root.sidebar-visible ? @tr("Hide the sidebar") : @tr("Show the sidebar");
             clicked => { root.toggle-sidebar(); }
         }
     }
@@ -347,6 +352,7 @@ export component JobRow inherits Rectangle {
         has-icon: true;
         kind: ButtonKind.tertiary;
         icon: Icons.x;
+        tooltip: @tr("Cancel");
         clicked => { root.cancel(); }
     }
 }
@@ -487,6 +493,8 @@ component HostSection inherits VerticalLayout {
                 has-icon: true;
                 kind: ButtonKind.tertiary;
                 icon: Icons.plus;
+                tooltip: @tr("New device");
+                kbd: Platform.cmd("N");
                 clicked => { root.new-device(); }
             }
             // A saved host has no "+": its devices are made in a terminal.
@@ -618,6 +626,8 @@ export component Sidebar inherits Rectangle {
                     has-icon: true;
                     kind: ButtonKind.tertiary;
                     icon: Icons.plus;
+                    tooltip: @tr("New device");
+                    kbd: Platform.cmd("N");
                     clicked => { root.new-device(); }
                 }
             }
@@ -760,6 +770,7 @@ export component MiniSidebar inherits Rectangle {
                 icon: d.form == FormFactor.tablet ? Icons.tablet : Icons.smartphone;
                 icon-size: Theme.icon-md;
                 on: d.id == root.active-id;
+                tooltip: d.name;
                 clicked => { root.open(i); }
             }
             Rectangle {

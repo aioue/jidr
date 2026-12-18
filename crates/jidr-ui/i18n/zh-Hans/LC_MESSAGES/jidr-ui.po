@@ -526,7 +526,7 @@ msgstr "设置 Android SDK"
 msgid "Find or install the emulator and an image"
 msgstr "查找或安装模拟器和系统映像"
 
-#: src/palette/mod.rs ui/device_form.slint
+#: src/palette/mod.rs ui/device_form.slint ui/shell.slint
 msgid "New device"
 msgstr "新建设备"
 
@@ -885,7 +885,7 @@ msgstr "正在保存…"
 msgid "Save"
 msgstr "保存"
 
-#: src/root/props/props.slint src/root/root.slint ui/device_form.slint ui/forms.slint ui/phones.slint ui/settings.slint ui/snapshots.slint ui/wizard.slint
+#: src/root/props/props.slint src/root/root.slint ui/device_form.slint ui/forms.slint ui/phones.slint ui/settings.slint ui/shell.slint ui/snapshots.slint ui/wizard.slint
 msgid "Cancel"
 msgstr "取消"
 
@@ -1831,6 +1831,10 @@ msgid "Stop"
 msgstr "停止"
 
 #: ui/launcher.slint
+msgid "More actions"
+msgstr "更多操作"
+
+#: ui/launcher.slint
 msgid "Its whole state is saved and it uses no RAM. Resume picks up where it left off, in seconds."
 msgstr "其完整状态已保存，不占用内存。“唤醒”可在几秒内从上次中断的地方继续。"
 
@@ -1992,7 +1996,7 @@ msgstr "连接一部已开启 USB 调试的手机。"
 msgid "Logcat and Shell open on this computer only. In a terminal, run jidr phone logcat {} or jidr phone shell {} <command>"
 msgstr "Logcat 和 Shell 只能在这台电脑上打开。请在终端中运行 jidr phone logcat {} 或 jidr phone shell {} <command>"
 
-#: ui/phones.slint ui/simulators.slint
+#: ui/phones.slint ui/player.slint ui/simulators.slint
 msgid "Screenshot"
 msgstr "截屏"
 
@@ -2040,11 +2044,11 @@ msgstr "不可用"
 msgid "Tools"
 msgstr "工具"
 
-#: ui/phones.slint
+#: ui/phones.slint ui/player.slint
 msgid "Stop recording"
 msgstr "停止录制"
 
-#: ui/phones.slint
+#: ui/phones.slint ui/player.slint
 msgid "Record"
 msgstr "录制"
 
@@ -2076,6 +2080,38 @@ msgstr "将 APK 拖放到打开的屏幕上即可安装，拖放其他文件则�
 msgid "Details"
 msgstr "详细信息"
 
+#: ui/phones.slint ui/player.slint ui/wizard.slint
+msgid "Back"
+msgstr "返回"
+
+#: ui/phones.slint ui/player.slint
+msgid "Home"
+msgstr "主屏幕"
+
+#: ui/phones.slint ui/player.slint
+msgid "Recent apps"
+msgstr "最近使用的应用"
+
+#: ui/phones.slint ui/player.slint
+msgid "Volume down"
+msgstr "调低音量"
+
+#: ui/phones.slint ui/player.slint
+msgid "Volume up"
+msgstr "调高音量"
+
+#: ui/phones.slint ui/player.slint
+msgid "Power"
+msgstr "电源"
+
+#: ui/phones.slint
+msgid "Open logcat in Terminal"
+msgstr "在终端中打开 logcat"
+
+#: ui/phones.slint
+msgid "Open a shell in Terminal"
+msgstr "在终端中打开 Shell"
+
 #: ui/phones.slint ui/simulators.slint
 msgid "Connecting to the screen…"
 msgstr "正在连接屏幕…"
@@ -2101,8 +2137,44 @@ msgid "Pull"
 msgstr "拉取"
 
 #: ui/player.slint
+msgid "Rotate left"
+msgstr "向左旋转"
+
+#: ui/player.slint
+msgid "Rotate right"
+msgstr "向右旋转"
+
+#: ui/player.slint
+msgid "Pixel-perfect"
+msgstr "像素级精确"
+
+#: ui/player.slint
+msgid "Fullscreen"
+msgstr "全屏"
+
+#: ui/player.slint
+msgid "Share the clipboard"
+msgstr "共享剪贴板"
+
+#: ui/player.slint
+msgid "Exit fullscreen"
+msgstr "退出全屏"
+
+#: ui/player.slint
+msgid "Stop sharing the clipboard"
+msgstr "停止共享剪贴板"
+
+#: ui/player.slint
 msgid "Clipboard sharing works only with devices on this computer"
 msgstr "剪贴板共享仅适用于这台电脑上的设备"
+
+#: ui/player.slint
+msgid "Hide the widget panel"
+msgstr "隐藏工具面板"
+
+#: ui/player.slint
+msgid "Show the widget panel"
+msgstr "显示工具面板"
 
 #: ui/player.slint
 msgid "Filter tag, pid or text"
@@ -2115,6 +2187,14 @@ msgstr "跟随中"
 #: ui/player.slint
 msgid "Follow"
 msgstr "跟随"
+
+#: ui/player.slint
+msgid "Clear logcat"
+msgstr "清除 logcat"
+
+#: ui/player.slint
+msgid "Close logcat"
+msgstr "关闭 logcat"
 
 #: ui/player.slint
 msgid "Paused"
@@ -2443,10 +2523,22 @@ msgstr "移除 {}？"
 msgid "Its devices stay on that computer; this one stops showing them, and their tabs close. You can add the host again later."
 msgstr "它的设备仍留在那台电脑上；这台电脑不再显示它们，其标签页也会关闭。你可以稍后重新添加该主机。"
 
+#: ui/shell.slint
+msgid "Close tab"
+msgstr "关闭标签页"
+
 # unsure: 资料库 as macOS names Library sidebars; alternative 设备库.
 #: ui/shell.slint
 msgid "Library"
 msgstr "资料库"
+
+#: ui/shell.slint
+msgid "Hide the sidebar"
+msgstr "隐藏侧边栏"
+
+#: ui/shell.slint
+msgid "Show the sidebar"
+msgstr "显示侧边栏"
 
 # unsure: 已运行 {} 台 / 约可容纳 {n} 台 (running / fit); check it matches the budget meter.
 #: ui/shell.slint
@@ -2581,6 +2673,10 @@ msgstr "智能体可通过 MCP 工具 simulator_lease 或 `jidr sim lease` 获�
 #: ui/snapshots.slint
 msgid "Saved on every stop · used for fast start"
 msgstr "每次停止时保存 · 用于快速启动"
+
+#: ui/snapshots.slint
+msgid "Delete snapshot"
+msgstr "删除快照"
 
 #: ui/snapshots.slint
 msgid "No snapshots yet. A snapshot saves memory and disk exactly as they are, tagged with the root mode."
@@ -2804,6 +2900,26 @@ msgid "Android controls"
 msgstr "Android 控制"
 
 #: ui/widgets/panels.slint
+msgid "Up"
+msgstr "上"
+
+#: ui/widgets/panels.slint
+msgid "Left"
+msgstr "左"
+
+#: ui/widgets/panels.slint
+msgid "Select"
+msgstr "确定"
+
+#: ui/widgets/panels.slint
+msgid "Right"
+msgstr "右"
+
+#: ui/widgets/panels.slint
+msgid "Down"
+msgstr "下"
+
+#: ui/widgets/panels.slint
 msgid "Previous"
 msgstr "上一首"
 
@@ -2978,6 +3094,18 @@ msgid "Choose a file…"
 msgstr "选择文件…"
 
 #: ui/widgets/panels.slint
+msgid "Play the route"
+msgstr "回放路线"
+
+#: ui/widgets/panels.slint
+msgid "Resume the route"
+msgstr "继续回放路线"
+
+#: ui/widgets/panels.slint
+msgid "Pause the route"
+msgstr "暂停路线"
+
+#: ui/widgets/panels.slint
 msgid "Loop"
 msgstr "循环"
 
@@ -3036,10 +3164,6 @@ msgstr "存放到 {}"
 #: ui/wizard.slint
 msgid "Use an existing SDK…"
 msgstr "使用现有 SDK…"
-
-#: ui/wizard.slint
-msgid "Back"
-msgstr "返回"
 
 #: ui/wizard.slint
 msgid "Decline"
