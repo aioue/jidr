@@ -776,6 +776,7 @@ mod tests {
     /// `\\?\C:\…`. `--json` prints it as the daemon sent it.
     #[test]
     fn synced_folders_show_ordinary_windows_paths() {
+        type Text = fn(&Value) -> String;
         let human = Out {
             json: false,
             quiet: false,
@@ -795,7 +796,7 @@ mod tests {
             };
             let (first, watching) = (sync("mirroring"), sync("watching"));
             let list = json!([watching]);
-            let texts: [(&Value, fn(&Value) -> String, String); 4] = [
+            let texts: [(&Value, Text, String); 4] = [
                 (&first, super::sync, format!("Syncing {shown} to Pixel")),
                 (&watching, super::sync, format!("Syncing {shown} to Pixel")),
                 (&list, syncs, format!("Pixel   {shown}  /sdcard/x")),
