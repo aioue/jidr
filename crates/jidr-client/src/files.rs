@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use futures::StreamExt as _;
+use futures::stream::FuturesOrdered;
 use jidr_core::provider::{PathDir, PathNote};
 use jidr_core::{ErrorCode, JidrError, JidrResult, Job, ResultExt};
 use serde_json::{Value, json};
@@ -25,6 +27,10 @@ use crate::{Client, is_lost};
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 /// How often an upload or download starts over after the connection broke.
 const ATTEMPTS: usize = 5;
+/// How many chunks of a file are sent ahead of their answers (#180), when
+/// the server's `window` allows it: enough to keep a WAN link busy, few
+/// enough that another command on the connection doesn't queue for long.
+const IN_FLIGHT: u64 = 3;
 
 /// What a client remembers about its server between calls.
 #[derive(Debug, Default)]
@@ -460,8 +466,15 @@ impl Client {
 
     /// `transfer.write`s `file` to upload `id` from `offset` until `size`, in
     /// chunks of `chunk` bytes (`transfer.upload` and `transfer.put` alike).
+    /// The first chunk goes alone. Its answer's `window` says how many the
+    /// server takes at once, and up to [`IN_FLIGHT`] follow without waiting
+    /// for each other; an older server, which would refuse one that overtook
+    /// another, answers none and gets them one by one.
+    ///
     /// When the server holds another amount than this client thinks, it goes
-    /// on from there. Returns the offset reached.
+    /// on from there. Returns the offset reached. Whatever happens, every
+    /// call sent is waited for: one dropped halfway would leave half a line
+    /// on the connection.
     pub(crate) async fn write_upload(
         &self,
         file: &Path,
@@ -471,46 +484,66 @@ impl Client {
         chunk: u64,
     ) -> JidrResult<u64> {
         // Nothing to read (and no file) when the server already has it all.
-        let mut open = None;
-        if offset < size {
-            open = Some(
-                tokio::fs::File::open(file)
-                    .await
-                    .map_err(|e| open_error(file, &e))?,
-            );
+        if offset >= size {
+            return Ok(offset);
         }
-        let mut buf = Vec::new();
-        while let Some(f) = open.as_mut().filter(|_| offset < size) {
-            let len = chunk.min(size - offset) as usize;
-            buf.resize(len, 0);
-            let read = async {
-                f.seek(std::io::SeekFrom::Start(offset)).await?;
-                f.read_exact(&mut buf).await
-            };
-            read.await
-                .ctx(ErrorCode::Unexpected, format!("reading {}", file.display()))?;
-            let sent = self
-                .call(
-                    "transfer.write",
-                    json!({ "id": id, "offset": offset, "data": STANDARD.encode(&buf) }),
-                )
-                .await;
-            offset = match sent {
-                Ok(v) => v["offset"].as_u64().unwrap_or(offset + len as u64),
-                // The server holds another amount than we think: go on from there.
-                Err(e)
-                    if e.data.as_ref().and_then(|d| d["reason"].as_str())
-                        == Some("offset_mismatch") =>
-                {
-                    match e.data.as_ref().and_then(|d| d["offset"].as_u64()) {
-                        Some(held) => held,
-                        None => return Err(e),
+        let mut f = tokio::fs::File::open(file)
+            .await
+            .map_err(|e| open_error(file, &e))?;
+        let mut calls = FuturesOrdered::new();
+        let mut window = 1;
+        // Set by an `offset_mismatch`: the most the server said it holds.
+        let mut resume: Option<u64> = None;
+        let mut failed = None;
+        loop {
+            while failed.is_none()
+                && resume.is_none()
+                && offset < size
+                && (calls.len() as u64) < window
+            {
+                let len = chunk.min(size - offset);
+                match read_chunk(&mut f, offset, len as usize).await {
+                    Ok(data) => {
+                        let params = json!({ "id": id, "offset": offset, "data": data });
+                        offset += len;
+                        let end = offset;
+                        calls.push_back(
+                            async move { (end, self.call("transfer.write", params).await) },
+                        );
+                    }
+                    Err(e) => {
+                        failed = Some(JidrError::unexpected(format!(
+                            "reading {}: {e}",
+                            file.display()
+                        )));
                     }
                 }
-                Err(e) => return Err(e),
+            }
+            let Some((end, answer)) = calls.next().await else {
+                // Every call has answered.
+                if let Some(e) = failed {
+                    return Err(e);
+                }
+                match resume.take() {
+                    Some(held) => offset = held,
+                    None => return Ok(offset),
+                }
+                continue;
             };
+            match answer {
+                Ok(v) => {
+                    window = v["window"].as_u64().unwrap_or(1).clamp(1, IN_FLIGHT);
+                    let held = v["offset"].as_u64().unwrap_or(end);
+                    resume = resume.map(|r| r.max(held));
+                }
+                Err(e) => match mismatch_offset(&e) {
+                    Some(held) => resume = Some(resume.map_or(held, |r| r.max(held))),
+                    // The first failure is the reason; those behind it only
+                    // follow from it.
+                    None => failed = failed.or(Some(e)),
+                },
+            }
         }
-        Ok(offset)
     }
 
     /// The server's transfers folder: from an upload's path, else found with
@@ -600,6 +633,22 @@ impl Client {
             let _ = self.call("transfer.delete", json!({ "path": path })).await;
         }
     }
+}
+
+/// `len` bytes of `f` from `offset`, as `transfer.write` takes them.
+async fn read_chunk(f: &mut tokio::fs::File, offset: u64, len: usize) -> std::io::Result<String> {
+    let mut buf = vec![0; len];
+    f.seek(std::io::SeekFrom::Start(offset)).await?;
+    f.read_exact(&mut buf).await?;
+    Ok(STANDARD.encode(&buf))
+}
+
+/// The bytes the server holds, when `e` says a chunk started elsewhere.
+fn mismatch_offset(e: &JidrError) -> Option<u64> {
+    let d = e.data.as_ref()?;
+    (d["reason"].as_str() == Some("offset_mismatch"))
+        .then(|| d["offset"].as_u64())
+        .flatten()
 }
 
 /// What `transfer.upload` and `transfer.finish` made of one file.
