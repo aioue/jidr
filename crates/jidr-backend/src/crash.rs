@@ -41,12 +41,9 @@ impl AospBackend {
     /// before stopping a device on purpose.
     pub async fn crash_watch(&self, info: &InstanceInfo, log_dir: &Path) -> CrashReport {
         let (kind, exit_code) = self.watch(info).await;
-        let reason = match (&kind, exit_code) {
-            (CrashKind::Exited, Some(c)) => format!("emulator exited with status {c}"),
-            (CrashKind::Exited, None) => {
-                "emulator was killed by a signal or disappeared".to_string()
-            }
-            (CrashKind::Unresponsive, _) => format!(
+        let reason = match kind {
+            CrashKind::Exited => exit_reason(exit_code, cfg!(windows)),
+            CrashKind::Unresponsive => format!(
                 "emulator stopped answering gRPC ({} missed heartbeats)",
                 HEARTBEAT_FAILURES
             ),
@@ -95,6 +92,21 @@ impl AospBackend {
     }
 }
 
+/// Why an emulator that exited with `code` is gone (`None`: no exit code, as
+/// after a Unix signal). A killed Windows process has the exit code its
+/// killer chose: 1 from Task Manager, `taskkill /F` and Jidr's own, -1 from
+/// PowerShell's `Stop-Process`. The emulator may also exit with those
+/// itself, so the reason names both.
+fn exit_reason(code: Option<i32>, windows: bool) -> String {
+    match code {
+        Some(c @ (1 | -1)) if windows => {
+            format!("emulator was killed, or exited with status {c}")
+        }
+        Some(c) => format!("emulator exited with status {c}"),
+        None => "emulator was killed by a signal or disappeared".to_string(),
+    }
+}
+
 fn save_crash_log(
     info: &InstanceInfo,
     log_dir: &Path,
@@ -121,4 +133,26 @@ fn save_crash_log(
     );
     std::fs::write(&path, text).ok()?;
     Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression (#188): a killed emulator on Windows was reported as one
+    /// that "exited with status 1".
+    #[test]
+    fn a_windows_exit_code_a_killer_leaves_says_it_may_have_been_killed() {
+        assert_eq!(
+            exit_reason(Some(1), true),
+            "emulator was killed, or exited with status 1"
+        );
+        assert!(exit_reason(Some(-1), true).starts_with("emulator was killed"));
+        assert_eq!(exit_reason(Some(3), true), "emulator exited with status 3");
+        // On Unix a killed process has no exit code, so 1 is its own.
+        assert_eq!(exit_reason(Some(1), false), "emulator exited with status 1");
+        for windows in [true, false] {
+            assert!(exit_reason(None, windows).starts_with("emulator was killed"));
+        }
+    }
 }
