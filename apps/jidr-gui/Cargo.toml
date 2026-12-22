@@ -14,6 +14,10 @@ jidr-core.workspace = true
 jidr-ui.workspace = true
 tracing-subscriber.workspace = true
 
+# The start-up failure box (#185).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
+
 # Not host-gated: a `[target.'cfg(windows)'.build-dependencies]` table follows the host, so a
 # Linux-to-Windows cross build would compile build.rs without it. build.rs checks the target.
 [build-dependencies]

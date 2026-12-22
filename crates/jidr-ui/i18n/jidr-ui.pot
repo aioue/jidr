@@ -437,7 +437,7 @@ msgstr ""
 msgid "An agent"
 msgstr ""
 
-#: src/model.rs
+#: src/model.rs src/startup.rs
 msgid "Jidr"
 msgstr ""
 
@@ -1524,6 +1524,18 @@ msgid "Every snapshot remembers the root mode it was taken with. {} is {} now, s
 msgid_plural "Every snapshot remembers the root mode it was taken with. {} is {} now, so all {n} can be restored. {} in total."
 msgstr[0] ""
 msgstr[1] ""
+
+#: src/startup.rs
+msgid "Jidr couldn't start: {}"
+msgstr ""
+
+#: src/startup.rs
+msgid "The details are in {}"
+msgstr ""
+
+#: src/startup.rs
+msgid "The details couldn't be saved to a log file."
+msgstr ""
 
 #: src/widgets/gps.rs
 msgid "Latitude and longitude must be numbers"

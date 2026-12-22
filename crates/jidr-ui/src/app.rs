@@ -612,6 +612,7 @@ pub fn apply_data(app: &AppWindow, host: HostKey, data: Data) {
 
 /// Starts the GUI: native window, theme from the system, daemon connection.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    crate::startup::use_saved_language();
     select_backend()?;
     let app = AppWindow::new()?;
     // macOS draws its own traffic lights; elsewhere the window manager
@@ -659,6 +660,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
     auto_open(&ctx);
     ctx.bridges.connect();
+    // An event, not a timer: the loop runs due timers before it creates the window.
+    slint::invoke_from_event_loop(crate::startup::mark_started)?;
     app.run()?;
     Ok(())
 }
