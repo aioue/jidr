@@ -49,7 +49,9 @@ fn fail(e: &JidrError) -> u8 {
 
 async fn run() -> JidrResult<()> {
     let paths = JidrPaths::discover()?;
-    let (daemon_rx, mut daemon_tx) = connect_raw(&paths, || start_daemon(&paths), None).await?;
+    let mut refused = None;
+    let connected = connect_raw(&paths, || start_daemon(&paths, &mut refused), None).await;
+    let (daemon_rx, mut daemon_tx) = connected.map_err(|e| with_cause(e, refused))?;
     daemon_tx
         .write_all(dial_line().as_bytes())
         .await
@@ -161,13 +163,25 @@ fn in_ssh_session() -> bool {
 }
 
 /// Starts the daemon: through launchd when this Mac has the server's service
-/// installed, else detached, as the client does. In an `ssh` session the
-/// daemon is this `jidr`, with no `JIDR_*` overrides (RF29).
-fn start_daemon(paths: &JidrPaths) -> JidrResult<()> {
+/// installed, else detached, as the client does. When launchd refuses (nobody
+/// is logged in, say), the daemon is started detached too, so the server can
+/// still be reached: a warning goes to stderr and why goes to `refused`
+/// (#186). In an `ssh` session the detached daemon is this `jidr`, with no
+/// `JIDR_*` overrides (RF29).
+fn start_daemon(paths: &JidrPaths, refused: &mut Option<JidrError>) -> JidrResult<()> {
     let ssh = in_ssh_session();
-    #[cfg(target_os = "macos")]
-    if let Some(home) = launch_agent() {
-        return kickstart(&home, ssh);
+    match start_service(ssh) {
+        Some(Ok(())) => return Ok(()),
+        Some(Err(e)) => {
+            // Not `eprintln!`: it panics when stderr is closed.
+            let _ = writeln!(
+                std::io::stderr(),
+                "warning: {}; starting a daemon outside the GUI session instead, where iOS simulators may not work",
+                e.message
+            );
+            *refused = Some(e);
+        }
+        None => {}
     }
     let opts = if ssh {
         let program = std::env::current_exe()
@@ -181,6 +195,26 @@ fn start_daemon(paths: &JidrPaths) -> JidrResult<()> {
         SpawnOptions::default()
     };
     spawn_daemon(paths, &opts)
+}
+
+/// `e`, also naming why launchd had `refused` to start the daemon before.
+fn with_cause(mut e: JidrError, refused: Option<JidrError>) -> JidrError {
+    if let Some(cause) = refused {
+        e.message = format!("{}; before that, {}", e.message, cause.message);
+    }
+    e
+}
+
+/// Asks launchd for the daemon; `None` when this Mac has no LaunchAgent.
+#[cfg(target_os = "macos")]
+fn start_service(ssh: bool) -> Option<JidrResult<()>> {
+    launch_agent().map(|home| kickstart(&home, ssh))
+}
+
+/// Only a Mac's service has to start the daemon itself.
+#[cfg(not(target_os = "macos"))]
+fn start_service(_ssh: bool) -> Option<JidrResult<()>> {
+    None
 }
 
 /// The home directory, when it holds the server's LaunchAgent plist.
