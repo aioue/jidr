@@ -26,7 +26,7 @@ use cli::{
     RemoteCmd, RootCmd, SdkCmd, Selection, ServerCmd, SettingsCmd, SnapshotCmd, SyncCmd,
 };
 use jidr_client::{Client, SpawnOptions};
-use jidr_core::{ErrorCode, JidrError, JidrPaths, JidrResult, Job, JobState};
+use jidr_core::{ErrorCode, JidrError, JidrPaths, JidrResult, Job, JobState, display_path};
 use output::Out;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -740,14 +740,7 @@ async fn sync(c: &Client, out: Out, cmd: SyncCmd) -> JidrResult<()> {
         }
         SyncCmd::Stop { id } => {
             let v = c.call("file.sync.stop", json!({ "id": id })).await?;
-            out.ok(&v, |v| {
-                format!(
-                    "Stopped syncing {} to {}:{}.",
-                    v["local"].as_str().unwrap_or("?"),
-                    v["name"].as_str().unwrap_or("?"),
-                    v["remote"].as_str().unwrap_or("?")
-                )
-            });
+            out.ok(&v, output::sync_stopped);
         }
         SyncCmd::List { device } => {
             let v = c
@@ -808,7 +801,7 @@ async fn remote_sync(
     let mut report = SyncReport {
         out,
         id: sync.id(),
-        local: sync.local().display().to_string(),
+        local: display_path(sync.local()),
         dest: format!("{device}:{}", sync.remote()),
         shown: false,
         progress: false,
@@ -869,6 +862,7 @@ struct SyncReport {
     out: Out,
     /// The sync's id, new after a reconnect.
     id: Uuid,
+    /// The synced folder, for people.
     local: String,
     dest: String,
     /// The result (the sync after its first copy) was printed.
@@ -924,6 +918,7 @@ impl SyncReport {
             }
             SyncEvent::Failed { path, message } => {
                 self.end_progress();
+                let path = display_path(path);
                 self.out.info(&format!("Couldn't sync {path}: {message}"));
             }
             SyncEvent::Reconnecting => {

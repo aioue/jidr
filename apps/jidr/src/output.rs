@@ -2,7 +2,7 @@
 
 use std::io::{IsTerminal, Write};
 
-use jidr_core::{JidrError, Job};
+use jidr_core::{JidrError, Job, display_path};
 use serde_json::{Value, json};
 
 /// Version of the `--json` envelope. Bump on breaking changes (docs/cli.md).
@@ -17,16 +17,18 @@ pub struct Out {
 impl Out {
     /// Prints a successful result.
     pub fn ok(&self, result: &Value, human: impl FnOnce(&Value) -> String) {
+        let text = self.result(result, human);
+        if !text.is_empty() {
+            println!("{}", text.trim_end());
+        }
+    }
+
+    /// What [`ok`](Self::ok) prints.
+    fn result(&self, result: &Value, human: impl FnOnce(&Value) -> String) -> String {
         if self.json {
-            println!(
-                "{}",
-                json!({ "jidr_json": JSON_VERSION, "ok": true, "result": result })
-            );
+            json!({ "jidr_json": JSON_VERSION, "ok": true, "result": result }).to_string()
         } else {
-            let text = human(result);
-            if !text.is_empty() {
-                println!("{}", text.trim_end());
-            }
+            human(result)
         }
     }
 
@@ -131,6 +133,11 @@ fn s(v: &Value, key: &str) -> String {
         Some(Value::Null) | None => String::new(),
         Some(other) => other.to_string(),
     }
+}
+
+/// A path field, as people read it ([`display_path`]).
+fn path(v: &Value, key: &str) -> String {
+    display_path(s(v, key))
 }
 
 /// Left-aligned columns.
@@ -560,7 +567,7 @@ pub fn audio(v: &Value) -> String {
     )
 }
 
-/// A `file.sync.start` or `file.sync.stop` result.
+/// A `file.sync.start` result.
 pub fn sync(v: &Value) -> String {
     let id = s(v, "id");
     let dest = format!("{}:{}", s(v, "name"), s(v, "remote"));
@@ -571,17 +578,27 @@ pub fn sync(v: &Value) -> String {
     match v["state"].as_str() {
         Some("mirroring") => format!(
             "Syncing {} to {dest} ({} files); the first copy is running. Stop it with `jidr sync stop {}`.{error}",
-            s(v, "local"),
+            path(v, "local"),
             s(v, "files"),
             short_id(&id)
         ),
         _ => format!(
             "Syncing {} to {dest}: {} files copied. Stop it with `jidr sync stop {}`.{error}",
-            s(v, "local"),
+            path(v, "local"),
             s(v, "pushed"),
             short_id(&id)
         ),
     }
+}
+
+/// A `file.sync.stop` result.
+pub fn sync_stopped(v: &Value) -> String {
+    format!(
+        "Stopped syncing {} to {}:{}.",
+        path(v, "local"),
+        s(v, "name"),
+        s(v, "remote")
+    )
 }
 
 /// `file.sync.list`.
@@ -595,7 +612,7 @@ pub fn syncs(v: &Value) -> String {
             vec![
                 short_id(&s(x, "id")).to_string(),
                 s(x, "name"),
-                s(x, "local"),
+                path(x, "local"),
                 s(x, "remote"),
                 s(x, "state"),
                 s(x, "pushed"),
@@ -753,6 +770,51 @@ mod tests {
         );
         assert_eq!(sync_batch(0, 1, 0, 0), "Synced: deleted 1 path.");
         assert_eq!(sync_batch(0, 0, 0, 0), "Synced: nothing changed.");
+    }
+
+    /// Regression (#175): a Windows daemon's canonical folder showed as
+    /// `\\?\C:\…`. `--json` prints it as the daemon sent it.
+    #[test]
+    fn synced_folders_show_ordinary_windows_paths() {
+        let human = Out {
+            json: false,
+            quiet: false,
+        };
+        let as_json = Out {
+            json: true,
+            quiet: false,
+        };
+        for (local, shown) in [
+            (r"\\?\C:\me\site", r"C:\me\site"),
+            (r"\\?\UNC\nas\web\site", r"\\nas\web\site"),
+            (r"\\?\Volume{b75e2c83}\site", r"\\?\Volume{b75e2c83}\site"),
+        ] {
+            let sync = |state: &str| {
+                json!({ "id": "4b0c1a2e-0000", "name": "Pixel", "local": local,
+                    "remote": "/sdcard/x", "state": state, "files": 3, "pushed": 3, "removed": 0 })
+            };
+            let (first, watching) = (sync("mirroring"), sync("watching"));
+            let list = json!([watching]);
+            let texts: [(&Value, fn(&Value) -> String, String); 4] = [
+                (&first, super::sync, format!("Syncing {shown} to Pixel")),
+                (&watching, super::sync, format!("Syncing {shown} to Pixel")),
+                (&list, syncs, format!("Pixel   {shown}  /sdcard/x")),
+                (
+                    &watching,
+                    sync_stopped,
+                    format!("Stopped syncing {shown} to Pixel:/sdcard/x."),
+                ),
+            ];
+            for (v, text, want) in texts {
+                let got = human.result(v, text);
+                assert!(got.contains(&want), "{got}");
+                let line: Value = serde_json::from_str(&as_json.result(v, text)).unwrap();
+                assert_eq!(
+                    line,
+                    json!({ "jidr_json": JSON_VERSION, "ok": true, "result": v })
+                );
+            }
+        }
     }
 
     #[test]
