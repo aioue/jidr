@@ -56,7 +56,9 @@ pub fn kill_avd(avd: &str) {
 
 /// Kills orphaned emulators whose AVD starts with `prefix`: leftovers of
 /// earlier, killed test runs. On Unix an orphan was reparented to
-/// launchd/init; on Windows, which doesn't reparent, its parent is gone.
+/// launchd/init. Windows doesn't reparent, and qemu's parent there is the
+/// `emulator.exe` launcher, which outlives a killed test too: an orphan is
+/// one whose test process is gone ([`owner_gone`]), or its parent.
 pub fn kill_orphans(prefix: &str) -> usize {
     let all = process::list();
     let live: HashSet<u32> = all.iter().map(|p| p.pid).collect();
@@ -64,6 +66,7 @@ pub fn kill_orphans(prefix: &str) -> usize {
         .filter(|p| {
             let orphan = if cfg!(windows) {
                 p.ppid.is_none_or(|pp| !live.contains(&pp))
+                    || runs_avd(&p.args, |a| owner_gone(a, &live))
             } else {
                 p.ppid == Some(1)
             };
@@ -72,6 +75,18 @@ pub fn kill_orphans(prefix: &str) -> usize {
         })
         .filter(|p| process::terminate(p.pid, Kill::Hard))
         .count()
+}
+
+/// The test process that made AVD `avd` ([`unique_avd`]) isn't in `live`. A
+/// clone's name may hold another number after the process id, so every
+/// number in it counts: one that is alive keeps the AVD, and so does a name
+/// without any.
+fn owner_gone(avd: &str, live: &HashSet<u32>) -> bool {
+    let mut ids = avd
+        .split('-')
+        .filter_map(|p| p.parse::<u32>().ok())
+        .peekable();
+    ids.peek().is_some() && !ids.any(|id| live.contains(&id))
 }
 
 /// What waits for test process `me` to exit, then kills the emulators of
@@ -233,6 +248,21 @@ mod tests {
         assert!(!runs_avd(&qemu, |a| a == "jidr_e2e-4"));
         assert!(!runs_avd(&args(&["emulator", "jidr_e2e-42"]), |_| true));
         assert!(!runs_avd(&args(&["emulator", "-avd"]), |_| true));
+    }
+
+    /// Regression (#188): on Windows the launcher outlives a killed test, so
+    /// qemu's parent was alive and no orphan was ever found.
+    #[test]
+    fn an_avd_whose_test_process_is_gone_has_no_owner() {
+        let me = std::process::id();
+        let live = HashSet::from([me]);
+        assert!(!owner_gone(&unique_avd("jidr_e2e"), &live));
+        assert!(!owner_gone(&format!("{}-2", unique_avd("jidr_e2e")), &live));
+        assert!(owner_gone(
+            &format!("jidr_e2e-{}", me.wrapping_add(1)),
+            &live
+        ));
+        assert!(!owner_gone("jidr_e2e", &live), "no process id: left alone");
     }
 
     #[test]
