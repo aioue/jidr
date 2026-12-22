@@ -13,6 +13,8 @@ use jidr_client::Client;
 use jidr_daemon::testing::TestDaemon;
 use jidr_mcp::McpOptions;
 use serde_json::{Value, json};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::oneshot;
 
 /// The USB phone every fake host has, by the same serial.
 const SERIAL: &str = "R5CT1234ABC";
@@ -401,14 +403,34 @@ async fn a_removed_or_repointed_host_is_cut_off() {
 #[tokio::test]
 async fn a_connect_outlives_a_caller_that_stopped_waiting() {
     let tmp = tempfile::tempdir().unwrap();
-    let hosts = MultiHost::start(tmp.path(), None, vec![HostSpec::new("mini")]).await;
+    let mut hosts = MultiHost::start(tmp.path(), None, vec![HostSpec::new("mini")]).await;
+    // mini's ssh reaches a gate instead of its daemon: the connect is under
+    // way once the gate has it, and can't finish before the gate opens.
+    let gate = tmp.path().join("gate.sock");
+    let listener = UnixListener::bind(&gate).unwrap();
+    let daemon = std::mem::replace(&mut hosts.remotes[0].socket, gate);
+    hosts.mend_host("mini"); // writes the ssh rules again
+    let (started, connecting) = oneshot::channel();
+    let (open, opened) = oneshot::channel::<()>();
+    let bridge = tokio::spawn(async move {
+        let (mut ssh, _) = listener.accept().await.unwrap();
+        started.send(()).unwrap();
+        opened.await.unwrap();
+        let mut daemon = UnixStream::connect(daemon).await.unwrap();
+        // Ends with the ssh; how doesn't matter.
+        let _ = tokio::io::copy_bidirectional(&mut ssh, &mut daemon).await;
+    });
+
     let targets = std::sync::Arc::new(hosts.targets().await);
-    let waited = tokio::time::timeout(
-        Duration::from_millis(1),
-        targets.client_detached(Some("mini")),
-    )
-    .await;
-    assert!(waited.is_err(), "a connect takes longer than 1 ms");
+    tokio::select! {
+        c = targets.client_detached(Some("mini")) => {
+            panic!("the connect ended at the closed gate: {:?}", c.map(|_| ()));
+        }
+        // The caller stops waiting half way through the connect.
+        r = connecting => r.unwrap(),
+    }
+    assert!(!targets.connected(Some("mini")), "the gate is closed");
+    open.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while !targets.connected(Some("mini")) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -420,6 +442,7 @@ async fn a_connect_outlives_a_caller_that_stopped_waiting() {
     assert_eq!(opened, ["mini"]);
 
     drop(targets);
+    bridge.await.unwrap();
     hosts.stop().await;
 }
 

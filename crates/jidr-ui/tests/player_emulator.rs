@@ -76,6 +76,20 @@ fn ui_dump(info: &ConnectInfo) -> String {
     )
 }
 
+/// [`ui_dump`], pressing Wait when it shows an "… isn't responding" dialog:
+/// a busy device (API 37 CI) puts one over Settings, even over the page a tap
+/// did open, and it stays until answered. Pressed through adb, not the
+/// player's input path, which is what the test checks.
+fn ui_dump_past_anr(info: &ConnectInfo) -> String {
+    let xml = ui_dump(info);
+    if let Some(b) = bounds_with(&xml, "resource-id=\"android:id/aerr_wait\"") {
+        println!("pressing Wait: {:?}", texts(&xml));
+        let (x, y) = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+        shell(info, &format!("input tap {x} {y}"));
+    }
+    xml
+}
+
 /// Every non-empty text and its bounds in a hierarchy, for failure messages.
 fn texts(xml: &str) -> Vec<String> {
     xml.split("<node")
@@ -90,7 +104,12 @@ fn texts(xml: &str) -> Vec<String> {
 /// Bounds (left, top, right, bottom) in display pixels of the node whose
 /// text is exactly `text`.
 fn bounds_of(xml: &str, text: &str) -> Option<(f32, f32, f32, f32)> {
-    let at = xml.find(&format!("text=\"{text}\""))?;
+    bounds_with(xml, &format!("text=\"{text}\""))
+}
+
+/// Bounds of the first node with the attribute `attr` (`name="value"`).
+fn bounds_with(xml: &str, attr: &str) -> Option<(f32, f32, f32, f32)> {
+    let at = xml.find(attr)?;
     let start = xml[..at].rfind("<node")?;
     let end = at + xml[at..].find('>')?;
     let b = xml[start..end]
@@ -275,7 +294,7 @@ async fn taps_land_under_the_pointer_in_every_rotation() {
             );
             let mut last = String::new();
             let row = within(30, || {
-                last = ui_dump(&info);
+                last = ui_dump_past_anr(&info);
                 // Laid out for this rotation, and not already on that page.
                 bounds_of(&last, "Connected devices").filter(|b| {
                     b.2 <= shown.width as f32
@@ -300,7 +319,7 @@ async fn taps_land_under_the_pointer_in_every_rotation() {
             tx.send(touch_event(&pts, true)).unwrap();
             tx.send(touch_event(&pts, false)).unwrap();
             let page = within(20, || {
-                last = ui_dump(&info);
+                last = ui_dump_past_anr(&info);
                 last.contains("text=\"Pair new device\"").then_some(())
             })
             .await;
