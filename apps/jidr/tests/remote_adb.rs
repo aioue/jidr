@@ -9,6 +9,7 @@
 
 mod common;
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -108,39 +109,53 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// Installs a fake `adb` in `dir` that logs `connect` and `disconnect` to
+/// `calls.log` next to it.
+fn working_adb(dir: &Path) -> PathBuf {
+    install_fake(
+        dir,
+        "adb",
+        &json!([
+            { "args": ["version"], "stdout": "Android Debug Bridge version 1.0.41\n" },
+            { "args": ["connect"], "log_args_to": "calls.log", "stdout": "connected to 127.0.0.1\n" },
+            { "args": ["disconnect"], "log_args_to": "calls.log", "stdout": "disconnected\n" },
+        ]),
+    )
+    .unwrap()
+}
+
 /// A folder with a fake `adb` that logs its arguments to the returned file.
 fn fake_adb_dir(root: &Path) -> (PathBuf, PathBuf) {
     let dir = root.join("laptop-bin");
-    let log = root.join("calls.log");
-    install_fake(
-        &dir,
-        "adb",
-        &json!([
-            { "args": ["connect"], "log_args_to": log, "stdout": "connected to 127.0.0.1\n" },
-            { "args": ["disconnect"], "log_args_to": log, "stdout": "disconnected\n" },
-        ]),
-    )
-    .unwrap();
+    working_adb(&dir);
+    let log = dir.join("calls.log");
     (dir, log)
 }
 
 impl Rig {
-    /// `jidr --json …` as the laptop runs it, left running: `HOME`,
-    /// `ANDROID_HOME` and `PATH` point at empty or fake folders only. Returns
-    /// once it printed its result.
-    fn spawn_adb(&self, path_dir: &Path, args: &[&str]) -> Forward {
+    /// The laptop's Android Studio SDK (`ANDROID_HOME`), empty until a test
+    /// puts an adb in its `platform-tools`.
+    fn laptop_studio(&self) -> PathBuf {
+        self.tmp.path().join("laptop-studio")
+    }
+
+    /// `jidr …` as the laptop runs it, left running: `HOME`, `ANDROID_HOME`
+    /// and `PATH` point at empty or fake folders only. Returns it with the
+    /// first line it printed.
+    fn spawn(&self, path: &OsStr, args: &[&str]) -> (Child, String) {
         let empty = self.tmp.path().join("empty");
+        let studio = self.laptop_studio();
         std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(&studio).unwrap();
         let mut child = Command::new(JIDR)
-            .arg("--json")
             .args(args)
             .env("JIDR_HOME", &self.client.home)
             .env("JIDR_SSH", &self.ssh)
             .env("JIDR_DAEMON_BIN", "/nonexistent/jidr")
             .env("HOME", &empty)
-            .env("ANDROID_HOME", &empty)
-            .env("ANDROID_SDK_ROOT", &empty)
-            .env("PATH", path_dir)
+            .env("ANDROID_HOME", &studio)
+            .env("ANDROID_SDK_ROOT", &studio)
+            .env("PATH", path)
             .env_remove("JIDR_HOST")
             .env_remove("JIDR_RESTART_STALE")
             .stdin(Stdio::null())
@@ -161,6 +176,13 @@ impl Rig {
                 let _ = child.kill();
                 panic!("{args:?} printed nothing in 60 s");
             });
+        (child, line)
+    }
+
+    /// `jidr --json …`, left running ([`Rig::spawn`]), and its result.
+    fn spawn_adb(&self, path: impl AsRef<OsStr>, args: &[&str]) -> Forward {
+        let args = &[&["--json"][..], args].concat();
+        let (child, line) = self.spawn(path.as_ref(), args);
         let v: Value = serde_json::from_str(line.trim())
             .unwrap_or_else(|e| panic!("{args:?}: bad JSON {line:?} ({e})"));
         assert_eq!(v["ok"], true, "{args:?} → {v}");
@@ -231,7 +253,13 @@ fn forwards_adb_connections_and_connects_and_disconnects_the_laptops_adb() {
     );
     assert_eq!(
         fwd.result,
-        json!({ "host": "mini", "device": "Pixel", "port": port, "adb_connected": true })
+        json!({
+            "host": "mini",
+            "device": "Pixel",
+            "port": port,
+            "adb_connected": true,
+            "adb": bin.join("adb"),
+        })
     );
 
     // Two connections at once each get their own pipe: interleaved bytes
@@ -278,12 +306,73 @@ fn without_an_adb_it_forwards_and_says_so() {
     std::fs::create_dir_all(&nothing).unwrap();
     let fwd = rig.spawn_adb(&nothing, &["remote", "adb", "mini/Pixel"]);
     assert_eq!(fwd.result["adb_connected"], false);
+    assert_eq!(fwd.result["adb"], Value::Null);
     let port = fwd.port();
     echoes(
         &mut TcpStream::connect(("127.0.0.1", port)).unwrap(),
         b"no adb needed",
     );
     assert_eq!(fwd.interrupt(), Some(0));
+}
+
+/// The `PATH`'s adb is the one the user types next, so it goes first (#187);
+/// one that can't run is passed over.
+#[test]
+fn the_adb_is_the_paths_then_jidrs_then_android_studios_and_is_named() {
+    let rig = rig();
+    let tmp = rig.tmp.path();
+    let not_a_program = tmp.join("not-a-program");
+    std::fs::create_dir_all(&not_a_program).unwrap();
+    std::fs::write(not_a_program.join("adb"), "").unwrap();
+    let broken = tmp.join("broken");
+    install_fake(&broken, "adb", &json!([{ "exit": 1 }])).unwrap();
+    let path = std::env::join_paths([&not_a_program, &broken, &tmp.join("laptop-bin")]).unwrap();
+
+    let in_order = [
+        working_adb(&tmp.join("laptop-bin")),
+        working_adb(&rig.client.home.join("data/sdk/platform-tools")),
+        working_adb(&rig.laptop_studio().join("platform-tools")),
+    ];
+    for adb in &in_order {
+        let fwd = rig.spawn_adb(&path, &["remote", "adb", "mini/Pixel"]);
+        assert_eq!(fwd.result["adb"], json!(adb));
+        assert_eq!(fwd.result["adb_connected"], true);
+        // The named adb is the one that ran.
+        let log = std::fs::read_to_string(adb.with_file_name("calls.log")).unwrap();
+        assert_eq!(log.trim_end(), format!("connect 127.0.0.1:{}", fwd.port()));
+        assert_eq!(fwd.interrupt(), Some(0));
+        // The next round finds the next one.
+        std::fs::remove_file(adb).unwrap();
+    }
+}
+
+#[test]
+fn the_human_output_names_the_adb_whether_or_not_it_connects() {
+    let rig = rig();
+    let (bin, _) = fake_adb_dir(rig.tmp.path());
+    let adb = bin.join("adb");
+    let line = || {
+        let (mut child, line) = rig.spawn(bin.as_os_str(), &["remote", "adb", "mini/Pixel"]);
+        let _ = child.kill();
+        let _ = child.wait();
+        line
+    };
+    let said = line();
+    assert!(said.starts_with("mini/Pixel is at 127.0.0.1:"), "{said}");
+    let named = format!("connected with {}\n", adb.display());
+    assert!(said.ends_with(&named), "{said}");
+
+    set_rules(
+        &adb,
+        &json!([
+            { "args": ["version"] },
+            { "args": ["connect"], "stdout": "failed to connect\n" },
+        ]),
+    )
+    .unwrap();
+    let said = line();
+    let named = format!("`adb connect` failed with {};", adb.display());
+    assert!(said.contains(&named), "{said}");
 }
 
 #[test]

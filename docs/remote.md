@@ -146,11 +146,11 @@ jidr --host mini sim screenshot <udid> -o shot.png
 To use the adb on your laptop (Android Studio, `adb install`, `adb logcat`) with an emulator on the server, forward its adb port and leave the command running:
 
 ```bash
-jidr remote adb mini/Pixel                       # mini/Pixel is at 127.0.0.1:50123 (adb -s 127.0.0.1:50123 …)
+jidr remote adb mini/Pixel                       # mini/Pixel is at 127.0.0.1:50123 (adb -s 127.0.0.1:50123 …), connected with /opt/homebrew/bin/adb
 adb -s 127.0.0.1:50123 logcat                    # from another terminal
 ```
 
-It listens on `127.0.0.1` only, on a free port outside 5555-5585 unless you give `--port`, and runs `adb connect` for you when it finds an adb (Jidr's SDK, Android Studio's, then `PATH`). Ctrl-C disconnects and stops the forward. Without an adb it prints the `adb connect` line to run.
+It listens on `127.0.0.1` only, on a free port outside 5555-5585 unless you give `--port`, and runs `adb connect` for you when it finds an adb: the first one on your `PATH` that runs, then Jidr's SDK's, then Android Studio's. The `PATH` comes first because that is the adb you type next: a different version would restart the adb server and drop the connection. The output names the adb it used. Ctrl-C disconnects and stops the forward. Without an adb it prints the `adb connect` line to run.
 
 Files you name move for you: an input file is uploaded and removed after the command, and an output file is downloaded to the path you gave. Which commands do this, and the limits (a file is sent again each time; a folder is refused except for `sim install`), are in [cli.md](cli.md#remote-hosts).
 
