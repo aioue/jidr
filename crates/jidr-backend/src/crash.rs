@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 use crate::aosp::{self, AospBackend};
 use crate::{InstanceInfo, grpc};
@@ -69,22 +69,8 @@ impl AospBackend {
         let mut failures = 0;
         let mut controller = None;
         loop {
-            // Process exit: the exit watcher for owned instances, polling otherwise.
-            match self.exit_watch(info.pid) {
-                Some(mut rx) => {
-                    if let Ok(Ok(state)) =
-                        timeout(HEARTBEAT_EVERY, rx.wait_for(Option::is_some)).await
-                    {
-                        let code = (*state).flatten();
-                        return (CrashKind::Exited, code);
-                    }
-                }
-                None => {
-                    sleep(HEARTBEAT_EVERY).await;
-                    if !aosp::process_alive(info.pid).await {
-                        return (CrashKind::Exited, None);
-                    }
-                }
+            if let Some(code) = self.exited_within(info, HEARTBEAT_EVERY).await {
+                return (CrashKind::Exited, code);
             }
             // Heartbeat.
             if controller.is_none() {

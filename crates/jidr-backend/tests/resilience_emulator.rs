@@ -8,6 +8,7 @@ mod common;
 use std::time::Duration;
 
 use jidr_backend::console::{self, GsmLine};
+use jidr_backend::testing::emulator_pids;
 use jidr_backend::{AospBackend, Backend, Console, CrashKind, LaunchOptions};
 use jidr_core::{Cancel, ErrorCode};
 use jidr_sdk::host::process::{Kill, terminate_tree};
@@ -81,17 +82,21 @@ async fn double_launch_console_adopt_crash() {
     // A fresh backend (daemon restart) re-adopts the running emulator.
     let restarted = AospBackend::new();
     let adopted = restarted.adopt_running(&f.paths.avd_home()).await;
-    // By AVD and gRPC port, not pid: on Windows `start` records
-    // `emulator.exe`'s pid but the discovery file names the qemu child
-    // (ADR-0005 spike 2).
     let again = adopted
         .iter()
         .find(|i| i.avd == f.spec.avd && i.grpc_port == inst.grpc_port)
         .expect("instance re-adopted");
+    // Regression (#184): on Windows `start` recorded `emulator.exe` and
+    // adoption its QEMU child, so the pid changed with every daemon restart.
+    assert_eq!(again.pid, inst.pid, "same pid after a daemon restart");
     assert_eq!(again.grpc_port, inst.grpc_port);
     assert_eq!(again.grpc_token, inst.grpc_token);
     assert_eq!(again.adb_serial, inst.adb_serial);
     assert!(restarted.is_alive(again).await);
+    // It is the process that holds the guest's memory, not a launcher of a
+    // few MB.
+    let mb = backend.footprint_mb(&inst).await;
+    assert!(mb.is_some_and(|mb| mb > 300), "footprint: {mb:?} MB");
 
     // Crash: kill the whole tree behind the backend's back.
     let crash_dir = f.paths.device_logs(&f.spec.avd);
@@ -130,6 +135,8 @@ async fn double_launch_console_adopt_crash() {
     .await
     .unwrap();
     assert_eq!(adopted_report.kind, CrashKind::Exited);
+    // The launcher (Windows) went with its QEMU.
+    assert_eq!(emulator_pids(&f.spec.avd), Vec::<u32>::new());
 
     f.avds.delete(&f.spec.avd).unwrap();
 }
