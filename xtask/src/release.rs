@@ -517,7 +517,8 @@ const MSI_FILES: [&str; 7] = [
 ///
 /// The helper and the injector are Linux and Android builds, which aren't
 /// made on Windows: `--helper` and `--dex` must name them (CI passes the
-/// Linux job's files). `--msi-version` builds
+/// Linux job's files). Both executables must run without the Visual C++
+/// Redistributable ([`crate::pe::refuse_vc_runtime`]). `--msi-version` builds
 /// the MSI with another version (CI's upgrade test installs a lower one
 /// first); the zip and the binaries keep the workspace's.
 fn run_windows(opts: &Options) -> Result<()> {
@@ -552,6 +553,9 @@ fn run_windows(opts: &Options) -> Result<()> {
         ],
     )?;
     let bin = target.join("release");
+    for exe in WINDOWS_OWN_PES {
+        crate::pe::refuse_vc_runtime(&bin.join(exe))?;
+    }
 
     if out.exists() {
         std::fs::remove_dir_all(&out).with_context(|| format!("clearing {}", out.display()))?;

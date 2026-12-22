@@ -62,6 +62,7 @@ jobs:
           filters: |
             release:
               - 'xtask/src/release.rs'
+              - 'xtask/src/pe.rs'
               - 'xtask/src/helper.rs'
               - 'xtask/src/fingerprint_dex.rs'
               - 'helpers/jidr-fingerprint/**'
@@ -208,6 +209,9 @@ jobs:
           path: windows-helper
       # WiX v3.14 is on the image; its installer sets %WIX%, where xtask
       # finds candle.exe and light.exe.
+      # It also reads the import tables of jidr.exe and jidr-gui.exe and fails
+      # if one needs the Visual C++ Redistributable: the runner has Visual
+      # Studio, so running them can't show that it's missing.
       - run: cargo xtask release --scan --out dist --helper windows-helper/x86_64/jidr-helper --dex windows-helper/jidr-fingerprint.dex
       - name: Smoke test the zip
         run: |
@@ -215,21 +219,6 @@ jobs:
           $exe = (Get-ChildItem unzipped -Recurse -Filter jidr.exe | Select-Object -First 1).FullName
           & $exe --version
           if ($LASTEXITCODE -ne 0) { throw "jidr.exe --version exited with $LASTEXITCODE" }
-      - name: Check jidr.exe and jidr-gui.exe for the Visual C++ runtime
-        # The runner has Visual Studio, so running them can't show a missing
-        # Visual C++ Redistributable. The import table names its DLLs in
-        # ASCII: read the bytes (dumpbin needs the VS environment) and fail
-        # if the Visual C++ runtime is among them. These are the files the
-        # zip and the MSI ship.
-        run: |
-          foreach ($exe in 'target/release/jidr.exe', 'target/release/jidr-gui.exe') {
-            $text = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($exe))
-            foreach ($dll in 'VCRUNTIME', 'MSVCP') {
-              if ($text.IndexOf($dll, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                throw "$exe depends on $dll*.dll: build with +crt-static (.cargo/config.toml)"
-              }
-            }
-          }
       - name: Build a lower-versioned MSI from the same sources
         run: cargo xtask release --out old-msi --msi-version 0.0.1 --helper windows-helper/x86_64/jidr-helper --dex windows-helper/jidr-fingerprint.dex
       - name: Smoke test the MSI (install, upgrade, PATH, shortcut, uninstall)
