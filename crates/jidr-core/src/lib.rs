@@ -2,6 +2,7 @@
 //! protocol types and the `CommandProvider` trait.
 
 pub mod cancel;
+pub mod display;
 pub mod error;
 pub mod model;
 pub mod names;
@@ -19,6 +20,7 @@ pub mod track;
 pub mod watch;
 
 pub use cancel::Cancel;
+pub use display::display_path;
 pub use error::{ErrorCode, JidrError, JidrResult, ResultExt};
 pub use model::*;
 pub use names::check_host_name;

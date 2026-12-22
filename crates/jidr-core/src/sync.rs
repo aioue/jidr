@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::{JidrError, JidrResult};
+use crate::{JidrError, JidrResult, display_path};
 
 /// Skipped at any depth unless a sync opts out: version control and
 /// dependency folders are big, rarely wanted on a device, and the cause of
@@ -131,7 +131,7 @@ pub fn device_folder(remote: Option<&str>, local: &Path) -> JidrResult<String> {
 pub fn too_many_files(root: &Path, max_files: u64, ignore: &Ignore) -> JidrError {
     JidrError::usage(format!(
         "{} has more than {} files (not counting {}); pick a smaller folder, skip more names, or raise max_files",
-        root.display(),
+        display_path(root),
         max_files,
         ignore.names().join(", ")
     ))
@@ -152,7 +152,7 @@ pub fn list_files(root: &Path, ignore: &Ignore, max_files: u64) -> JidrResult<Ve
             Err(e) if rel.as_os_str().is_empty() => {
                 return Err(JidrError::usage(format!(
                     "can't read {}: {e}",
-                    abs.display()
+                    display_path(&abs)
                 )));
             }
             Err(_) => continue,
@@ -293,6 +293,9 @@ mod tests {
         assert_eq!(e.code, crate::ErrorCode::Usage);
         assert!(e.message.contains("more than 2 files"), "{e}");
         assert_eq!(e.data.unwrap()["max_files"], 2);
+        // The root is canonical, so verbatim on Windows (#175).
+        let e = too_many_files(Path::new(r"\\?\C:\site"), 2, &ignore);
+        assert!(e.message.starts_with(r"C:\site has"), "{e}");
         let e = list_files(&t.path().join("nope"), &ignore, 2).unwrap_err();
         assert_eq!(e.code, crate::ErrorCode::Usage);
     }

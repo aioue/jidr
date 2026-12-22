@@ -29,7 +29,7 @@ use futures::StreamExt as _;
 use jidr_core::rpc::Event;
 use jidr_core::sync::{DEFAULT_MAX_FILES, Debouncer, Ignore, device_folder, list_files};
 use jidr_core::watch::FolderWatcher;
-use jidr_core::{ErrorCode, JidrError, JidrResult, ResultExt};
+use jidr_core::{ErrorCode, JidrError, JidrResult, ResultExt, display_path};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
@@ -363,7 +363,7 @@ impl<'a> RemoteSync<'a> {
                 }
                 Step::Change(Some(Err(e))) => self.send(SyncEvent::Failed {
                     path: self.root.display().to_string(),
-                    message: format!("watching {}: {e}", self.root.display()),
+                    message: format!("watching {}: {e}", display_path(&self.root)),
                 }),
                 Step::Change(None) => return Ok(self.stop_here("watch_failed").await),
                 Step::Reconnected(true) => {

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jidr_core::provider::{CallCtx, CommandSpec, parse_params};
-use jidr_core::{JidrError, JidrResult};
+use jidr_core::{JidrError, JidrResult, display_path};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -181,7 +181,7 @@ pub fn locate_dex(dirs: &[PathBuf]) -> JidrResult<PathBuf> {
             JidrError::not_found(format!(
                 "the fingerprint scenario injector isn't built (looked in {}); build it with `cargo xtask fingerprint-dex`",
                 dirs.iter()
-                    .map(|d| d.display().to_string())
+                    .map(display_path)
                     .collect::<Vec<_>>()
                     .join(", ")
             ))

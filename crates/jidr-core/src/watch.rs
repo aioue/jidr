@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use notify::{Event, EventHandler, EventKind, RecursiveMode, Watcher as _};
 
 use crate::sync::Ignore;
-use crate::{JidrError, JidrResult};
+use crate::{JidrError, JidrResult, display_path};
 
 /// One recursive watch on the root costs one watch, whatever the tree.
 const ONE_WATCH_PER_TREE: bool = cfg!(any(target_os = "macos", windows));
@@ -194,7 +194,7 @@ fn cant_watch(path: &Path, e: &notify::Error) -> JidrError {
     } else {
         ""
     };
-    JidrError::unexpected(format!("can't watch {}: {e}{hint}", path.display()))
+    JidrError::unexpected(format!("can't watch {}: {e}{hint}", display_path(path)))
 }
 
 #[cfg(test)]
