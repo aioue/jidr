@@ -311,6 +311,27 @@ fn io(what: &str, e: std::io::Error) -> JidrError {
     JidrError::unexpected(format!("{what}: {e}"))
 }
 
+/// [`io`] for replacing or deleting a file of the folder: `busy` when another
+/// process has it open ([`held_open`]), so the client can try again.
+fn blocked(what: &str, e: std::io::Error) -> JidrError {
+    if held_open(&e, cfg!(windows)) {
+        JidrError::busy(format!(
+            "{what}: another process has the file open; try again ({e})"
+        ))
+    } else {
+        io(what, e)
+    }
+}
+
+/// On Windows, `e` says another process has the file open, or mapped, without
+/// letting others replace or delete it: `ERROR_SHARING_VIOLATION`,
+/// `ERROR_LOCK_VIOLATION` or `ERROR_USER_MAPPED_FILE`. "Access denied" isn't
+/// one: it can be a permission, which trying again doesn't change. Elsewhere
+/// an open file can be replaced and deleted, and the codes mean other things.
+fn held_open(e: &std::io::Error, windows: bool) -> bool {
+    windows && matches!(e.raw_os_error(), Some(32 | 33 | 1224))
+}
+
 fn text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
@@ -440,12 +461,16 @@ fn check_put_path(path: &str) -> JidrResult<PathBuf> {
 
 /// Renames `from` over `to`. Where a rename can't replace a file (Windows,
 /// when another process has it open: access denied), `to` is removed first
-/// and the rename tried once more; any other failure is returned as is.
+/// and the rename tried once more. When `to` can't be removed because it is
+/// open, that is the error ([`held_open`]); any other failure is returned as
+/// is.
 fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     match fs::rename(from, to) {
         Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
-            let _ = fs::remove_file(to);
-            fs::rename(from, to)
+            match fs::remove_file(to) {
+                Err(e) if held_open(&e, true) => Err(e),
+                _ => fs::rename(from, to),
+            }
         }
         done => done,
     }
@@ -548,10 +573,30 @@ fn touch(path: &Path) {
     }
 }
 
+/// `path` is written as a path under `dir` (`root` once resolved): it starts
+/// with either, or with a spelling of either that differs only in letter case
+/// and that the file system resolves to `root` (NTFS, APFS). The case is
+/// never just ignored: where case matters, `TRANSFERS` is another folder.
+fn written_under(dir: &Path, root: &Path, path: &Path) -> bool {
+    let fold = |p: &Path| p.to_string_lossy().to_lowercase();
+    path.starts_with(dir)
+        || path.starts_with(root)
+        || [dir, root].into_iter().any(|folder| {
+            let start: PathBuf = path
+                .components()
+                .take(folder.components().count())
+                .collect();
+            // Rebuilt from its parts too, so both have the same separators.
+            let folder: PathBuf = folder.components().collect();
+            fold(&start) == fold(&folder) && fs::canonicalize(&start).is_ok_and(|s| s == root)
+        })
+}
+
 /// `path` resolved, if it is inside `dir`: an absolute path with no `..`
 /// whose real location (symlinks followed) is under the real `dir`. A path
 /// outside is `usage` and is never looked up; one that isn't there is
-/// `not_found`.
+/// `not_found`. The start of the path may differ from `dir` in letter case
+/// where the file system ignores it ([`written_under`]).
 pub fn resolve_inside(dir: &Path, path: &Path) -> JidrResult<PathBuf> {
     let outside = || {
         JidrError::usage(format!(
@@ -570,7 +615,7 @@ pub fn resolve_inside(dir: &Path, path: &Path) -> JidrResult<PathBuf> {
     }
     let missing = || JidrError::not_found(format!("no {} in the transfers folder", path.display()));
     let root = fs::canonicalize(dir).map_err(|_| missing())?;
-    if !path.starts_with(dir) && !path.starts_with(&root) {
+    if !written_under(dir, &root, path) {
         return Err(outside());
     }
     let real = fs::canonicalize(path).map_err(|_| missing())?;
@@ -1129,7 +1174,7 @@ impl Folder {
         // Gone after a rename, except when `dest` already was this very file
         // (another link to it): then the rename did nothing.
         let _ = fs::remove_file(&tmp);
-        placed.map_err(|e| io("placing the file", e))?;
+        placed.map_err(|e| blocked("placing the file", e))?;
         self.charge(new);
         self.release(old);
         // The sync ended meanwhile and its folder may be gone: don't leave
@@ -1283,10 +1328,9 @@ impl Folder {
             drop(ups);
             return self.finished(p.id, conn).ok_or_else(|| gone(p.id));
         }
-        // Clear the target first: replacing a file another process has open
-        // fails on Windows.
-        let _ = fs::remove_file(&up.path);
-        fs::rename(&up.part, &up.path).map_err(|e| io("finishing the upload", e))?;
+        // A file already there may be open in another process, which on
+        // Windows is `busy`: the upload stays, to finish again.
+        replace(&up.part, &up.path).map_err(|e| blocked("finishing the upload", e))?;
         // Uploads of this content under other names wrote the same part:
         // their files are this one too.
         for u in ups
@@ -1445,7 +1489,7 @@ impl Folder {
             let bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             fs::remove_file(&path).map(|()| bytes)
         }
-        .map_err(|e| io("deleting", e))?;
+        .map_err(|e| blocked("deleting", e))?;
         self.release(gone);
         if let Some(parent) = path.parent().filter(|p| *p != root && !staged) {
             // Only if it is now empty.
@@ -1603,5 +1647,32 @@ impl CommandProvider for TransfersProvider {
                 "transfers provider has no command {other}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression (#188): these were `unexpected`, so no client tried again.
+    #[test]
+    fn a_file_held_open_is_told_from_other_failures_on_windows_only() {
+        let held = |code, windows| held_open(&std::io::Error::from_raw_os_error(code), windows);
+        for code in [32, 33, 1224] {
+            assert!(held(code, true), "{code}");
+            // 32 is a broken pipe on Unix.
+            assert!(!held(code, false), "{code}");
+        }
+        assert!(!held(5, true), "access denied may be a permission");
+        let other = std::io::Error::other("no code");
+        assert!(!held_open(&other, true));
+        assert_eq!(blocked("deleting", other).code, ErrorCode::Unexpected);
+        let e = blocked("deleting", std::io::Error::from_raw_os_error(32));
+        let want = if cfg!(windows) {
+            ErrorCode::Busy
+        } else {
+            ErrorCode::Unexpected
+        };
+        assert_eq!(e.code, want, "{e:?}");
     }
 }

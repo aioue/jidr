@@ -283,6 +283,98 @@ async fn a_symlink_out_of_the_folder_is_refused() {
     h.stop().await;
 }
 
+/// Regression (#188): a path that differs from the folder's only in letter
+/// case was `usage` where the file system ignores case. Where case matters
+/// it names another folder and stays refused, whatever is there.
+#[tokio::test]
+async fn a_path_in_another_case_is_inside_only_where_case_is_ignored() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    let dir = h.paths.transfers_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("shot.png"), "inside").unwrap();
+    let other = dir.with_file_name(
+        dir.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_ascii_uppercase(),
+    );
+    let path = other.join("shot.png");
+    if other.exists() {
+        let r = c.ok("transfer.read", json!({ "path": path })).await;
+        assert_eq!(r["data"], b64(b"inside"), "{r}");
+        // A link, `..` or a sibling is no way out in this case either.
+        let sibling = format!("{}-evil/shot.png", other.display());
+        let dotdot = format!("{}/../secret.txt", other.display());
+        for bad in [sibling, dotdot] {
+            let e = c.err("transfer.read", json!({ "path": bad })).await;
+            assert_eq!(code(&e), "usage", "{bad}: {e}");
+        }
+        c.ok("transfer.delete", json!({ "path": path })).await;
+        assert!(!dir.join("shot.png").exists());
+    } else {
+        for there in [false, true] {
+            if there {
+                std::fs::create_dir(&other).unwrap();
+                std::fs::write(&path, "outside").unwrap();
+            }
+            for method in ["transfer.read", "transfer.delete"] {
+                let e = c.err(method, json!({ "path": path })).await;
+                assert_eq!(code(&e), "usage", "{method}, there: {there}: {e}");
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "outside");
+    }
+    h.stop().await;
+}
+
+/// Regression (#188): Windows doesn't replace or delete a file another
+/// process has open (`adb push` shares it for reading only). That was
+/// `unexpected`; it is `busy`, and the same call works once it is closed.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_open_elsewhere_is_busy_until_it_is_closed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let open = |path: &str| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .unwrap()
+    };
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    let bytes = b"the apk";
+    let up = upload(&mut c, "app.apk", bytes).await;
+    c.ok(
+        "transfer.write",
+        json!({ "id": up["id"], "offset": 0, "data": b64(bytes) }),
+    )
+    .await;
+    // The file is there before `finish` puts it there.
+    let path = up["path"].as_str().unwrap();
+    std::fs::create_dir_all(Path::new(path).parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+
+    let held = open(path);
+    let e = c.err("transfer.finish", json!({ "id": up["id"] })).await;
+    assert_eq!(code(&e), "busy", "{e}");
+    drop(held);
+    let done = c.ok("transfer.finish", json!({ "id": up["id"] })).await;
+    assert_eq!(done["path"], path);
+
+    let held = open(path);
+    let e = c.err("transfer.delete", json!({ "path": path })).await;
+    assert_eq!(code(&e), "busy", "{e}");
+    assert!(Path::new(path).exists());
+    drop(held);
+    c.ok("transfer.delete", json!({ "path": path })).await;
+    assert!(!Path::new(path).exists());
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn names_and_hashes_that_could_escape_are_usage_errors() {
     let h = Harness::start().await;
