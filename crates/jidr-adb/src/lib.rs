@@ -16,6 +16,14 @@ pub mod physical;
 /// Default timeout for one adb invocation.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// `uiautomator dump`'s error while no window has an accessibility root yet,
+/// for example just after a switch to the launcher.
+const NULL_ROOT: &str = "null root node returned by UiTestAutomationBridge";
+/// How often [`Adb::ui_dump`] tries again after [`NULL_ROOT`].
+const NULL_ROOT_RETRIES: usize = 4;
+/// The pause before each of those retries.
+const NULL_ROOT_PAUSE: Duration = Duration::from_millis(500);
+
 #[derive(Debug, Clone)]
 pub struct Adb {
     bin: PathBuf,
@@ -244,11 +252,39 @@ impl Adb {
     }
 
     /// The UI hierarchy as uiautomator XML, dumped to `file` on the device
-    /// and read back.
+    /// and read back. While no window has an accessibility root yet it tries
+    /// again a few times, all within this adb's timeout; any other failure is
+    /// returned at once.
     pub async fn ui_dump(&self, file: &str) -> JidrResult<String> {
+        let start = tokio::time::Instant::now();
+        let null_root = match self.ui_dump_once(file).await {
+            Err(e) if is_null_root(&e) => e,
+            result => return result,
+        };
+        let retries = async {
+            for _ in 0..NULL_ROOT_RETRIES {
+                tokio::time::sleep(NULL_ROOT_PAUSE).await;
+                match self.ui_dump_once(file).await {
+                    Err(e) if is_null_root(&e) => {}
+                    result => return Some(result),
+                }
+            }
+            None
+        };
+        match tokio::time::timeout_at(start + self.timeout, retries).await {
+            Ok(Some(result)) => result,
+            Ok(None) | Err(_) => Err(null_root),
+        }
+    }
+
+    async fn ui_dump_once(&self, file: &str) -> JidrResult<String> {
         let f = shell_quote(file);
+        // uiautomator can exit 0 when it fails, so without the `rm` a
+        // failed dump would return the previous one.
         let out = self
-            .shell(&format!("uiautomator dump {f} >/dev/null && cat {f}"))
+            .shell(&format!(
+                "rm -f {f} && uiautomator dump {f} >/dev/null && cat {f}"
+            ))
             .await?;
         ui_hierarchy(&out).ok_or_else(|| {
             JidrError::unexpected(format!("uiautomator gave no hierarchy: {}", out.trim()))
@@ -577,6 +613,10 @@ pub fn is_rotated(dumpsys_line: &str) -> bool {
         .nth(1)
         .and_then(|o| o.trim().parse::<u32>().ok())
         .is_some_and(|o| o % 2 == 1)
+}
+
+fn is_null_root(e: &JidrError) -> bool {
+    e.message.contains(NULL_ROOT)
 }
 
 /// The XML in `uiautomator dump … && cat …` output, without the
