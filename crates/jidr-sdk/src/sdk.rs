@@ -40,7 +40,7 @@ impl Sdk {
             .chain(studio_default(
                 crate::host::host_os(),
                 dirs::home_dir(),
-                dirs::data_local_dir(),
+                local_data_dir(),
             ));
         candidates
             .into_iter()
@@ -166,6 +166,14 @@ impl SdkSet {
             .chain(self.studio.as_ref())
             .find(|s| s.has_image(image))
     }
+}
+
+/// `%LOCALAPPDATA%` on Windows, from the Known Folder, not the variable
+/// (which can be unset or changed): where [`studio_default`] looks for
+/// Android Studio's SDK, and what `jidr uninstall` must not delete. `None` on
+/// other systems, whose SDK is under the home folder.
+pub fn local_data_dir() -> Option<PathBuf> {
+    cfg!(windows).then(dirs::data_local_dir).flatten()
 }
 
 /// Where Android Studio puts its SDK on `os` (`host::host_os()`):
