@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -817,7 +817,7 @@ fn zip_folder(folder: &Path) -> JidrResult<Zipped> {
     };
     let out = std::fs::File::create(&file).ctx(ErrorCode::Unexpected, "creating the zip")?;
     let mut zip = zip::ZipWriter::new(out);
-    zip_entry(&mut zip, &root, &top)?;
+    zip_entry(&mut zip, &root, &root, &top)?;
     zip.finish().ctx(ErrorCode::Unexpected, "writing the zip")?;
     Ok(zipped)
 }
@@ -836,7 +836,56 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
-fn zip_entry(zip: &mut zip::ZipWriter<std::fs::File>, path: &Path, name: &str) -> JidrResult<()> {
+/// The target to write in the zip of the folder `root` for its link at `link`,
+/// with `/` between its parts whatever this OS writes: a relative one as it
+/// is, an absolute one inside `root` made relative (`root` is elsewhere on
+/// the host). `None` when it leaves `root`: on the host it would be missing,
+/// or another file of the host's own.
+fn link_target(root: &Path, link: &Path, target: &Path) -> Option<String> {
+    let from = link.parent()?.strip_prefix(root).ok()?;
+    let inside;
+    let (mut depth, rest, up) = if target.is_absolute() {
+        // `root` is resolved; the target may be written through a link.
+        inside = match target.strip_prefix(root) {
+            Ok(rest) => rest.to_owned(),
+            Err(_) => {
+                let real = target.canonicalize().ok()?;
+                real.strip_prefix(root).ok()?.to_owned()
+            }
+        };
+        (0, inside.as_path(), from.components().count())
+    } else {
+        (from.components().count(), target, 0)
+    };
+    let mut parts = vec!["..".to_owned(); up];
+    for part in rest.components() {
+        match part {
+            Component::Normal(name) => {
+                depth += 1;
+                parts.push(name.to_string_lossy().into_owned());
+            }
+            Component::CurDir => parts.push(".".into()),
+            Component::ParentDir => {
+                depth = depth.checked_sub(1)?;
+                parts.push("..".into());
+            }
+            // Windows: another drive, or the root of this one.
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if parts.is_empty() {
+        parts.push(".".into());
+    }
+    Some(parts.join("/"))
+}
+
+/// Adds `path`, in the folder `root` (resolved), as `name`.
+fn zip_entry(
+    zip: &mut zip::ZipWriter<std::fs::File>,
+    root: &Path,
+    path: &Path,
+    name: &str,
+) -> JidrResult<()> {
     let what = |e: &dyn std::fmt::Display| format!("zipping {}: {e}", path.display());
     let meta = std::fs::symlink_metadata(path).map_err(|e| open_error(path, &e))?;
     let opts = zip::write::SimpleFileOptions::default()
@@ -849,7 +898,14 @@ fn zip_entry(zip: &mut zip::ZipWriter<std::fs::File>, path: &Path, name: &str) -
     };
     if meta.file_type().is_symlink() {
         let target = std::fs::read_link(path).map_err(|e| JidrError::unexpected(what(&e)))?;
-        zip.add_symlink(name, target.to_string_lossy(), opts)
+        let Some(inside) = link_target(root, path, &target) else {
+            return Err(JidrError::usage(format!(
+                "{} links to {}, outside the folder, which a remote host doesn't have; replace the link with what it points at",
+                path.display(),
+                target.display()
+            )));
+        };
+        zip.add_symlink(name, inside, opts)
             .map_err(|e| JidrError::unexpected(what(&e)))?;
     } else if meta.is_dir() {
         zip.add_directory(format!("{name}/"), opts)
@@ -863,7 +919,7 @@ fn zip_entry(zip: &mut zip::ZipWriter<std::fs::File>, path: &Path, name: &str) -
         children.sort();
         for child in children {
             let child_name = format!("{name}/{}", child.to_string_lossy());
-            zip_entry(zip, &path.join(&child), &child_name)?;
+            zip_entry(zip, root, &path.join(&child), &child_name)?;
         }
     } else if meta.is_file() {
         zip.start_file(name, opts)
@@ -993,6 +1049,68 @@ mod tests {
         let dir = zipped.dir.clone();
         drop(zipped);
         assert!(!dir.exists(), "the staging folder is removed on drop");
+    }
+
+    #[test]
+    fn a_link_in_a_folder_may_only_point_inside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let target = |link: &str, to: &Path| link_target(&root, &root.join(link), to);
+        let relative = |link: &str, to: &str| target(link, Path::new(to));
+
+        // Relative ones stay as they are, with `/` on every OS.
+        let deep: PathBuf = ["Versions", "Current", "Lib"].iter().collect();
+        assert_eq!(target("Lib", &deep).unwrap(), "Versions/Current/Lib");
+        assert_eq!(relative("Versions/Current", "A").unwrap(), "A");
+        assert_eq!(relative("a/b/link", "../../c").unwrap(), "../../c");
+        assert_eq!(relative("a/link", "..").unwrap(), "..");
+        // Out of the folder, also on the way to a place in it.
+        assert_eq!(relative("link", "../secret"), None);
+        assert_eq!(relative("a/link", "../../x/a"), None);
+        assert_eq!(relative("a/link", "b/../../../x"), None);
+
+        // Absolute ones inside become relative; others are refused.
+        assert_eq!(target("a/b/link", &root.join("c")).unwrap(), "../../c");
+        assert_eq!(target("link", &root.join("c")).unwrap(), "c");
+        assert_eq!(target("link", &root).unwrap(), ".");
+        assert_eq!(target("link", &root.join("..").join("x")), None);
+        assert_eq!(target("link", root.parent().unwrap()), None);
+        // A drive-relative or rooted target on Windows, absolute on Unix.
+        assert_eq!(relative("link", "/etc/hosts"), None);
+        if cfg!(windows) {
+            assert_eq!(relative("link", r"C:x"), None);
+            assert_eq!(relative("link", r"C:\Windows"), None);
+        }
+    }
+
+    /// Regression (#188): links were zipped with the target they had here,
+    /// so an absolute one, or one that left the folder, named a file of the
+    /// host's.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_zipped_relative_and_one_that_leaves_the_folder_is_refused() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("F.app");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("a.txt"), b"a").unwrap();
+        symlink("../a.txt", folder.join("sub/relative")).unwrap();
+        symlink(folder.join("a.txt"), folder.join("sub/absolute")).unwrap();
+
+        let zipped = zip_folder(&folder).unwrap();
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&zipped.file).unwrap()).unwrap();
+        for name in ["F.app/sub/relative", "F.app/sub/absolute"] {
+            let mut entry = z.by_name(name).unwrap();
+            assert!(entry.is_symlink(), "{name}");
+            let mut target = String::new();
+            entry.read_to_string(&mut target).unwrap();
+            assert_eq!(target, "../a.txt", "{name}");
+        }
+
+        symlink("../../outside.txt", folder.join("sub/escape")).unwrap();
+        let e = zip_folder(&folder).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage);
+        assert!(e.message.contains("sub/escape"), "{}", e.message);
     }
 
     #[cfg(unix)]
