@@ -2,23 +2,17 @@
 //! the "server", joined by a fake `ssh` that runs the real `jidr daemon dial`
 //! against the server's home.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg(unix)]
 
 mod common;
 
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 
 use common::Env;
-use jidr_client::hosts::Hosts;
-use jidr_core::rpc::RpcError;
-use jidr_core::{ErrorCode, JidrError, JidrPaths};
-use jidr_testkit::{FakeSsh, install_fake, install_fake_ssh, set_rules};
+use jidr_core::JidrPaths;
+use jidr_testkit::{install_fake, set_rules};
 use serde_json::{Value, json};
 
 const JIDR: &str = env!("CARGO_BIN_EXE_jidr");
-const DIAL: &str = r#"{"jsonrpc":"2.0","method":"dial","params":{"ssh_client":"10.0.0.2 5000 22","ssh_connection":"10.0.0.2 5000 10.0.0.1 22"}}"#;
 
 struct Hosted {
     /// The machine the user types on; `JIDR_SSH` points at the fake `ssh`.
@@ -222,8 +216,20 @@ fn commands_that_act_on_this_machine_refuse_a_host() {
     h.client.ok(&["daemon", "status"]);
 }
 
+/// Unix only: the fake server is a Unix socket the fake `ssh` bridges to.
+#[cfg(unix)]
 #[test]
 fn a_remote_protocol_mismatch_says_which_side_to_upgrade_and_never_restarts() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    use jidr_client::hosts::Hosts;
+    use jidr_core::rpc::RpcError;
+    use jidr_core::{ErrorCode, JidrError};
+    use jidr_testkit::{FakeSsh, install_fake_ssh};
+
+    const DIAL: &str = r#"{"jsonrpc":"2.0","method":"dial","params":{"ssh_client":"10.0.0.2 5000 22","ssh_connection":"10.0.0.2 5000 10.0.0.1 22"}}"#;
+
     let mut h = hosted();
     let tmp = tempfile::tempdir().unwrap();
     let socket = tmp.path().join("stale.sock");
@@ -337,23 +343,16 @@ fn the_shell_sends_a_line_to_the_host_it_names() {
 }
 
 /// Makes `host` fail like an unreachable machine while every other host
-/// still reaches the server: the fake's rules match the `ssh` arguments, in
-/// which the destination comes before the command (the `-o` words and the
-/// port come first).
+/// still reaches the server: the fake's rules match the destination among the
+/// `ssh` arguments.
 fn take_down(h: &Hosted, host: &str) {
     let home = h.server.home.to_str().unwrap();
     let ssh_home = h.server.home.with_file_name("home");
-    let shape = jidr_client::ssh::ssh_args(
-        &jidr_client::hosts::SshTarget::parse("ssh://x").unwrap(),
-        Some(std::path::Path::new("/x")),
-    );
-    let mut down_args = vec!["*"; shape.len() - 2];
-    down_args.push(host);
     set_rules(
         &h.ssh,
         &json!([
             {
-                "args": down_args,
+                "arg_equals": host,
                 "stderr": format!("ssh: connect to host {host} port 22: Connection refused\n"),
                 "exit": 255,
             },
@@ -505,6 +504,9 @@ fn install_on_a_host_uploads_the_apk_and_deletes_it_afterwards() {
     );
 }
 
+/// Unix only: Windows can't be a server, and the client splits a server's
+/// paths on `/`.
+#[cfg(unix)]
 #[test]
 fn a_file_a_command_writes_on_a_host_is_downloaded_to_the_local_path() {
     let h = hosted_with_mini();
