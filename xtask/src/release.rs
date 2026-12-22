@@ -36,8 +36,10 @@ usage: cargo xtask release [--dry-run] [--scan] [--out <dir>] [--helper <path>] 
   --dry-run              build and package locally; never sign, even if secrets exist
   --scan                 fail if the artifacts contain Google SDK binaries, system images or Magisk
   --out DIR              output directory (default: <target>/release-artifacts)
-  --helper PATH          the x86_64 on-device helper to ship instead of building it (Windows only)
-  --dex PATH             the fingerprint injector to ship instead of building it (Windows only)
+  --helper PATH          the x86_64 on-device helper to ship, built on Linux or macOS with
+                         `cargo xtask helper` (Windows only, required there)
+  --dex PATH             the fingerprint injector to ship, built with `cargo xtask fingerprint-dex`
+                         (Windows only, required there)
   --msi-version VERSION  the MSI's version instead of the workspace's, e.g. a lower one to
                          test upgrades (Windows only)";
 
@@ -105,15 +107,15 @@ fn windows_only_options(opts: &Options, windows: bool) -> Result<()> {
 
 /// The release clears `out` before assembling, so a prebuilt file inside it
 /// would be gone by then.
-fn refuse_inside_out(out: &Path, prebuilt: Option<&Path>, option: &str) -> Result<()> {
-    match prebuilt {
-        Some(path) if path.starts_with(out) => bail!(
+fn refuse_inside_out(out: &Path, prebuilt: &Path, option: &str) -> Result<()> {
+    if prebuilt.starts_with(out) {
+        bail!(
             "{option}: {} is inside --out {}, which is cleared first; put it elsewhere",
-            path.display(),
+            prebuilt.display(),
             out.display()
-        ),
-        _ => Ok(()),
+        );
     }
+    Ok(())
 }
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -513,9 +515,9 @@ const MSI_FILES: [&str; 7] = [
 ///
 /// Each gets a `.sha256`, and `SHA256SUMS.txt` lists both.
 ///
-/// The helper and the injector are Linux and Android builds: CI passes the
-/// Linux job's files with `--helper` and `--dex`; without them they are
-/// built here, which a Windows host may not manage. `--msi-version` builds
+/// The helper and the injector are Linux and Android builds, which aren't
+/// made on Windows: `--helper` and `--dex` must name them (CI passes the
+/// Linux job's files). `--msi-version` builds
 /// the MSI with another version (CI's upgrade test installs a lower one
 /// first); the zip and the binaries keep the workspace's.
 fn run_windows(opts: &Options) -> Result<()> {
@@ -533,8 +535,8 @@ fn run_windows(opts: &Options) -> Result<()> {
         .clone()
         .map(|o| if o.is_absolute() { o } else { root.join(o) })
         .unwrap_or_else(|| target.join("release-artifacts"));
-    refuse_inside_out(&out, helper.as_deref(), "--helper")?;
-    refuse_inside_out(&out, dex.as_deref(), "--dex")?;
+    refuse_inside_out(&out, &helper, "--helper")?;
+    refuse_inside_out(&out, &dex, "--dex")?;
     println!("xtask: release {version} (Windows) → {}", out.display());
 
     crate::run(
@@ -550,18 +552,6 @@ fn run_windows(opts: &Options) -> Result<()> {
         ],
     )?;
     let bin = target.join("release");
-    let helper = match helper {
-        Some(path) => path,
-        None => crate::helper::build(&[LINUX_HELPER])?
-            .into_iter()
-            .next()
-            .map(|(_, path)| path)
-            .context("the helper build returned nothing")?,
-    };
-    let dex = match dex {
-        Some(path) => path,
-        None => crate::fingerprint_dex::build()?,
-    };
 
     if out.exists() {
         std::fs::remove_dir_all(&out).with_context(|| format!("clearing {}", out.display()))?;
@@ -637,11 +627,12 @@ fn run_windows(opts: &Options) -> Result<()> {
 }
 
 /// A file given with `option` (`--helper`, `--dex`), relative to the
-/// workspace when not absolute; an error naming the option when it's missing.
-fn prebuilt(root: &Path, path: Option<&Path>, option: &str) -> Result<Option<PathBuf>> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
+/// workspace when not absolute; an error naming the option when it or its
+/// file is missing.
+fn prebuilt(root: &Path, path: Option<&Path>, option: &str) -> Result<PathBuf> {
+    let path = path.with_context(|| {
+        format!("{option} is required on Windows, which can't build that file\n{USAGE}")
+    })?;
     let path = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -650,7 +641,7 @@ fn prebuilt(root: &Path, path: Option<&Path>, option: &str) -> Result<Option<Pat
     if !path.is_file() {
         bail!("{option}: {} is not a file", path.display());
     }
-    Ok(Some(path))
+    Ok(path)
 }
 
 /// The zip's folder: `jidr.exe`, `helper/x86_64/jidr-helper` and
@@ -1703,15 +1694,12 @@ mod tests {
         let out = Path::new("/w/windows-helper");
         let err = refuse_inside_out(
             out,
-            Some(Path::new("/w/windows-helper/x86_64/jidr-helper")),
+            Path::new("/w/windows-helper/x86_64/jidr-helper"),
             "--helper",
         )
         .unwrap_err();
         assert!(err.to_string().contains("--helper"), "{err}");
-        assert!(
-            refuse_inside_out(out, Some(Path::new("/w/dist-helper/jidr-helper")), "--dex").is_ok()
-        );
-        assert!(refuse_inside_out(out, None, "--dex").is_ok());
+        assert!(refuse_inside_out(out, Path::new("/w/dist-helper/jidr-helper"), "--dex").is_ok());
     }
 
     #[test]
@@ -1972,11 +1960,12 @@ mod tests {
         let root = workspace_root();
         let err = prebuilt(&root, Some(Path::new("nope/jidr-helper")), "--helper").unwrap_err();
         assert!(err.to_string().starts_with("--helper: "), "{err}");
-        assert_eq!(prebuilt(&root, None, "--dex").unwrap(), None);
-        assert!(
-            prebuilt(&root, Some(Path::new("NOTICE")), "--dex")
-                .unwrap()
-                .is_some()
+        // Required (#188): a Windows host has never built them.
+        let err = prebuilt(&root, None, "--dex").unwrap_err();
+        assert!(err.to_string().starts_with("--dex is required"), "{err}");
+        assert_eq!(
+            prebuilt(&root, Some(Path::new("NOTICE")), "--dex").unwrap(),
+            root.join("NOTICE")
         );
     }
 
