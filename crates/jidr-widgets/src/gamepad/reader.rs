@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self as std_mpsc, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use jidr_core::{JidrError, JidrResult};
@@ -64,19 +64,23 @@ struct Session {
     stop: Arc<AtomicBool>,
 }
 
+/// Where requests for the worker go: `None` while there is none. Requests are
+/// sent with the lock held.
+type Slot = Mutex<Option<std_mpsc::Sender<Request>>>;
+
 /// The handle to the worker. It starts the worker on first use, and again
-/// only if the source failed to start (the worker then answers the waiting
-/// requests with the error and ends).
+/// only if the source failed to start (the worker then empties the slot,
+/// answers the waiting requests with the error and ends).
 pub struct Reader {
     start: Start,
-    requests: Mutex<Option<std_mpsc::Sender<Request>>>,
+    requests: Arc<Slot>,
 }
 
 impl Reader {
     pub fn new(start: Start) -> Self {
         Self {
             start,
-            requests: Mutex::new(None),
+            requests: Arc::default(),
         }
     }
 
@@ -106,20 +110,20 @@ impl Reader {
     }
 
     fn submit(&self, req: Request) -> JidrResult<()> {
-        let mut requests = self.requests.lock().unwrap_or_else(|e| e.into_inner());
+        let mut requests = lock(&self.requests);
         let req = match requests.as_ref() {
             Some(tx) => match tx.send(req) {
                 Ok(()) => return Ok(()),
-                // The worker ended: its source failed to start.
+                // The worker ended without emptying the slot: it panicked.
                 Err(std_mpsc::SendError(req)) => req,
             },
             None => req,
         };
         let (tx, rx) = std_mpsc::channel();
-        let start = self.start.clone();
+        let (start, slot) = (self.start.clone(), self.requests.clone());
         std::thread::Builder::new()
             .name("jidr-gamepad".into())
-            .spawn(move || run(&start, &rx))
+            .spawn(move || run(&start, slot, &rx))
             .map_err(|e| JidrError::unexpected(format!("starting the controller reader: {e}")))?;
         tx.send(req).map_err(|_| stopped())?;
         *requests = Some(tx);
@@ -131,9 +135,23 @@ fn stopped() -> JidrError {
     JidrError::unexpected("the controller reader stopped")
 }
 
-/// The worker: until every handle is gone.
-fn run(start: &Start, requests: &std_mpsc::Receiver<Request>) {
-    let mut source = match start() {
+fn lock(slot: &Slot) -> MutexGuard<'_, Option<std_mpsc::Sender<Request>>> {
+    slot.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The worker: until every handle is gone. `slot` holds the sender of
+/// `requests`.
+fn run(start: &Start, slot: Arc<Slot>, requests: &std_mpsc::Receiver<Request>) {
+    let started = start();
+    if started.is_err() {
+        // Before anyone hears of the failure, so the call after it starts a
+        // new worker instead of reaching this one. No request can be sent
+        // here any more, so the ones waiting now are all there are.
+        *lock(&slot) = None;
+    }
+    // Holding the slot would keep the sender in it, and this thread, alive.
+    drop(slot);
+    let mut source = match started {
         Ok(s) => s,
         Err(e) => {
             while let Ok(req) = requests.try_recv() {
@@ -339,8 +357,24 @@ mod tests {
         let (reader, made, _) = reader(true);
         let e = reader.list().unwrap_err();
         assert_eq!(e.message, "no HID manager");
+        // The failed worker was gone before it answered, so the next call
+        // can't reach it, however soon it comes.
+        assert!(lock(&reader.requests).is_none());
         assert_eq!(reader.list().unwrap().len(), 2);
         assert_eq!(reader.list().unwrap().len(), 2);
+        assert_eq!(made.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn an_open_that_fails_to_start_the_source_leaves_no_worker() {
+        let (reader, made, _) = reader(true);
+        let open = || {
+            let stop = Arc::new(AtomicBool::new(false));
+            reader.open(None, mpsc::channel(1).0, stop)
+        };
+        assert_eq!(open().unwrap_err().message, "no HID manager");
+        assert!(lock(&reader.requests).is_none());
+        assert_eq!(open().unwrap().id, 0);
         assert_eq!(made.load(Ordering::SeqCst), 2);
     }
 }
