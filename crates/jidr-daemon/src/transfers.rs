@@ -31,6 +31,13 @@
 //! closes. Uploads of one content under other names share the `.part`, so
 //! the first `finish` links the file to their names too.
 //!
+//! The requests of a connection run side by side, so chunks a client sends
+//! without waiting for each answer can be handled out of order (#180). A
+//! chunk that is early (the ones before it are still on their way) is held,
+//! off the blocking threads, until they are stored: at most [`WINDOW`]` - 1`
+//! chunks of an upload, for at most [`EARLY_WAIT`]. Whatever the order, a
+//! chunk is only ever appended at the offset the part has.
+//!
 //! The `transfers_max_mb` cap is checked against a total of the folder that
 //! is recounted at most every [`RECOUNT_EVERY`], plus what was written and
 //! minus what was deleted since.
@@ -56,6 +63,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use uuid::Uuid;
 
 use crate::state::{State, lock};
@@ -63,6 +71,12 @@ use crate::sync::{STAGING_DIR, Staging};
 
 /// The size of a `transfer.write` and `transfer.read` chunk (decoded).
 pub const CHUNK_SIZE: usize = 1024 * 1024;
+/// How many `transfer.write`s of one upload may be in flight at once: the one
+/// whose turn it is and those held until theirs.
+pub const WINDOW: usize = 4;
+/// How long an early chunk is held for the ones before it. They were sent
+/// first, so they are normally a moment away.
+pub const EARLY_WAIT: Duration = Duration::from_secs(5);
 /// Open uploads one connection may hold.
 pub const MAX_OPEN_UPLOADS: usize = 4;
 /// Files older than this are removed by the expiry pass.
@@ -105,7 +119,7 @@ pub struct PutParams {
 pub struct WriteParams {
     /// The upload id from `transfer.upload` or `transfer.put`.
     pub id: Uuid,
-    /// Where this chunk starts; it must equal the bytes stored so far.
+    /// Where this chunk starts: the bytes stored so far, or up to 3 MiB past them while the chunks before it are in flight.
     pub offset: u64,
     /// The chunk, base64, at most 1 MiB decoded.
     pub data: String,
@@ -161,6 +175,32 @@ struct Upload {
     done: bool,
     /// A `transfer.put`: the staging file it ends as.
     place: Option<Place>,
+    /// The chunk whose turn it was failed (a full folder, a disk error): the
+    /// ones after it aren't held for it.
+    refused: bool,
+    turns: Arc<Turns>,
+}
+
+/// The chunks of an upload that wait for their turn.
+#[derive(Debug)]
+struct Turns {
+    /// Sent to whenever a chunk was stored or refused. Dropped with the
+    /// upload, which wakes them too.
+    moved: watch::Sender<()>,
+    /// One permit per chunk that may be held.
+    room: Arc<Semaphore>,
+}
+
+/// A chunk that came before its turn: write it again once `moved` changes.
+struct Early {
+    moved: watch::Receiver<()>,
+    _room: OwnedSemaphorePermit,
+}
+
+/// What a `transfer.write` came to.
+enum Written {
+    Stored(Value),
+    Early(Early),
 }
 
 /// Where a `transfer.put` puts its file: `dest`, in sync `sync`'s staging
@@ -193,7 +233,26 @@ impl Upload {
             part: PathBuf::new(),
             done,
             place,
+            refused: false,
+            turns: Arc::new(Turns {
+                moved: watch::Sender::new(()),
+                room: Arc::new(Semaphore::new(WINDOW - 1)),
+            }),
         }
+    }
+
+    /// Holds a chunk at `offset` of an upload that has `have` bytes, if the
+    /// chunks before it can still come. Called with the uploads locked, as
+    /// every change it waits for is made, so none is missed.
+    fn hold(&self, offset: u64, have: u64) -> Option<Early> {
+        let reach = have.saturating_add(((WINDOW - 1) * CHUNK_SIZE) as u64);
+        if self.refused || offset <= have || offset > reach || offset >= self.size {
+            return None;
+        }
+        Some(Early {
+            moved: self.turns.moved.subscribe(),
+            _room: self.turns.room.clone().try_acquire_owned().ok()?,
+        })
     }
 
     /// The file the client gets: the staging file of a put.
@@ -935,6 +994,7 @@ impl Folder {
         // The connections that opened it before keep it open too.
         if let Some(before) = same.and_then(|id| ups.get(&id)) {
             up.users.extend(before.users.iter().copied());
+            up.turns = before.turns.clone();
         }
         // A put's part is its own: puts of one content to several paths
         // don't share it.
@@ -1094,7 +1154,17 @@ impl Folder {
         }
     }
 
-    fn write(&self, conn: u64, max: u64, staging: &Staging, p: WriteParams) -> JidrResult<Value> {
+    /// Appends a chunk at the offset the upload has. One that is early is
+    /// not written: with `hold` it may be [`Written::Early`], else (or when
+    /// it can't be held) it is an `offset_mismatch`.
+    fn write(
+        &self,
+        conn: u64,
+        max: u64,
+        staging: &Staging,
+        p: &WriteParams,
+        hold: bool,
+    ) -> JidrResult<Written> {
         if p.data.len() > CHUNK_SIZE.div_ceil(3) * 4 {
             return Err(JidrError::usage("a chunk is at most 1 MiB"));
         }
@@ -1113,28 +1183,39 @@ impl Folder {
         let used = self.used();
         let mut ups = lock(&self.uploads);
         // Looked up again: another connection may have finished it (#169).
-        match ups.get(&p.id) {
-            None => return Err(gone(p.id)),
-            Some(u) if u.done => {
-                return Err(reason(
-                    "offset_mismatch",
-                    format!("the upload is complete: it holds all {} bytes", u.size),
-                    json!({ "offset": u.size }),
-                ));
-            }
-            Some(_) => {}
+        let Some(entry) = ups.get_mut(&p.id) else {
+            return Err(gone(p.id));
+        };
+        if entry.done {
+            return Err(reason(
+                "offset_mismatch",
+                format!("the upload is complete: it holds all {} bytes", entry.size),
+                json!({ "offset": entry.size }),
+            ));
         }
         let Ok(have) = fs::metadata(&up.part).map(|m| m.len()) else {
             ups.remove(&p.id);
             return Err(gone(p.id));
         };
         if p.offset != have {
+            if hold && let Some(early) = entry.hold(p.offset, have) {
+                return Ok(Written::Early(early));
+            }
             return Err(reason(
                 "offset_mismatch",
                 format!("the upload holds {have} bytes, not {}", p.offset),
                 json!({ "offset": have }),
             ));
         }
+        let end = self.append(&up, have, &bytes, used, max);
+        entry.refused = end.is_err();
+        entry.turns.moved.send_replace(());
+        Ok(Written::Stored(json!({ "offset": end?, "window": WINDOW })))
+    }
+
+    /// Appends `bytes` to the part of `up`, which has `have` bytes, and
+    /// returns how many it has then. Called with the uploads locked.
+    fn append(&self, up: &Upload, have: u64, bytes: &[u8], used: u64, max: u64) -> JidrResult<u64> {
         let end = have + bytes.len() as u64;
         if end > up.size {
             return Err(reason(
@@ -1153,10 +1234,10 @@ impl Folder {
             .append(true)
             .open(&up.part)
             .map_err(|e| io("opening the upload", e))?;
-        f.write_all(&bytes)
+        f.write_all(bytes)
             .map_err(|e| io("writing the upload", e))?;
         self.charge(bytes.len() as u64);
-        Ok(json!({ "offset": end }))
+        Ok(end)
     }
 
     fn finish(&self, conn: u64, staging: &Staging, p: FinishParams) -> JidrResult<Value> {
@@ -1409,12 +1490,31 @@ impl TransfersProvider {
     pub fn staging(&self) -> &Arc<Staging> {
         &self.staging
     }
+
+    /// `transfer.write`: a chunk that is early waits here, holding no
+    /// thread, until the ones before it are stored or [`EARLY_WAIT`] is over.
+    async fn write(&self, conn: u64, max: u64, p: WriteParams) -> JidrResult<Value> {
+        let p = Arc::new(p);
+        let until = tokio::time::Instant::now() + EARLY_WAIT;
+        loop {
+            let hold = tokio::time::Instant::now() < until;
+            let (folder, staging, p) = (self.folder.clone(), self.staging.clone(), p.clone());
+            match blocking(move || folder.write(conn, max, &staging, &p, hold)).await? {
+                Written::Stored(answer) => return Ok(answer),
+                // Whatever ended the wait, the next try says where it stands.
+                Written::Early(mut early) => {
+                    let _ = tokio::time::timeout_at(until, early.moved.changed()).await;
+                }
+            }
+        }
+    }
 }
 
 /// Runs blocking file work off the async runtime.
-async fn blocking<F>(f: F) -> JidrResult<Value>
+async fn blocking<T, F>(f: F) -> JidrResult<T>
 where
-    F: FnOnce() -> JidrResult<Value> + Send + 'static,
+    T: Send + 'static,
+    F: FnOnce() -> JidrResult<T> + Send + 'static,
 {
     tokio::task::spawn_blocking(f)
         .await
@@ -1480,11 +1580,7 @@ impl CommandProvider for TransfersProvider {
                 let staging = self.staging.clone();
                 blocking(move || folder.put(conn, max, &staging, p)).await
             }
-            "transfer.write" => {
-                let p = parse_params(params)?;
-                let staging = self.staging.clone();
-                blocking(move || folder.write(conn, max, &staging, p)).await
-            }
+            "transfer.write" => self.write(conn, max, parse_params(params)?).await,
             "transfer.finish" => {
                 let p = parse_params(params)?;
                 let staging = self.staging.clone();

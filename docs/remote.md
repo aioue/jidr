@@ -344,7 +344,7 @@ Connecting to the AWS box took 1.04 s with a new `ControlMaster` and 230 to 270 
 | laptop to the AWS box, `jidr --host box push` | 1.10 MB/s | |
 | laptop to the AWS box, `jidr --host box pull` | | 3.3 MB/s |
 
-Over the internet an upload runs at about half the raw `ssh` rate (2.1 MB/s with `cat`): base64 adds a third, and each 1 MiB chunk waits one round trip for its answer before the next is sent. On a fast local link neither matters. Pulled files were byte-identical.
+Over the internet an upload runs at about half the raw `ssh` rate (2.1 MB/s with `cat`): base64 adds a third, and in the version measured each 1 MiB chunk waited one round trip for its answer before the next was sent. Since [#180](https://github.com/jidr-dev/jidr/issues/180) up to three chunks are in flight when both sides have the change (not measured again yet); base64 still caps an upload at about three quarters of the raw rate. On a fast local link neither matters. Pulled files were byte-identical.
 
 ### Simulators (Mac)
 

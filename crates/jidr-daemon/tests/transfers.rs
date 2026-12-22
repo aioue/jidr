@@ -4,10 +4,12 @@
 
 mod common;
 
-use std::time::{Duration, SystemTime};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
 use common::{Conn, Harness};
+use jidr_daemon::transfers::{CHUNK_SIZE, EARLY_WAIT, WINDOW};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -612,5 +614,151 @@ async fn a_file_deleted_while_held_goes_when_its_last_holder_closes() {
         .to_owned();
     let gone = a.ok("transfer.delete", json!({ "path": path })).await;
     assert_eq!(gone, json!({ "deleted": true }));
+    h.stop().await;
+}
+
+/// Sends a `transfer.write` of `up` as request `id`, not waiting for its
+/// answer. The pause lets the daemon handle it before what is sent next.
+async fn send_write(c: &mut Conn, id: u64, up: &Value, offset: usize, chunk: &[u8]) {
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "transfer.write",
+        "params": { "id": up["id"], "offset": offset, "data": b64(chunk) },
+    });
+    c.send_raw(&req.to_string()).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+/// The next `n` answers, by request id.
+async fn answers(c: &mut Conn, n: usize) -> BTreeMap<u64, Value> {
+    let mut got = BTreeMap::new();
+    while got.len() < n {
+        let v = c.read().await;
+        got.insert(v["id"].as_u64().unwrap(), v);
+    }
+    got
+}
+
+/// #180: chunks sent without waiting for each other can be handled in any
+/// order. Here the worst: the last one first, and two uploads mixed.
+#[tokio::test]
+async fn chunks_handled_out_of_order_and_interleaved_give_the_right_files() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    let a: Vec<u8> = (0..4000u32).map(|i| (i % 251) as u8).collect();
+    let b: Vec<u8> = (0..4000u32).map(|i| (i % 241) as u8).collect();
+    let up_a = upload(&mut c, "a.bin", &a).await;
+    let up_b = upload(&mut c, "b.bin", &b).await;
+    for k in [3, 2, 1] {
+        let at = k * 1000;
+        send_write(&mut c, 100 + k as u64, &up_a, at, &a[at..at + 1000]).await;
+        send_write(&mut c, 200 + k as u64, &up_b, at, &b[at..at + 1000]).await;
+    }
+    // Held, not stored: nothing is written before its turn. Other commands
+    // are answered meanwhile.
+    let list = c.ok("transfer.list", json!({})).await;
+    for up in list["uploads"].as_array().unwrap() {
+        assert_eq!(up["offset"], 0, "{list}");
+    }
+    send_write(&mut c, 200, &up_b, 0, &b[..1000]).await;
+    send_write(&mut c, 100, &up_a, 0, &a[..1000]).await;
+
+    for (id, v) in answers(&mut c, 8).await {
+        assert_eq!(v["result"]["offset"], (id % 100 + 1) * 1000, "{v}");
+        assert_eq!(v["result"]["window"], WINDOW, "{v}");
+    }
+    for (up, bytes) in [(up_a, a), (up_b, b)] {
+        let done = c.ok("transfer.finish", json!({ "id": up["id"] })).await;
+        let path = done["path"].as_str().unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+    h.stop().await;
+}
+
+/// #180: what the daemon holds is bounded in count, distance and time, and
+/// giving up on it leaves the upload as it was.
+#[tokio::test]
+async fn chunks_whose_gap_is_never_filled_are_refused() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    let up = c
+        .ok(
+            "transfer.upload",
+            json!({ "name": "g.bin", "size": 8 * CHUNK_SIZE, "sha256": sha(b"never sent") }),
+        )
+        .await;
+    let started = Instant::now();
+    let far = (WINDOW - 1) * CHUNK_SIZE + 1;
+    let e = c
+        .err(
+            "transfer.write",
+            json!({ "id": up["id"], "offset": far, "data": b64(b"x") }),
+        )
+        .await;
+    assert_eq!(reason(&e), "offset_mismatch", "too far ahead: {e}");
+
+    for id in 0..WINDOW as u64 {
+        send_write(&mut c, 100 + id, &up, 10 * (id as usize + 1), b"x").await;
+    }
+    let one_too_many = answers(&mut c, 1).await;
+    assert!(started.elapsed() < EARLY_WAIT, "refused at once");
+    let held = answers(&mut c, WINDOW - 1).await;
+    assert!(started.elapsed() >= EARLY_WAIT, "the others were held");
+    for v in one_too_many.values().chain(held.values()) {
+        assert_eq!(reason(&v["error"]), "offset_mismatch", "{v}");
+        assert_eq!(v["error"]["data"]["details"]["offset"], 0, "{v}");
+    }
+
+    // Their room is free again, and the upload goes on.
+    send_write(&mut c, 201, &up, 3, b"def").await;
+    send_write(&mut c, 200, &up, 0, b"abc").await;
+    let v = answers(&mut c, 2).await;
+    assert_eq!(v[&200]["result"]["offset"], 3, "{v:?}");
+    assert_eq!(v[&201]["result"]["offset"], 6, "{v:?}");
+    h.stop().await;
+}
+
+/// #180: held chunks count against `transfers_max_mb` when they are written,
+/// and those behind a chunk that failed are refused at once.
+#[tokio::test]
+async fn a_failed_chunk_lets_the_ones_behind_it_go() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    let part = 700 * 1024;
+    let bytes: Vec<u8> = (0..3 * part).map(|i| (i % 251) as u8).collect();
+    let before = c.ok("settings.get", json!({})).await["transfers_max_mb"].clone();
+    let up = upload(&mut c, "f.bin", &bytes).await;
+    c.ok("settings.set", json!({ "transfers_max_mb": 1 })).await;
+
+    let started = Instant::now();
+    for k in [2, 1, 0] {
+        let at = k * part;
+        send_write(&mut c, 100 + k as u64, &up, at, &bytes[at..at + part]).await;
+    }
+    let v = answers(&mut c, 3).await;
+    assert!(
+        started.elapsed() < EARLY_WAIT,
+        "the last one waited in vain"
+    );
+    assert_eq!(v[&100]["result"]["offset"], part);
+    assert_eq!(reason(&v[&101]["error"]), "transfers_full");
+    assert_eq!(reason(&v[&102]["error"]), "offset_mismatch");
+    assert_eq!(v[&102]["error"]["data"]["details"]["offset"], part);
+
+    // With room again the upload resumes, and chunks are held as before.
+    c.ok("settings.set", json!({ "transfers_max_mb": before }))
+        .await;
+    let up = upload(&mut c, "f.bin", &bytes).await;
+    assert_eq!(up["offset"], part);
+    for k in [2, 1] {
+        let at = k * part;
+        send_write(&mut c, 200 + k as u64, &up, at, &bytes[at..at + part]).await;
+    }
+    let v = answers(&mut c, 2).await;
+    assert_eq!(v[&202]["result"]["offset"], 3 * part);
+    let done = c.ok("transfer.finish", json!({ "id": up["id"] })).await;
+    let path = done["path"].as_str().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
     h.stop().await;
 }
