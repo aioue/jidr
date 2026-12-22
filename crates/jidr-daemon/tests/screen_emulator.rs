@@ -104,6 +104,20 @@ impl Adb {
         lines
     }
 
+    /// The last events the guest's input dispatcher handled (`RecentQueue` in
+    /// `dumpsys input`, ten at most, oldest first): whether a touch reached
+    /// Android at all, and where. For a failure message.
+    fn recent_input(&self) -> Vec<String> {
+        self.shell("dumpsys input")
+            .lines()
+            .map(str::trim)
+            .skip_while(|l| !l.starts_with("RecentQueue:"))
+            .skip(1)
+            .take_while(|l| l.contains("age="))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// The package of the home screen (`com.google.android.apps.nexuslauncher`
     /// on the google_apis images); empty when it can't be resolved.
     fn home_package(&self) -> String {
@@ -307,6 +321,8 @@ impl ShadeState {
 struct Screen {
     frames: mpsc::UnboundedReceiver<std::io::Result<Option<Frame>>>,
     writer: Writer,
+    /// The newest frame's quarter: how the daemon turns the touches.
+    quarter: Option<u8>,
 }
 
 /// One request on a connection that has not opened a stream yet, and its answer.
@@ -372,7 +388,12 @@ impl Screen {
                 }
             }
         });
-        (Self { frames, writer }, result)
+        let screen = Self {
+            frames,
+            writer,
+            quarter: None,
+        };
+        (screen, result)
     }
 
     /// The next frame of any type, not acknowledged; `None` when none comes
@@ -409,6 +430,7 @@ impl Screen {
         let mut d = JpegDecoder::new(ZCursor::new(jpeg));
         d.decode().expect("a decodable JPEG");
         let size = d.dimensions().unwrap();
+        self.quarter = Some(header.quarter);
         self.input(json!({ "type": "ack", "seq": header.seq }))
             .await;
         Some((header, size))
@@ -572,7 +594,11 @@ async fn a_screen_stream_follows_rotation_and_a_swipe_pulls_the_shade() {
     }
     screen.pump(100).await;
     screen.touch("up", 0.5, TO).await;
+    // For the failure message: with these, a shade that stays closed says
+    // whether the drag got lost, landed elsewhere, or was ignored by SystemUI.
+    let quarter = screen.quarter;
     screen.pump(500).await;
+    let input = adb.recent_input();
 
     let start = Instant::now();
     let mut after = ShadeState::read(&adb);
@@ -590,9 +616,11 @@ async fn a_screen_stream_follows_rotation_and_a_swipe_pulls_the_shade() {
     assert!(
         !after.signals().is_empty(),
         "no sign of an open shade (NotificationShade window visible or focused) 10 s after \
-         the swipe\nbefore:\n{}\nafter:\n{}\n{shown}",
+         the swipe\nbefore:\n{}\nafter:\n{}\nthe frame's quarter at the swipe: {quarter:?}\n\
+         the guest's last input events:\n{}\n{shown}",
         before.report(),
-        after.report()
+        after.report(),
+        input.join("\n")
     );
     println!("the shade opened: {:?}", after.signals());
 
