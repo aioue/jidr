@@ -954,16 +954,7 @@ impl Client {
         };
         let mut last = None;
         loop {
-            let j = match self.wait_job(job, Some(Duration::from_secs(1))).await {
-                Ok(j) => j,
-                // A remote connection broke: follow the job again, with
-                // `jobs.wait`, once it is back.
-                Err(e) if is_lost(&e) => {
-                    self.wait_connected().await?;
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
+            let j = self.poll_job(job).await?;
             if last.as_ref() != Some(&(j.progress, j.message.clone())) {
                 on_progress(&j);
                 last = Some((j.progress, j.message.clone()));
@@ -988,6 +979,28 @@ impl Client {
             None => json!({ "job": job }),
         };
         self.call_as("jobs.wait", params).await
+    }
+
+    /// One step of following a job: its state once it ends, or after a
+    /// second. When a remote connection breaks, the job runs on: this waits
+    /// for the reconnect ([`wait_connected`](Self::wait_connected), whose
+    /// error it returns) and asks again. A job the server no longer has after
+    /// a reconnect is `not_found`, saying so.
+    pub async fn poll_job(&self, job: Uuid) -> JidrResult<Job> {
+        loop {
+            match self.wait_job(job, Some(Duration::from_secs(1))).await {
+                Err(e) if is_lost(&e) => self.wait_connected().await?,
+                Err(mut e) if e.code == ErrorCode::NotFound && *self.reconnects.borrow() > 0 => {
+                    e.message = format!(
+                        "{} on {}: its daemon may have restarted while the connection was down, which ends its jobs",
+                        e.message,
+                        self.host.as_deref().unwrap_or("the server")
+                    );
+                    return Err(e);
+                }
+                done => return done,
+            }
+        }
     }
 
     pub async fn cancel_job(&self, job: Uuid) -> JidrResult<Job> {

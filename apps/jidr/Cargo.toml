@@ -38,6 +38,7 @@ rustix.workspace = true
 [dev-dependencies]
 jidr-daemon = { workspace = true, features = ["testing"] }
 assert_cmd.workspace = true
+async-trait.workspace = true
 jidr-testkit.workspace = true
 predicates = "3.1"
 tempfile.workspace = true
