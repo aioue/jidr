@@ -487,6 +487,7 @@ impl Ctx {
     pub fn rerender(self: &Rc<Self>) {
         render(&self.app, &self.state.borrow());
         crate::player::sync(self);
+        crate::preview::sync(self);
         crate::root::sync(self);
     }
 
@@ -602,6 +603,7 @@ pub fn apply_data(app: &AppWindow, host: HostKey, data: Data) {
     drop(st);
     if let Some(c) = ctx() {
         crate::player::sync(&c);
+        crate::preview::sync(&c);
         crate::phones::sync(&c);
         crate::simulators::sync(&c);
         // Starts a root setup queued for a device that just arrived (a new
@@ -641,6 +643,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     ctx.apply_language();
     crate::launcher::wire(&ctx);
     crate::player::wire(&ctx);
+    crate::preview::wire(&ctx);
     crate::widgets::wire(&ctx);
     crate::snapshots::wire(&ctx);
     crate::root::wire(&ctx);
