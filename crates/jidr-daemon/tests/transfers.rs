@@ -5,6 +5,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
@@ -234,6 +235,25 @@ async fn read_and_delete_refuse_paths_outside_the_folder() {
 }
 
 #[cfg(unix)]
+fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link)
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
+
+/// Windows lets only an administrator, or anyone in Developer Mode, make
+/// links (`ERROR_PRIVILEGE_NOT_HELD`).
+fn may_not_link(e: &std::io::Error) -> bool {
+    cfg!(windows) && e.raw_os_error() == Some(1314)
+}
+
 #[tokio::test]
 async fn a_symlink_out_of_the_folder_is_refused() {
     let h = Harness::start().await;
@@ -243,9 +263,16 @@ async fn a_symlink_out_of_the_folder_is_refused() {
     let dir = h.paths.transfers_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let link = dir.join("link");
-    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    match symlink(&outside, &link) {
+        Err(e) if may_not_link(&e) => {
+            eprintln!("skipped: this user may not make symlinks");
+            h.stop().await;
+            return;
+        }
+        made => made.unwrap(),
+    }
     let dirlink = dir.join("dirlink");
-    std::os::unix::fs::symlink(h.tmp.path(), &dirlink).unwrap();
+    symlink(h.tmp.path(), &dirlink).unwrap();
     for path in [link, dirlink.join("secret.txt")] {
         for method in ["transfer.read", "transfer.delete"] {
             let e = c.err(method, json!({ "path": path })).await;
