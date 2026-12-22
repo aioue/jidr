@@ -22,8 +22,9 @@ use std::time::Duration;
 use clap::{CommandFactory, Parser};
 use cli::{
     AudioCmd, BaseCmd, CacheCmd, CertCmd, Cli, ClientsCmd, Cmd, DaemonCmd, DeviceCmd, FingerCmd,
-    GamepadCmd, Hardware, ImageCmd, InputCmd, JobsCmd, NetworkCmd, PoolCmd, ProfileCmd, ProxyCmd,
-    RemoteCmd, RootCmd, SdkCmd, Selection, ServerCmd, SettingsCmd, SnapshotCmd, SyncCmd,
+    GamepadCmd, GpsCmd, Hardware, ImageCmd, InputCmd, JobsCmd, ModuleCmd, NetworkCmd, PoolCmd,
+    ProfileCmd, ProxyCmd, RemoteCmd, RootCmd, SdkCmd, Selection, ServerCmd, SettingsCmd,
+    SnapshotCmd, SyncCmd,
 };
 use jidr_client::{Client, SpawnOptions};
 use jidr_core::{ErrorCode, JidrError, JidrPaths, JidrResult, Job, JobState, display_path};
@@ -264,6 +265,96 @@ async fn input(c: &Client, out: Out, cmd: InputCmd) -> JidrResult<()> {
     Ok(())
 }
 
+/// `jidr gps …`: a fixed location, or a route and its controls.
+async fn gps(c: &Client, out: Out, cmd: GpsCmd) -> JidrResult<()> {
+    let (device, change) = match cmd {
+        GpsCmd::Set {
+            device,
+            lat,
+            lon,
+            altitude,
+        } => {
+            let mut p = json!({ "device": device, "latitude": lat, "longitude": lon });
+            if let Some(a) = altitude {
+                p["altitude"] = json!(a);
+            }
+            let v = exec(c, out, "gps.set", p).await?;
+            out.ok(&v, |_| format!("Location set to {lat}, {lon}."));
+            return Ok(());
+        }
+        GpsCmd::Route {
+            device,
+            file,
+            speed,
+            repeat,
+            no_wait,
+        } => {
+            let file = std::path::absolute(&file).unwrap_or(file);
+            let p = json!({ "device": device, "path": file, "speed": speed, "loop": repeat });
+            return gps_route(c, out, &device, p, no_wait).await;
+        }
+        GpsCmd::Stop { device } => {
+            let v = exec(c, out, "gps.route_stop", json!({ "device": device })).await?;
+            out.ok(&v, |v| {
+                if v["stopped"] == true {
+                    format!("Stopping the route on {device}.")
+                } else {
+                    format!("No route is playing on {device}.")
+                }
+            });
+            return Ok(());
+        }
+        GpsCmd::Pause { device } => (device, json!({ "paused": true })),
+        GpsCmd::Resume { device } => (device, json!({ "paused": false })),
+        GpsCmd::Speed { device, speed } => (device, json!({ "speed": speed })),
+    };
+    let mut p = change;
+    p["device"] = json!(device);
+    let v = exec(c, out, "gps.route_control", p).await?;
+    out.ok(&v, |v| output::route_control(v, &device));
+    Ok(())
+}
+
+/// `jidr gps route`: follows the replay until it ends or Ctrl-C stops it, or
+/// only starts it (`no_wait`).
+async fn gps_route(
+    c: &Client,
+    out: Out,
+    device: &str,
+    params: Value,
+    no_wait: bool,
+) -> JidrResult<()> {
+    const METHOD: &str = "gps.route";
+    if no_wait {
+        let prepared = c.prepare_files(METHOD, params).await?;
+        // The job may not have read the file yet: on a remote host the upload
+        // stays in the server's transfers folder until it expires.
+        let v = match c.call(METHOD, prepared.params().clone()).await {
+            Ok(v) => v,
+            Err(e) => {
+                prepared.discard(c).await;
+                return Err(missing_provider(METHOD, e));
+            }
+        };
+        out.ok(&v, |v| {
+            format!(
+                "Route job {}; stop it with `jidr gps stop {device}`",
+                v["job"].as_str().unwrap_or("?")
+            )
+        });
+        return Ok(());
+    }
+    let run = UntilCtrlC {
+        method: METHOD,
+        stop: "gps.route_stop",
+        what: "route",
+        hint: format!("Playing the route on {device}; press Ctrl-C to stop."),
+    };
+    let v = until_ctrl_c(c, out, run, device, params).await?;
+    out.ok(&v, output::route);
+    Ok(())
+}
+
 /// Calls a method and follows its job if it starts one.
 ///
 /// Goes through [`Client::run_with_files`]: on a remote host the files named
@@ -294,26 +385,56 @@ async fn record(
     device: &str,
     params: Value,
 ) -> JidrResult<Value> {
-    let prepared = c.prepare_files(method, params).await?;
-    let started = match c.call(method, prepared.params().clone()).await {
+    let run = UntilCtrlC {
+        method,
+        stop,
+        what: "recording",
+        hint: format!("Recording {device}; press Ctrl-C to stop and save."),
+    };
+    until_ctrl_c(c, out, run, device, params).await
+}
+
+/// A job that runs until it ends or Ctrl-C stops it.
+struct UntilCtrlC<'a> {
+    /// The command that starts it.
+    method: &'a str,
+    /// The command that stops it, given the device.
+    stop: &'a str,
+    /// What it is, for an error.
+    what: &'a str,
+    /// Printed once it runs.
+    hint: String,
+}
+
+/// Starts `run` on `device`, stops it on Ctrl-C and returns the finished
+/// job's result. On a remote host its files move with it.
+async fn until_ctrl_c(
+    c: &Client,
+    out: Out,
+    run: UntilCtrlC<'_>,
+    device: &str,
+    params: Value,
+) -> JidrResult<Value> {
+    let prepared = c.prepare_files(run.method, params).await?;
+    let started = match c.call(run.method, prepared.params().clone()).await {
         Ok(v) => v,
         Err(e) => {
             prepared.discard(c).await;
-            return Err(e);
+            return Err(missing_provider(run.method, e));
         }
     };
     if !out.json && !out.quiet {
-        eprintln!("Recording {device}; press Ctrl-C to stop and save.");
+        eprintln!("{}", run.hint);
     }
     let ended = tokio::select! {
         r = follow(c, out, started.clone(), None) => r,
-        _ = tokio::signal::ctrl_c() => stop_and_follow(c, out, stop, device, started).await,
+        _ = tokio::signal::ctrl_c() => stop_and_follow(c, out, run.stop, device, started).await,
     };
     match ended {
         Ok(v) => prepared.finish(c, v).await,
-        // The link is still down: nothing can be deleted, and the recording
-        // may still be running.
-        Err(e) if !c.is_connected() => Err(left_on_host(e, &prepared.server_outputs())),
+        // The link is still down: nothing can be deleted, and the job may
+        // still be running.
+        Err(e) if !c.is_connected() => Err(left_on_host(e, run.what, &prepared.server_outputs())),
         Err(e) => {
             prepared.discard(c).await;
             Err(e)
@@ -369,13 +490,11 @@ fn lists_job(jobs: &Value, id: &Value) -> bool {
         .is_some_and(|l| l.iter().any(|j| j["id"] == *id))
 }
 
-/// The error of a recording whose host can't be reached any more: says where
-/// the recording is, when the client chose its path there (`server`).
-fn left_on_host(mut e: JidrError, server: &[String]) -> JidrError {
-    e.message = format!(
-        "{}; the recording may still be running on the host",
-        e.message
-    );
+/// The error of a job (`what`, e.g. a recording) whose host can't be reached
+/// any more: says where its output is, when the client chose its path there
+/// (`server`).
+fn left_on_host(mut e: JidrError, what: &str, server: &[String]) -> JidrError {
+    e.message = format!("{}; the {what} may still be running on the host", e.message);
     if !server.is_empty() {
         e.message = format!(
             "{}, which keeps it at {} for 24 hours",
@@ -556,23 +675,33 @@ fn proxy_target(s: &str) -> JidrResult<(String, u16)> {
 
 /// `jidr flash`'s human output: what happened, then the note if any.
 fn flash_text(v: &Value, device: &str) -> String {
-    let mut text = if v["action"] == "module_installed" {
-        let m = &v["module"];
-        let mut what = m["id"].as_str().unwrap_or("?").to_string();
-        if let Some(version) = m["version"].as_str() {
-            what = format!("{what} {version}");
-        }
-        format!("Installed the Magisk module {what} on {device}; it rebooted and Magisk loaded it.")
-    } else {
-        format!(
-            "Copied to {}.",
-            v["remote"].as_str().unwrap_or("/sdcard/Download/")
-        )
-    };
-    if let Some(note) = v["note"].as_str() {
-        text = format!("{text} {note}");
+    if v["action"] == "module_installed" {
+        return module_text(v, device);
     }
-    text
+    let remote = v["remote"].as_str().unwrap_or("/sdcard/Download/");
+    with_note(format!("Copied to {remote}."), v)
+}
+
+/// The human output of an installed module (`jidr root module install`, and
+/// `jidr flash` of a module).
+fn module_text(v: &Value, device: &str) -> String {
+    let m = &v["module"];
+    let mut what = m["id"].as_str().unwrap_or("?").to_string();
+    if let Some(version) = m["version"].as_str() {
+        what = format!("{what} {version}");
+    }
+    let text = format!(
+        "Installed the Magisk module {what} on {device}; it rebooted and Magisk loaded it."
+    );
+    with_note(text, v)
+}
+
+/// `text`, then the result's `note` if it has one.
+fn with_note(text: String, v: &Value) -> String {
+    match v["note"].as_str() {
+        Some(note) => format!("{text} {note}"),
+        None => text,
+    }
 }
 
 async fn run(mut cli: Cli, out: Out) -> JidrResult<()> {
@@ -1473,6 +1602,15 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
         }
         Cmd::Root { cmd } => {
             let (method, params) = match cmd {
+                RootCmd::Module {
+                    cmd: ModuleCmd::Install { device, zip },
+                } => {
+                    let zip = std::path::absolute(&zip).unwrap_or(zip);
+                    let p = json!({ "device": device, "path": zip });
+                    let v = exec(c, out, "root.module.install", p).await?;
+                    out.ok(&v, |v| module_text(v, &device));
+                    return Ok(());
+                }
                 RootCmd::Set {
                     device,
                     mode,
@@ -1633,6 +1771,17 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                 }
             };
             out.ok(&v, output::identity);
+        }
+        Cmd::Gps { cmd } => gps(c, out, cmd).await?,
+        Cmd::Screenshot { device, output } => {
+            let mut p = json!({ "device": device });
+            if let Some(o) = output {
+                p["path"] = json!(std::path::absolute(&o).unwrap_or(o));
+            }
+            let v = exec(c, out, "media.screenshot", p).await?;
+            out.ok(&v, |v| {
+                format!("Saved {}.", v["path"].as_str().unwrap_or("?"))
+            });
         }
         Cmd::Record {
             device,

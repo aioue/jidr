@@ -52,6 +52,26 @@ fn exit_codes_are_error_codes() {
         err["message"].as_str().unwrap().contains("(file.flash)"),
         "{err}"
     );
+    // So do the commands of #168 (widgets and root providers).
+    for (args, method) in [
+        (&["screenshot", "X"][..], "media.screenshot"),
+        (&["gps", "set", "X", "-33.86", "151.2"], "gps.set"),
+        (&["gps", "route", "X", "/tmp/a.gpx"], "gps.route"),
+        (
+            &["gps", "route", "X", "/tmp/a.gpx", "--no-wait"],
+            "gps.route",
+        ),
+        (&["gps", "pause", "X"], "gps.route_control"),
+        (&["gps", "stop", "X"], "gps.route_stop"),
+        (
+            &["root", "module", "install", "X", "/tmp/m.zip"],
+            "root.module.install",
+        ),
+    ] {
+        let err = e.fail(args, 2);
+        let message = err["message"].as_str().unwrap();
+        assert!(message.contains(&format!("({method})")), "{args:?}: {err}");
+    }
     e.fail(&["call", "device.list", "{not json"], 2);
     let err = e.fail(&["call", "device.start", r#"{"devise":"x"}"#], 2);
     assert!(err["message"].as_str().unwrap().contains("devise"));

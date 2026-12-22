@@ -242,8 +242,9 @@ isn't a valid Magisk id or starts with `jidr_` (Jidr's own modules).
 `jidr push` still copies any zip to the device.
 
 Remove a module in the Magisk app (Modules → Remove), then restart the device;
-Magisk deletes it at the next boot. `root.module.install` stays as the explicit
-"install this as a module" command, with the same checks.
+Magisk deletes it at the next boot. `jidr root module install <device> <zip>`
+(`root.module.install`) is the explicit "install this as a module" command,
+with the same checks.
 
 ## Magisk bases
 

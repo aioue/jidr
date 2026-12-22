@@ -131,6 +131,7 @@ jidr --host mini device create Pixel --image 35  # create a device there
 jidr --host mini device start Pixel              # boot it and wait
 jidr --host mini install Pixel app.apk           # app.apk is uploaded, installed, then the copy is deleted
 jidr input tap mini/Pixel 540 1200               # host/device picks the host
+jidr --host mini screenshot Pixel -o shot.png    # taken on the server, saved here
 jidr --host mini pull Pixel /sdcard/Download/report.txt ./report.txt
 jidr device list --all-hosts                     # this machine and every saved host
 JIDR_HOST=mini jidr device list                  # every command of this shell goes to mini
@@ -360,7 +361,7 @@ Install an APK, tap, take a screenshot and pull a file worked on both servers.
 |---|---|
 | `install` of an 8.5 KB APK | 1.23 s |
 | `input tap` | 0.49 s |
-| screenshot (`jidr call media.screenshot`; 1080x2400 PNG, 1.8 MB, downloaded) | 1.90 s |
+| screenshot (`media.screenshot`; 1080x2400 PNG, 1.8 MB, downloaded) | 1.90 s |
 
 On the Mac server, with an Android emulator: `install` 3.13 s, `input tap` 0.32 s, `push` of 100 MB 12.2 s and `pull` 8.4 s. On the simulator only tap and screenshot were run; `sim install`, `push` and `pull` were not.
 
