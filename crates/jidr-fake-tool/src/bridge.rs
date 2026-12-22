@@ -8,7 +8,8 @@ use crate::rules::Rule;
 /// `bridge`: connects to the Unix socket, writes the first line, then pumps
 /// stdin to the socket and the socket to stdout. Exits 0 when the socket
 /// closes (after stdin closes it half-closes the socket and waits for that),
-/// or non-zero when the `stop_file` appears.
+/// or non-zero when the `stop_file` appears (with `half_open`, leaving the
+/// connection to the socket open).
 #[cfg(unix)]
 pub fn bridge(rule: &Rule, socket: &Path) -> Result<i32, String> {
     use std::io::{Read, Write};
@@ -29,6 +30,11 @@ pub fn bridge(rule: &Rule, socket: &Path) -> Result<i32, String> {
             .map_err(sock_err)?;
     }
     let (tx, rx) = mpsc::channel::<i32>();
+    let kept = rule
+        .half_open
+        .then(|| stream.try_clone())
+        .transpose()
+        .map_err(sock_err)?;
 
     let mut to_socket = stream.try_clone().map_err(sock_err)?;
     std::thread::spawn(move || {
@@ -59,6 +65,9 @@ pub fn bridge(rule: &Rule, socket: &Path) -> Result<i32, String> {
         std::thread::spawn(move || {
             loop {
                 if stop.exists() {
+                    if let Some(Err(e)) = kept.map(hold) {
+                        eprintln!("holding the connection open: {e}");
+                    }
                     let _ = std::fs::remove_file(&stop);
                     let _ = tx.send(code);
                     return;
@@ -68,6 +77,20 @@ pub fn bridge(rule: &Rule, socket: &Path) -> Result<i32, String> {
         });
     }
     rx.recv().map_err(|e| e.to_string())
+}
+
+/// Leaves `stream` open after this process: a `cat` that outlives it has the
+/// connection as its stdin, and ends when the other side closes. It gets none
+/// of our own stdio, so our caller still sees that close.
+#[cfg(unix)]
+fn hold(stream: std::os::unix::net::UnixStream) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    Command::new("/bin/cat")
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(stream)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
 }
 
 /// Unix sockets are the only transport a fake `ssh` bridges to.
