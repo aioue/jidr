@@ -444,7 +444,7 @@ msgstr "غير متاح"
 msgid "An agent"
 msgstr "وكيل"
 
-#: src/model.rs
+#: src/model.rs src/startup.rs
 msgid "Jidr"
 msgstr "جذر"
 
@@ -1580,6 +1580,18 @@ msgstr[2] "تتذكر كل لقطة وضع الجذر الذي التُقطت م
 msgstr[3] "تتذكر كل لقطة وضع الجذر الذي التُقطت معه. وضع ⁨{}⁩ الآن: ⁨{}⁩، لذا يمكن استعادتها جميعًا، وعددها ⁨{n}⁩. المجموع ⁨{}⁩."
 msgstr[4] "تتذكر كل لقطة وضع الجذر الذي التُقطت معه. وضع ⁨{}⁩ الآن: ⁨{}⁩، لذا يمكن استعادتها جميعًا، وعددها ⁨{n}⁩. المجموع ⁨{}⁩."
 msgstr[5] "تتذكر كل لقطة وضع الجذر الذي التُقطت معه. وضع ⁨{}⁩ الآن: ⁨{}⁩، لذا يمكن استعادتها جميعًا، وعددها ⁨{n}⁩. المجموع ⁨{}⁩."
+
+#: src/startup.rs
+msgid "Jidr couldn't start: {}"
+msgstr "تعذّر بدء تشغيل تطبيق جذر: ⁨{}⁩"
+
+#: src/startup.rs
+msgid "The details are in {}"
+msgstr "التفاصيل في ⁨{}⁩"
+
+#: src/startup.rs
+msgid "The details couldn't be saved to a log file."
+msgstr "تعذّر حفظ التفاصيل في ملف سجل."
 
 #: src/widgets/gps.rs
 msgid "Latitude and longitude must be numbers"

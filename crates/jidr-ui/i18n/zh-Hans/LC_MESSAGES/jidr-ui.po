@@ -439,7 +439,7 @@ msgstr "不可用"
 msgid "An agent"
 msgstr "智能体"
 
-#: src/model.rs
+#: src/model.rs src/startup.rs
 msgid "Jidr"
 msgstr "Jidr"
 
@@ -1522,6 +1522,18 @@ msgstr "已删除快照"
 msgid "Every snapshot remembers the root mode it was taken with. {} is {} now, so it can be restored. {} in total."
 msgid_plural "Every snapshot remembers the root mode it was taken with. {} is {} now, so all {n} can be restored. {} in total."
 msgstr[0] "每个快照都会记住拍摄时的 Root 模式。{} 当前为“{}”，因此这 {n} 个快照均可恢复，共 {}。"
+
+#: src/startup.rs
+msgid "Jidr couldn't start: {}"
+msgstr "无法启动 Jidr：{}"
+
+#: src/startup.rs
+msgid "The details are in {}"
+msgstr "详细信息保存在 {}"
+
+#: src/startup.rs
+msgid "The details couldn't be saved to a log file."
+msgstr "无法将详细信息保存到日志文件。"
 
 #: src/widgets/gps.rs
 msgid "Latitude and longitude must be numbers"

@@ -442,7 +442,7 @@ msgstr "Indisponível"
 msgid "An agent"
 msgstr "Um agente"
 
-#: src/model.rs
+#: src/model.rs src/startup.rs
 msgid "Jidr"
 msgstr "Jidr"
 
@@ -1538,6 +1538,18 @@ msgid "Every snapshot remembers the root mode it was taken with. {} is {} now, s
 msgid_plural "Every snapshot remembers the root mode it was taken with. {} is {} now, so all {n} can be restored. {} in total."
 msgstr[0] "Cada snapshot lembra o modo de root com que foi feito. O modo de root atual de {} é {}, então ele pode ser restaurado. {} no total."
 msgstr[1] "Cada snapshot lembra o modo de root com que foi feito. O modo de root atual de {} é {}, então todos os {n} podem ser restaurados. {} no total."
+
+#: src/startup.rs
+msgid "Jidr couldn't start: {}"
+msgstr "Não foi possível iniciar o Jidr: {}"
+
+#: src/startup.rs
+msgid "The details are in {}"
+msgstr "Os detalhes estão em {}"
+
+#: src/startup.rs
+msgid "The details couldn't be saved to a log file."
+msgstr "Não foi possível salvar os detalhes em um arquivo de log."
 
 #: src/widgets/gps.rs
 msgid "Latitude and longitude must be numbers"

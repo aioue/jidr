@@ -34,6 +34,7 @@ pub mod root;
 pub mod settings;
 pub mod simulators;
 pub mod snapshots;
+pub mod startup;
 pub mod widgets;
 pub mod wizard;
 
