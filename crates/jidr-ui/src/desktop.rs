@@ -77,6 +77,16 @@ pub fn run_in_terminal(cmd: &str) -> bool {
     imp::run_in_terminal(cmd)
 }
 
+/// `cmd` (a POSIX shell command line, as [`run_in_terminal`] takes it) as the
+/// user can paste it into this system's shell.
+pub fn pasteable(cmd: &str) -> String {
+    if cfg!(windows) {
+        windows::pasteable(cmd).unwrap_or_else(|| cmd.to_string())
+    } else {
+        cmd.to_string()
+    }
+}
+
 /// The system is in dark mode (true when it can't tell).
 pub fn system_dark() -> bool {
     imp::system_dark()
@@ -438,29 +448,59 @@ mod imp {
 /// Windows' pure parts, kept apart so they're tested on every host.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod windows {
+    /// Characters `cmd.exe` acts on, or ends a program's name at. A word that
+    /// holds one never goes through it.
+    const CMD_SPECIAL: [char; 10] = ['&', '|', '<', '>', '^', '%', '"', ';', ',', '='];
+
     /// The terminals to try, in order: Windows Terminal, then a console
     /// window from `cmd /c start`. `cmd` is a POSIX command line (the caller
-    /// single-quotes its words); it becomes separate arguments, so no shell
-    /// parses it on the `wt.exe` route, where `;` (its own command
-    /// separator, even after `--`) is escaped as `\;`. The window closes when
-    /// the command ends. The `cmd` route is left out when a word holds a character
-    /// `cmd.exe` would act on.
+    /// single-quotes its words); it becomes separate arguments. Both run it
+    /// through `cmd /k`, so the window stays open when the command ends and
+    /// its error can be read. `call` comes first because `cmd /k` drops the
+    /// quotes of a line that starts with one, and a path with spaces does.
+    ///
+    /// When a word holds a character `cmd.exe` would act on, only `wt.exe`
+    /// is left and runs the command itself: no shell parses it, and `;` (its
+    /// own command separator, even after `--`) is escaped as `\;`. That
+    /// window closes when the command ends.
     pub fn terminals(cmd: &str) -> Vec<(String, Vec<String>)> {
         let Some(words) = posix_words(cmd).filter(|w| !w.is_empty()) else {
             return Vec::new();
         };
-        let mut wt = vec!["--".to_string()];
-        wt.extend(words.iter().map(|w| w.replace(';', r"\;")));
-        let mut out = vec![("wt.exe".to_string(), wt)];
-        if !words
-            .iter()
-            .any(|w| w.contains(['&', '|', '<', '>', '^', '%', '"', ';']))
-        {
-            let mut c = vec!["/c".to_string(), "start".into(), String::new()];
-            c.extend(words);
-            out.push(("cmd".into(), c));
+        let args = |first: &[&str], words: &[String]| -> Vec<String> {
+            let first = first.iter().map(|w| w.to_string());
+            first.chain(words.iter().cloned()).collect()
+        };
+        if words.iter().any(|w| w.contains(CMD_SPECIAL)) {
+            let words: Vec<String> = words.iter().map(|w| w.replace(';', r"\;")).collect();
+            return vec![("wt.exe".into(), args(&["--"], &words))];
         }
-        out
+        vec![
+            ("wt.exe".into(), args(&["--", "cmd", "/k", "call"], &words)),
+            (
+                "cmd".into(),
+                args(&["/c", "start", "", "cmd", "/k", "call"], &words),
+            ),
+        ]
+    }
+
+    /// `cmd` (a POSIX command line) for a user to paste: its words, in double
+    /// quotes where they need them. Without a quoted program, `cmd` and
+    /// PowerShell both run it; PowerShell needs a `&` before a quoted one.
+    /// `None`: an open quote.
+    pub fn pasteable(cmd: &str) -> Option<String> {
+        let plain = |c: char| c.is_alphanumeric() || r"\/:._-+[]~".contains(c);
+        let words: Vec<String> = posix_words(cmd)?
+            .into_iter()
+            .map(|w| {
+                if !w.is_empty() && w.chars().all(plain) {
+                    w
+                } else {
+                    format!("\"{w}\"")
+                }
+            })
+            .collect();
+        Some(words.join(" "))
     }
 
     /// Splits a POSIX command line of plain and `'single-quoted'` words (and
@@ -628,14 +668,36 @@ mod tests {
     #[test]
     fn windows_terminals_unquote_the_command_and_prefer_wt() {
         let t = super::windows::terminals(r"'C:\Program Files\sdk\adb.exe' -s 'R5'\''x' shell");
+        let words = [r"C:\Program Files\sdk\adb.exe", "-s", "R5'x", "shell"];
+        assert_eq!(t.len(), 2);
+        // Regression (#188): the window closed with the command, so a failing
+        // `adb` left nothing to read. `cmd /k` keeps it open.
         assert_eq!(t[0].0, "wt.exe");
-        assert_eq!(
-            t[0].1,
-            ["--", r"C:\Program Files\sdk\adb.exe", "-s", "R5'x", "shell"]
-        );
+        assert_eq!(t[0].1[..4], ["--", "cmd", "/k", "call"]);
+        assert_eq!(t[0].1[4..], words);
         assert_eq!(t[1].0, "cmd");
-        assert_eq!(t[1].1[..3], ["/c", "start", ""]);
-        assert_eq!(t[1].1[3..], t[0].1[1..]);
+        assert_eq!(t[1].1[..6], ["/c", "start", "", "cmd", "/k", "call"]);
+        assert_eq!(t[1].1[6..], words);
+    }
+
+    /// Regression (#188): the "Couldn't open a terminal" message showed the
+    /// POSIX quoting, which neither `cmd` nor PowerShell runs.
+    #[test]
+    fn a_command_to_paste_on_windows_has_double_quotes_only_where_needed() {
+        use super::windows::pasteable;
+        assert_eq!(
+            pasteable(r"'C:\Android\adb.exe' -s '[fe80::1]:5555' logcat -v color").unwrap(),
+            r"C:\Android\adb.exe -s [fe80::1]:5555 logcat -v color"
+        );
+        assert_eq!(
+            pasteable(r"'C:\Program Files (x86)\adb.exe' -s 'a&b' '' shell").unwrap(),
+            r#""C:\Program Files (x86)\adb.exe" -s "a&b" "" shell"#
+        );
+        assert_eq!(pasteable("'adb"), None);
+        if !cfg!(windows) {
+            let posix = "'/sdk/adb' -s 'R5' shell";
+            assert_eq!(super::pasteable(posix), posix);
+        }
     }
 
     #[test]
@@ -650,9 +712,12 @@ mod tests {
 
     #[test]
     fn windows_terminals_skip_cmd_for_metacharacters_and_bad_input() {
-        let t = super::windows::terminals("'adb' -s 'a&b' shell");
-        assert_eq!(t.len(), 1);
-        assert_eq!(t[0].0, "wt.exe");
+        for word in ["a&b", "%PATH%", "a^b", "a,b", "a=b"] {
+            let t = super::windows::terminals(&format!("'adb' -s '{word}' shell"));
+            assert_eq!(t.len(), 1, "{word}");
+            assert_eq!(t[0].0, "wt.exe");
+            assert_eq!(t[0].1, ["--", "adb", "-s", word, "shell"]);
+        }
         assert!(super::windows::terminals("'adb").is_empty());
         assert!(super::windows::terminals("  ").is_empty());
     }
