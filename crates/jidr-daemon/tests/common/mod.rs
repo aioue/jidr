@@ -73,6 +73,12 @@ impl Harness {
     pub async fn stop(self) {
         self.inner.stop().await;
     }
+
+    /// Stops the daemon and keeps its files, to read what it left.
+    pub async fn stop_keeping_files(self) -> tempfile::TempDir {
+        self.inner.stop().await;
+        self.tmp
+    }
 }
 
 pub struct Conn {

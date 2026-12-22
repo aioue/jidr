@@ -66,6 +66,8 @@ pub struct Daemon {
     /// Open connections that sent `dial` (D53).
     remote_clients: Arc<AtomicUsize>,
     pub(crate) audit: Arc<audit::AuditLog>,
+    /// Remote syncs' staging folders: which deletes the audit log groups.
+    pub(crate) staging: Arc<sync::Staging>,
     pub(crate) host: jidr_core::rpc::HostInfo,
     next_conn: AtomicU64,
     /// The TLS listener of a server daemon (D57).
@@ -161,13 +163,15 @@ impl DaemonBuilder {
         registry.register(Arc::new(simulator::SimulatorProvider::new(state.clone())))?;
         // Remote syncs' staging folders, shared by both providers (D53).
         let staging = Arc::new(sync::Staging::default());
+        let log = audit.clone();
+        staging.on_end(Box::new(move |sync| log.sync_ended(sync)));
         registry.register(Arc::new(sync::SyncProvider::new(
             state.clone(),
             staging.clone(),
         )))?;
         registry.register(Arc::new(transfers::TransfersProvider::new(
             state.clone(),
-            staging,
+            staging.clone(),
         )))?;
         registry.register(Arc::new(server_provider::ServerProvider::new(
             tls.clone(),
@@ -191,6 +195,7 @@ impl DaemonBuilder {
             clients: AtomicUsize::new(0),
             remote_clients,
             audit,
+            staging,
             host,
             next_conn: AtomicU64::new(0),
             tls,
@@ -235,6 +240,7 @@ impl Daemon {
     pub(crate) fn client_disconnected(&self, conn: u64) {
         self.clients.fetch_sub(1, Ordering::Relaxed);
         self.state.connection_closed(conn);
+        self.audit.connection_closed(conn);
         self.registry.connection_closed(conn);
     }
 
@@ -373,6 +379,7 @@ impl Daemon {
         }
         self.closing.send_replace(true);
         self.tls.stop().await;
+        self.audit.close();
         Ok(())
     }
 }

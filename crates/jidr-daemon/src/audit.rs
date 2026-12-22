@@ -1,18 +1,57 @@
 //! The audit log of remote connections (D53): `<logs>/audit.log`, one JSON
 //! object per line.
+//!
+//! A destructive command is a line of its own, written before it runs. Only
+//! a sync's deletes in its own staging folder are grouped (#182), since a
+//! removed folder can be thousands of them: the first is a line like any
+//! other, those that follow within [`GROUP_FOR`] are counted, and one line
+//! with the sync, a `count` and `since` then stands for them. It is written
+//! early when the sync or its connection ends or the daemon stops.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use jidr_core::rpc::DialParams;
 use jidr_tls::Pin;
 use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::state::lock;
+
+/// How long a sync's staging deletes are counted before their line is
+/// written: at most two lines per sync in this time, however many deletes.
+pub(crate) const GROUP_FOR: Duration = Duration::from_secs(60);
 
 /// Appends audit lines. A failed write is logged, never fatal.
 #[derive(Debug)]
 pub struct AuditLog {
     path: PathBuf,
+    groups: Mutex<Groups>,
+}
+
+/// The staging deletes being counted.
+#[derive(Debug, Default)]
+struct Groups {
+    /// By sync id; a sync belongs to one connection.
+    open: HashMap<Uuid, Group>,
+    /// The daemon is stopping: nothing would write a new group's line.
+    closed: bool,
+}
+
+/// Deletes that have no line yet, after one that has.
+#[derive(Debug)]
+struct Group {
+    conn: u64,
+    remote: Arc<RemoteConn>,
+    method: String,
+    count: u64,
+    /// When the first counted one came.
+    since: Option<DateTime<Utc>>,
 }
 
 /// How a remote connection reached the daemon.
@@ -97,7 +136,10 @@ impl RemoteConn {
 
 impl AuditLog {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            groups: Mutex::default(),
+        }
     }
 
     /// A remote connection said `hello`.
@@ -112,6 +154,89 @@ impl AuditLog {
             obj.insert("method".into(), json!(method));
         }
         self.append(&entry);
+    }
+
+    /// A remote connection runs `method`, a delete in the staging folder of
+    /// its own sync `sync`. `false` when the command got its own line (it is
+    /// the first of a group, or the daemon is stopping), `true` when it was
+    /// only counted.
+    pub(crate) fn staging_delete(
+        self: &Arc<Self>,
+        conn: u64,
+        remote: &Arc<RemoteConn>,
+        method: &str,
+        sync: Uuid,
+    ) -> bool {
+        let opened = {
+            let mut groups = lock(&self.groups);
+            if let Some(g) = groups.open.get_mut(&sync) {
+                g.count += 1;
+                g.since.get_or_insert_with(Utc::now);
+                return true;
+            }
+            if !groups.closed {
+                groups.open.insert(
+                    sync,
+                    Group {
+                        conn,
+                        remote: remote.clone(),
+                        method: method.to_owned(),
+                        count: 0,
+                        since: None,
+                    },
+                );
+            }
+            !groups.closed
+        };
+        self.command(conn, remote, method);
+        if opened {
+            let log = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(GROUP_FOR).await;
+                log.sync_ended(sync);
+            });
+        }
+        false
+    }
+
+    /// Writes the line of sync `sync`'s counted deletes: it ended, or they
+    /// were counted for [`GROUP_FOR`].
+    pub(crate) fn sync_ended(&self, sync: Uuid) {
+        self.close_groups(&mut lock(&self.groups), |id, _| *id == sync);
+    }
+
+    /// Connection `conn` closed: writes the lines of its counted deletes.
+    pub(crate) fn connection_closed(&self, conn: u64) {
+        self.close_groups(&mut lock(&self.groups), |_, g| g.conn == conn);
+    }
+
+    /// The daemon stops: writes every group's line. A delete still in flight
+    /// gets its own line from now on.
+    pub(crate) fn close(&self) {
+        let mut groups = lock(&self.groups);
+        groups.closed = true;
+        self.close_groups(&mut groups, |_, _| true);
+    }
+
+    /// Ends the groups `which` picks. Their lines are written under the
+    /// lock, so when [`AuditLog::close`] returns none is still to come.
+    fn close_groups(&self, groups: &mut Groups, which: impl Fn(&Uuid, &Group) -> bool) {
+        groups.open.retain(|sync, g| {
+            if !which(sync, g) {
+                return true;
+            }
+            if g.count > 0 {
+                let mut entry = g.remote.entry("command", g.conn);
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.insert("method".into(), json!(g.method));
+                    obj.insert("sync".into(), json!(sync));
+                    obj.insert("count".into(), json!(g.count));
+                    obj.insert("since".into(), json!(g.since.map(|t| t.to_rfc3339())));
+                }
+                self.append(&entry);
+            }
+            false
+        });
     }
 
     /// A remote connection opened a stream (a shell pipe runs any command
@@ -226,5 +351,75 @@ mod tests {
         // Another key, even under the same name.
         assert_ne!(laptop.identity(), tls(b"box", 4000).identity());
         assert_ne!(laptop.identity(), a.identity());
+    }
+
+    const DELETE: &str = "transfer.delete";
+
+    fn log() -> (tempfile::TempDir, Arc<AuditLog>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = Arc::new(AuditLog::new(tmp.path().join("audit.log")));
+        (tmp, log)
+    }
+
+    /// Each line's `count` (0 for a line without one).
+    fn counts(log: &AuditLog) -> Vec<u64> {
+        std::fs::read_to_string(&log.path)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| {
+                let line: Value = serde_json::from_str(l).unwrap();
+                assert_eq!(line["event"], "command", "{line}");
+                assert_eq!(line["method"], DELETE, "{line}");
+                line["count"].as_u64().unwrap_or(0)
+            })
+            .collect()
+    }
+
+    /// #182: a steady trickle shows up every [`GROUP_FOR`], in at most two
+    /// lines, and no delete is lost.
+    #[tokio::test(start_paused = true)]
+    async fn a_trickle_of_staging_deletes_is_written_within_a_bounded_time() {
+        let (_tmp, log) = log();
+        let remote = Arc::new(ssh(None, None));
+        let sync = Uuid::new_v4();
+        assert!(!log.staging_delete(1, &remote, DELETE, sync));
+        // The first is there at once.
+        assert_eq!(counts(&log), [0]);
+        for _ in 0..9 {
+            tokio::time::sleep(GROUP_FOR / 20).await;
+            assert!(log.staging_delete(1, &remote, DELETE, sync));
+        }
+        assert_eq!(counts(&log), [0]);
+        tokio::time::sleep(GROUP_FOR).await;
+        assert_eq!(counts(&log), [0, 9]);
+        // The next one starts over; alone, it leaves no second line.
+        assert!(!log.staging_delete(1, &remote, DELETE, sync));
+        tokio::time::sleep(GROUP_FOR * 2).await;
+        assert_eq!(counts(&log), [0, 9, 0]);
+    }
+
+    /// #182: a group's line is written when its sync or connection ends, or
+    /// the daemon stops; after that nothing is only counted.
+    #[tokio::test(start_paused = true)]
+    async fn an_open_group_is_written_when_its_sync_connection_or_daemon_ends() {
+        let (_tmp, log) = log();
+        let remote = Arc::new(ssh(None, None));
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        for (conn, sync, n) in [(1, a, 2), (1, b, 3), (2, c, 4)] {
+            for _ in 0..=n {
+                log.staging_delete(conn, &remote, DELETE, sync);
+            }
+        }
+        assert_eq!(counts(&log), [0, 0, 0]);
+        log.sync_ended(a);
+        assert_eq!(counts(&log), [0, 0, 0, 2]);
+        log.connection_closed(1);
+        assert_eq!(counts(&log), [0, 0, 0, 2, 3]);
+        log.close();
+        assert_eq!(counts(&log), [0, 0, 0, 2, 3, 4]);
+        for _ in 0..2 {
+            assert!(!log.staging_delete(2, &remote, DELETE, c));
+        }
+        assert_eq!(counts(&log), [0, 0, 0, 2, 3, 4, 0, 0]);
     }
 }
