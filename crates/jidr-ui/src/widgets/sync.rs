@@ -18,10 +18,11 @@ use crate::{SyncVm, WidgetsVm};
 pub fn row(v: &Value) -> SyncVm {
     let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
     let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let folder = Path::new(s("local"))
+    let local = jidr_core::display_path(s("local"));
+    let folder = Path::new(&local)
         .file_name()
         .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_else(|| s("local").to_string());
+        .unwrap_or_else(|| local.clone());
     let (status, busy, failed) = match (s("state"), v.get("last_error").and_then(Value::as_str)) {
         ("mirroring", _) => (
             trn!("Copying {n} file…", "Copying {n} files…", n("files")),
@@ -223,6 +224,9 @@ mod tests {
         assert_eq!(r.status, "adb push failed: no space");
         assert!(r.failed);
         assert_eq!(row(&sync("syncing", None)).status, "Copying changes…");
+        // A whole Windows drive has no folder name (#175).
+        let r = row(&json!({ "local": r"\\?\D:\" }));
+        assert_eq!(r.folder, r"D:\");
     }
 
     #[test]

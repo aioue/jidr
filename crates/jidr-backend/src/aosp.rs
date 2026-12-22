@@ -13,7 +13,7 @@ use jidr_core::process::NoConsole;
 use jidr_core::{Cancel, ErrorCode, JidrError, JidrResult, ResultExt};
 use jidr_proto::control::{VmRunState, vm_run_state::RunState};
 use jidr_sdk::host::process::{self, Kill};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -109,11 +109,23 @@ const KILL_WAIT: Duration = Duration::from_secs(10);
 /// Exit status of an emulator we spawned: `None` while running.
 pub type ExitWatch = watch::Receiver<Option<Option<i32>>>;
 
+/// An emulator this process spawned.
+#[derive(Debug, Clone)]
+struct Spawned {
+    /// The process we started. On macOS and Linux it becomes the emulator;
+    /// on Windows it is `emulator.exe`, which runs QEMU as a child
+    /// (ADR-0005, spike 2).
+    launcher: u32,
+    /// The launcher's exit: the only status we can wait for.
+    exit: ExitWatch,
+}
+
 #[derive(Debug, Default)]
 pub struct AospBackend {
     ports: PortAllocator,
-    /// Exit watchers of the emulators this process spawned, by pid.
-    exits: Arc<Mutex<HashMap<u32, ExitWatch>>>,
+    /// The emulators this process spawned, by `InstanceInfo::pid` (by the
+    /// launcher's pid until the boot completes).
+    exits: Arc<Mutex<HashMap<u32, Spawned>>>,
     /// AVDs being launched right now (before the emulator holds its lock).
     launching: Arc<Mutex<HashSet<std::path::PathBuf>>>,
 }
@@ -127,13 +139,87 @@ impl AospBackend {
         &self.ports
     }
 
-    /// Watches the exit of a spawned emulator (crash detection).
+    /// Watches the exit of a spawned emulator (crash detection), by its
+    /// `InstanceInfo::pid`.
     pub fn exit_watch(&self, pid: u32) -> Option<ExitWatch> {
+        self.spawned(pid).map(|s| s.exit)
+    }
+
+    fn spawned(&self, pid: u32) -> Option<Spawned> {
         self.exits
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&pid)
             .cloned()
+    }
+
+    /// Watches `child`'s exit, under its own pid until [`Self::record_as`].
+    fn track(&self, mut child: Child) -> JidrResult<(u32, ExitWatch)> {
+        let launcher = child
+            .id()
+            .ok_or_else(|| JidrError::unexpected("emulator exited before it had a pid"))?;
+        let (tx, exit) = watch::channel(None);
+        tokio::spawn(async move {
+            let code = child.wait().await.ok().and_then(|s| s.code());
+            let _ = tx.send(Some(code));
+        });
+        self.exits.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            launcher,
+            Spawned {
+                launcher,
+                exit: exit.clone(),
+            },
+        );
+        Ok((launcher, exit))
+    }
+
+    /// Files the emulator spawned as `launcher` under `pid`, the process its
+    /// discovery file names. A restarted daemon only knows that one, so it is
+    /// the pid an instance has from the start (#184).
+    fn record_as(&self, launcher: u32, pid: u32) {
+        let mut exits = self.exits.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = exits.remove(&launcher) {
+            exits.insert(pid, s);
+        }
+    }
+
+    /// Every process to end with `instance`, parents first: its tree, under
+    /// the launcher's when that is a separate process still running.
+    async fn instance_tree(&self, instance: &InstanceInfo) -> Vec<u32> {
+        let mut pids = match self.spawned(instance.pid) {
+            Some(s) if s.launcher != instance.pid && s.exit.borrow().is_none() => {
+                process_tree(s.launcher).await
+            }
+            _ => Vec::new(),
+        };
+        if !pids.contains(&instance.pid) {
+            pids.extend(process_tree(instance.pid).await);
+        }
+        pids
+    }
+
+    /// Waits up to `within` for `instance` to end: `Some` with its exit
+    /// status (`None` when unknown) once it has. A launcher that outlives its
+    /// QEMU gets `within` once more to report the status.
+    pub(crate) async fn exited_within(
+        &self,
+        instance: &InstanceInfo,
+        within: Duration,
+    ) -> Option<Option<i32>> {
+        let Some(mut s) = self.spawned(instance.pid) else {
+            sleep(within).await;
+            return (!process_alive(instance.pid).await).then_some(None);
+        };
+        if let Some(code) = exit_status(&mut s.exit, within).await {
+            return Some(code);
+        }
+        if s.launcher == instance.pid || process_alive(instance.pid).await {
+            return None;
+        }
+        if let Some(code) = exit_status(&mut s.exit, within).await {
+            return Some(code);
+        }
+        (!process_alive(instance.pid).await).then_some(None)
     }
 
     /// The emulator command line (without the binary).
@@ -277,7 +363,7 @@ impl AospBackend {
             .ctx(ErrorCode::Sdk, "duplicating log handle")?;
         let args = Self::args(spec, opts, ports);
         tracing::info!(avd = %spec.avd, ?ports, "starting emulator: {}", args.join(" "));
-        let mut child = Command::new(&spec.emulator)
+        let child = Command::new(&spec.emulator)
             .no_console()
             .args(&args)
             .env("ANDROID_AVD_HOME", &spec.avd_home)
@@ -294,30 +380,24 @@ impl AospBackend {
             .stderr(Stdio::from(log_err))
             .spawn()
             .map_err(|e| JidrError::sdk(format!("cannot run {}: {e}", spec.emulator.display())))?;
-        let pid = child
-            .id()
-            .ok_or_else(|| JidrError::unexpected("emulator exited before it had a pid"))?;
-        let (tx, rx) = watch::channel(None);
-        tokio::spawn(async move {
-            let code = child.wait().await.ok().and_then(|s| s.code());
-            let _ = tx.send(Some(code));
-        });
-        self.exits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(pid, rx.clone());
+        let (launcher, exit) = self.track(child)?;
         progress(BootStage::Spawned);
 
         let result = self
-            .wait_boot(spec, opts, ports, pid, &log_path, &rx, progress, cancel)
+            .wait_boot(
+                spec, opts, ports, launcher, &log_path, &exit, progress, cancel,
+            )
             .await;
-        if result.is_err() {
-            // The tree: on Windows nothing takes QEMU down with its launcher.
-            kill_tree(pid).await;
-            self.exits
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&pid);
+        match &result {
+            Ok(instance) => self.record_as(launcher, instance.pid),
+            Err(_) => {
+                // The tree: on Windows nothing takes QEMU down with its launcher.
+                kill_tree(launcher).await;
+                self.exits
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&launcher);
+            }
         }
         result
     }
@@ -328,7 +408,7 @@ impl AospBackend {
         spec: &LaunchSpec,
         opts: &LaunchOptions,
         ports: Ports,
-        pid: u32,
+        launcher: u32,
         log_path: &Path,
         exit: &ExitWatch,
         progress: BootProgress<'_>,
@@ -369,11 +449,12 @@ impl AospBackend {
             Ok(())
         };
 
-        // 1. Discovery file → gRPC token.
+        // 1. Discovery file → gRPC token, and the pid a restarted daemon will
+        // find (on Windows the launcher's QEMU child).
         let disc_deadline = Instant::now() + DISCOVERY_TIMEOUT;
-        let (token, ports) = loop {
+        let (token, ports, pid) = loop {
             check("starting")?;
-            if let Some(d) = crate::discovery::find(pid, ports.grpc)
+            if let Some(d) = crate::discovery::find(launcher, ports.grpc)
                 && let Some(t) = d.grpc_token()
             {
                 // Trust the ports the emulator actually bound: if another
@@ -391,7 +472,7 @@ impl AospBackend {
                     self.ports().release(ports);
                     self.ports().claim(actual);
                 }
-                break (t.to_string(), actual);
+                break (t.to_string(), actual, d.pid);
             }
             if Instant::now() > disc_deadline {
                 return Err(JidrError::sdk(format!(
@@ -526,10 +607,10 @@ impl Backend for AospBackend {
         if stop_plan(std::env::consts::OS, saved) == StopPlan::SaveThenKill {
             return self.stop_without_save(instance).await;
         }
-        // On Windows `instance.pid` is the launcher and QEMU its child: the
-        // stop isn't done until every process of the tree is gone. Record the
-        // tree before the shutdown request, since the launcher may exit early.
-        let tree = process_tree(instance.pid).await;
+        // On Windows `instance.pid` is QEMU, the child of a launcher and with
+        // children of its own: the stop isn't done until all of them are gone.
+        // Record them before the shutdown request, since any may exit early.
+        let tree = self.instance_tree(instance).await;
         let graceful = match grpc::connect(instance).await {
             Ok((mut c, _)) => c
                 .set_vm_state(VmRunState {
@@ -580,10 +661,13 @@ impl Backend for AospBackend {
     }
 
     async fn is_alive(&self, instance: &InstanceInfo) -> bool {
-        match self.exit_watch(instance.pid) {
-            Some(rx) => rx.borrow().is_none(),
-            None => process_alive(instance.pid).await,
+        if let Some(s) = self.spawned(instance.pid) {
+            let running = s.exit.borrow().is_none();
+            if !running || s.launcher == instance.pid {
+                return running;
+            }
         }
+        process_alive(instance.pid).await
     }
 
     async fn adopt(&self, avd_home: &Path) -> Vec<InstanceInfo> {
@@ -626,9 +710,8 @@ impl Backend for AospBackend {
                 })
                 .await;
         }
-        // The launcher's QEMU child first: killing only the launcher would
-        // orphan it.
-        let tree = process_tree(instance.pid).await;
+        // QEMU before its launcher: killing only the launcher would orphan it.
+        let tree = self.instance_tree(instance).await;
         kill_all(instance.pid, &tree).await;
         self.wait_exit(instance, Duration::from_secs(10)).await;
         wait_all_gone(&tree, KILL_WAIT, process_alive).await;
@@ -790,6 +873,12 @@ fn mentions_gpu(tail: &[String]) -> bool {
     })
 }
 
+/// The status `exit` reports within `within`; `None` if nothing exited.
+async fn exit_status(exit: &mut ExitWatch, within: Duration) -> Option<Option<i32>> {
+    let state = timeout(within, exit.wait_for(Option::is_some)).await;
+    state.ok()?.ok().and_then(|s| *s)
+}
+
 /// True while `pid` runs; the check runs off the async runtime.
 pub async fn process_alive(pid: u32) -> bool {
     tokio::task::spawn_blocking(move || process::alive(pid))
@@ -810,7 +899,7 @@ async fn kill_tree(pid: u32) {
 }
 
 /// Kills `pid`'s children, then `pid`, then any process of `tree` still
-/// alive (the QEMU child outlives a launcher that already exited).
+/// alive (QEMU's launcher, or children that outlived their parent).
 async fn kill_all(pid: u32, tree: &[u32]) {
     let tree = tree.to_vec();
     let _ = tokio::task::spawn_blocking(move || {
@@ -1005,6 +1094,102 @@ mod tests {
         assert!(wait_all_gone(&[], Duration::ZERO, |_| async { true }).await);
     }
 
+    /// Windows' two processes, on any OS: a tracked launcher acting out
+    /// `launcher_rule`, and its QEMU, which the instance is recorded as.
+    /// Returns the instance and the launcher's pid.
+    fn launcher_and_qemu(
+        backend: &AospBackend,
+        dir: &Path,
+        launcher_rule: serde_json::Value,
+    ) -> (InstanceInfo, u32) {
+        let spawn = |name: &str, rule: serde_json::Value| {
+            let exe = install_fake(dir, name, &json!([rule])).unwrap();
+            Command::new(exe).stdin(Stdio::null()).spawn().unwrap()
+        };
+        let (launcher, _) = backend.track(spawn("emulator", launcher_rule)).unwrap();
+        let mut qemu = spawn("qemu", json!({ "sleep_ms": 30_000 }));
+        let pid = qemu.id().unwrap();
+        // Reaped once it dies, so that it doesn't look alive on Unix.
+        tokio::spawn(async move { qemu.wait().await });
+        backend.record_as(launcher, pid);
+        let instance = InstanceInfo {
+            avd: "dev1".into(),
+            pid,
+            console_port: 1,
+            adb_port: 2,
+            grpc_port: 3,
+            adb_serial: "127.0.0.1:2".into(),
+            grpc_token: "tok".into(),
+            started_at: Utc::now(),
+            log_path: None,
+        };
+        (instance, launcher)
+    }
+
+    async fn end(pid: u32) {
+        kill_tree(pid).await;
+        assert!(wait_all_gone(&[pid], KILL_WAIT, process_alive).await);
+    }
+
+    /// Regression (#184): the instance is recorded as QEMU, but only its
+    /// launcher has an exit status we can read. A crash reports both.
+    #[tokio::test]
+    async fn a_crash_of_qemu_carries_its_launchers_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = AospBackend::new();
+        let (instance, launcher) = launcher_and_qemu(
+            &backend,
+            dir.path(),
+            json!({ "sleep_ms": 4_000, "exit": 3 }),
+        );
+        assert!(backend.exit_watch(instance.pid).is_some());
+        assert!(backend.exit_watch(launcher).is_none(), "filed once");
+        assert!(backend.is_alive(&instance).await);
+
+        end(instance.pid).await;
+        let report = backend.crash_watch(&instance, dir.path()).await;
+        assert_eq!(report.kind, crate::CrashKind::Exited);
+        assert_eq!(report.pid, instance.pid);
+        assert_eq!(report.exit_code, Some(3), "{}", report.reason);
+    }
+
+    /// Regression (#184): a launcher that hangs around must not hide that
+    /// the process we recorded is gone.
+    #[tokio::test]
+    async fn a_dead_qemu_is_noticed_while_its_launcher_lingers() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = AospBackend::new();
+        let (instance, launcher) =
+            launcher_and_qemu(&backend, dir.path(), json!({ "sleep_ms": 30_000 }));
+        let soon = Duration::from_millis(200);
+        assert_eq!(backend.exited_within(&instance, soon).await, None);
+
+        end(instance.pid).await;
+        assert!(!backend.is_alive(&instance).await);
+        assert_eq!(backend.exited_within(&instance, soon).await, Some(None));
+        end(launcher).await;
+    }
+
+    /// Regression (#184): the launcher isn't in the recorded process's tree,
+    /// yet stopping ends it too.
+    #[tokio::test]
+    async fn stopping_ends_qemu_and_its_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = AospBackend::new();
+        let (instance, launcher) =
+            launcher_and_qemu(&backend, dir.path(), json!({ "sleep_ms": 30_000 }));
+        let tree = backend.instance_tree(&instance).await;
+        assert!(
+            tree.contains(&launcher) && tree.contains(&instance.pid),
+            "{tree:?}"
+        );
+
+        backend.stop_without_save(&instance).await.unwrap();
+        assert!(!process_alive(instance.pid).await);
+        assert!(!process_alive(launcher).await);
+        assert!(backend.exit_watch(instance.pid).is_none());
+    }
+
     #[test]
     fn args_cover_every_option() {
         let ports = Ports {
@@ -1108,6 +1293,7 @@ mod tests {
         let tail = err.data.unwrap()["tail"].clone();
         assert!(tail.to_string().contains("no such AVD"), "{tail}");
         assert_eq!(*stages.lock().unwrap(), vec![BootStage::Spawned]);
+        assert!(backend.exits.lock().unwrap().is_empty(), "nothing tracked");
         // Ports were released: the same pair is handed out again.
         let again = backend.ports().allocate().unwrap();
         assert_eq!(again.console % 2, 0);

@@ -48,7 +48,7 @@ pub async fn run(
         .map_err(|e| JidrError::unexpected(format!("the forwarded port: {e}")))?
         .port();
     let addr = format!("127.0.0.1:{port}");
-    let adb = find_adb(paths);
+    let adb = find_adb(paths).await;
 
     // adb connects while we accept, so the accept loop runs alongside.
     let serving = serve(Arc::new(client), listener, device.to_owned());
@@ -60,11 +60,21 @@ pub async fn run(
             Some(adb) => connect(adb, &addr, out).await,
             None => false,
         };
-        let v = json!({ "host": host, "device": device, "port": port, "adb_connected": connected });
+        let v = json!({
+            "host": host,
+            "device": device,
+            "port": port,
+            "adb_connected": connected,
+            "adb": adb.as_ref().map(|a| a.to_string_lossy()),
+        });
         out.ok(&v, |_| match (&adb, connected) {
-            (_, true) => format!("{host}/{device} is at {addr} (adb -s {addr} …)"),
-            (Some(_), false) => format!(
-                "{host}/{device} is forwarded to {addr}, but `adb connect` failed; run `adb connect {addr}` yourself."
+            (Some(adb), true) => format!(
+                "{host}/{device} is at {addr} (adb -s {addr} …), connected with {}",
+                adb.display()
+            ),
+            (Some(adb), false) => format!(
+                "{host}/{device} is forwarded to {addr}, but `adb connect` failed with {}; run `adb connect {addr}` yourself.",
+                adb.display()
             ),
             (None, _) => format!(
                 "{host}/{device} is forwarded to {addr}. adb wasn't found; run `adb connect {addr}`."
@@ -182,7 +192,7 @@ async fn connect(adb: &Path, addr: &str, out: Out) -> bool {
     }
 }
 
-/// How long `adb connect` / `adb disconnect` get before they are given up on.
+/// How long one adb command gets before it is given up on.
 const ADB_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Runs adb on this computer with no console window, no stdin and a time
@@ -205,26 +215,44 @@ fn connected_says(said: &str) -> bool {
     !said.contains("failed") && !said.contains("cannot") && !said.contains("unable")
 }
 
-/// The adb to run on this computer: Jidr's own SDK, Android Studio's, then
-/// the `PATH`.
-pub fn find_adb(paths: &JidrPaths) -> Option<PathBuf> {
+/// The adb to run on this computer: the one on the `PATH`, Jidr's own SDK's,
+/// then Android Studio's. The `PATH` comes first because that is the adb the
+/// user types next: another version restarts the adb server, which drops the
+/// `adb connect` made here (#187).
+async fn find_adb(paths: &JidrPaths) -> Option<PathBuf> {
+    if let Some(adb) = adb_on_path(std::env::var_os("PATH")).await {
+        return Some(adb);
+    }
     [Some(Sdk::private(paths)), Sdk::studio()]
         .into_iter()
         .flatten()
         .find(|sdk| sdk.has_adb())
         .map(|sdk| sdk.adb())
-        .or_else(|| adb_on_path(std::env::var_os("PATH")))
 }
 
-fn adb_on_path(path: Option<OsString>) -> Option<PathBuf> {
+/// The first adb on `path` that runs, as an absolute path. `adb version`
+/// doesn't touch the adb server.
+async fn adb_on_path(path: Option<OsString>) -> Option<PathBuf> {
     let name = format!("adb{EXE_SUFFIX}");
-    std::env::split_paths(&path?)
-        .map(|dir| dir.join(&name))
-        .find(|p| p.is_file())
+    for dir in std::env::split_paths(&path?) {
+        let Ok(adb) = std::path::absolute(dir.join(&name)) else {
+            continue;
+        };
+        if adb.is_file()
+            && run_adb(&adb, &["version"])
+                .await
+                .is_some_and(|o| o.status.success())
+        {
+            return Some(adb);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
+    use jidr_testkit::install_fake;
+
     use super::*;
 
     #[test]
@@ -237,15 +265,22 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn adb_is_found_on_the_path_only_when_it_is_a_file() {
+    #[tokio::test]
+    async fn the_first_adb_on_the_path_that_runs_is_used() {
         let dir = tempfile::tempdir().unwrap();
-        let path = std::env::join_paths([dir.path()]).unwrap();
-        assert_eq!(adb_on_path(Some(path.clone())), None);
-        let adb = dir.path().join(format!("adb{EXE_SUFFIX}"));
-        std::fs::write(&adb, b"").unwrap();
-        assert_eq!(adb_on_path(Some(path)), Some(adb));
-        assert_eq!(adb_on_path(None), None);
+        let [empty, not_a_program, broken, works] =
+            ["empty", "not-a-program", "broken", "works"].map(|d| dir.path().join(d));
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(&not_a_program).unwrap();
+        std::fs::write(not_a_program.join(format!("adb{EXE_SUFFIX}")), b"").unwrap();
+        install_fake(&broken, "adb", &json!([{ "exit": 1 }])).unwrap();
+        let adb = install_fake(&works, "adb", &json!([{ "args": ["version"] }])).unwrap();
+
+        let path = std::env::join_paths([&empty, &not_a_program, &broken]).unwrap();
+        assert_eq!(adb_on_path(Some(path)).await, None);
+        let path = std::env::join_paths([&empty, &not_a_program, &broken, &works]).unwrap();
+        assert_eq!(adb_on_path(Some(path)).await, Some(adb));
+        assert_eq!(adb_on_path(None).await, None);
     }
 
     #[tokio::test]

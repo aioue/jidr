@@ -146,11 +146,11 @@ jidr --host mini sim screenshot <udid> -o shot.png
 To use the adb on your laptop (Android Studio, `adb install`, `adb logcat`) with an emulator on the server, forward its adb port and leave the command running:
 
 ```bash
-jidr remote adb mini/Pixel                       # mini/Pixel is at 127.0.0.1:50123 (adb -s 127.0.0.1:50123 …)
+jidr remote adb mini/Pixel                       # mini/Pixel is at 127.0.0.1:50123 (adb -s 127.0.0.1:50123 …), connected with /opt/homebrew/bin/adb
 adb -s 127.0.0.1:50123 logcat                    # from another terminal
 ```
 
-It listens on `127.0.0.1` only, on a free port outside 5555-5585 unless you give `--port`, and runs `adb connect` for you when it finds an adb (Jidr's SDK, Android Studio's, then `PATH`). Ctrl-C disconnects and stops the forward. Without an adb it prints the `adb connect` line to run.
+It listens on `127.0.0.1` only, on a free port outside 5555-5585 unless you give `--port`, and runs `adb connect` for you when it finds an adb: the first one on your `PATH` that runs, then Jidr's SDK's, then Android Studio's. The `PATH` comes first because that is the adb you type next: a different version would restart the adb server and drop the connection. The output names the adb it used. Ctrl-C disconnects and stops the forward. Without an adb it prints the `adb connect` line to run.
 
 Files you name move for you: an input file is uploaded and removed after the command, and an output file is downloaded to the path you gave. Which commands do this, and the limits (a file is sent again each time; a folder is refused except for `sim install`), are in [cli.md](cli.md#remote-hosts).
 
@@ -344,7 +344,7 @@ Connecting to the AWS box took 1.04 s with a new `ControlMaster` and 230 to 270 
 | laptop to the AWS box, `jidr --host box push` | 1.10 MB/s | |
 | laptop to the AWS box, `jidr --host box pull` | | 3.3 MB/s |
 
-Over the internet an upload runs at about half the raw `ssh` rate (2.1 MB/s with `cat`): base64 adds a third, and each 1 MiB chunk waits one round trip for its answer before the next is sent. On a fast local link neither matters. Pulled files were byte-identical.
+Over the internet an upload runs at about half the raw `ssh` rate (2.1 MB/s with `cat`): base64 adds a third, and in the version measured each 1 MiB chunk waited one round trip for its answer before the next was sent. Since [#180](https://github.com/jidr-dev/jidr/issues/180) up to three chunks are in flight when both sides have the change (not measured again yet); base64 still caps an upload at about three quarters of the raw rate. On a fast local link neither matters. Pulled files were byte-identical.
 
 ### Simulators (Mac)
 

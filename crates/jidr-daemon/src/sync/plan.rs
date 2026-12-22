@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use jidr_core::sync::{Ignore, too_many_files};
-use jidr_core::{JidrError, JidrResult};
+use jidr_core::{JidrError, JidrResult, display_path};
 
 /// Source paths per `adb push`, so a command line stays well under the
 /// host's argument limit.
@@ -98,7 +98,7 @@ impl Walk<'_> {
             Err(e) if top => {
                 return Err(JidrError::usage(format!(
                     "can't read {}: {e}",
-                    abs.display()
+                    display_path(abs)
                 )));
             }
             Err(e) => {

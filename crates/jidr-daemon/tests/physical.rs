@@ -62,7 +62,7 @@ fn answer(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
             "dumpsys input | grep -m1 SurfaceOrientation" => {
                 reply.out("      SurfaceOrientation: 1\n")
             }
-            cmd if cmd.starts_with("uiautomator") => reply.out(
+            cmd if cmd.contains("uiautomator dump ") => reply.out(
                 "UI hierchary dumped to: /data/local/tmp/jidr_ui.xml\n\
                  <?xml version='1.0'?><hierarchy rotation=\"1\"/>\n",
             ),

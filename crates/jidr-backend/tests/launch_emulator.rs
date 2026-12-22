@@ -58,6 +58,12 @@ async fn boot_battery_stop_ramdisk_quickboot() {
     // 3. Graceful stop saves the quick-boot snapshot (D29).
     backend.stop(&inst).await.unwrap();
     assert!(!backend.is_alive(&inst).await);
+    // Both of them on Windows: QEMU and its launcher (#184).
+    assert_eq!(
+        jidr_backend::testing::emulator_pids(&spec.avd),
+        Vec::<u32>::new(),
+        "no emulator process left"
+    );
     let snap = avds.dir(&spec.avd).join("snapshots/default_boot");
     assert!(
         snap.is_dir(),

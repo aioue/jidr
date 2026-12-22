@@ -37,7 +37,7 @@ use jidr_adb::Adb;
 use jidr_core::provider::{
     CallCtx, CommandProvider, CommandSpec, DaemonContext, PathNote, parse_params,
 };
-use jidr_core::{JidrError, JidrResult};
+use jidr_core::{JidrError, JidrResult, display_path};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -895,7 +895,7 @@ impl Run {
                         }
                         self.note(&ev, &mut pending);
                     }
-                    Some(Err(e)) => self.error(&format!("watching {}: {e}", self.root.display())),
+                    Some(Err(e)) => self.error(&format!("watching {}: {e}", display_path(&self.root))),
                     None => return StopReason::WatchFailed,
                 },
                 () = tokio::time::sleep_until(tokio::time::Instant::from_std(due)) => {

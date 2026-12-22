@@ -4,6 +4,8 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use jidr_adb::{Adb, InstallOptions};
@@ -230,4 +232,79 @@ async fn timeouts_and_missing_binary() {
     assert!(err.message.contains("timed out"), "{err}");
     let err = Adb::new("/nonexistent/adb").version().await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Sdk);
+}
+
+const NULL_ROOT: &str = "ERROR: null root node returned by UiTestAutomationBridge.\n";
+const TREE: &str = "<?xml version='1.0'?><hierarchy rotation=\"0\"/>";
+
+/// A device whose first `failures` UI dumps print `error`, and how many dumps
+/// it was asked for. As seen on API 33, a failed `uiautomator` exits 0, so `cat`
+/// decides: it fails if the command removed the previous dump, else it prints
+/// that old tree.
+fn fake_ui(failures: usize, error: &'static str) -> (tempfile::TempDir, Adb, Arc<AtomicUsize>) {
+    let dir = tempfile::tempdir().unwrap();
+    let dumps = Arc::new(AtomicUsize::new(0));
+    let count = dumps.clone();
+    let bin = install_fake_fn(dir.path(), "adb", move |call, reply| {
+        let cmd = call.arg(1);
+        assert!(cmd.contains("uiautomator dump '/sdcard/ui.xml'"), "{cmd}");
+        if count.fetch_add(1, Ordering::SeqCst) >= failures {
+            reply.out(TREE);
+            return 0;
+        }
+        reply.err(error);
+        if cmd.starts_with("rm -f '/sdcard/ui.xml' && ") {
+            reply.err("cat: /sdcard/ui.xml: No such file or directory\n");
+            return 1;
+        }
+        reply.out("<hierarchy stale=\"true\"/>");
+        0
+    })
+    .unwrap();
+    (dir, Adb::new(bin), dumps)
+}
+
+#[tokio::test]
+async fn ui_dump_waits_for_an_accessibility_root() {
+    let (_d, adb, dumps) = fake_ui(2, NULL_ROOT);
+    assert_eq!(adb.ui_dump("/sdcard/ui.xml").await.unwrap(), TREE);
+    assert_eq!(dumps.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn ui_dump_returns_other_errors_at_once() {
+    let (_d, adb, dumps) = fake_ui(1, "ERROR: could not get idle state.\n");
+    let err = adb.ui_dump("/sdcard/ui.xml").await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Sdk);
+    assert!(err.message.contains("could not get idle state"), "{err}");
+    assert_eq!(dumps.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn ui_dump_gives_up_with_the_null_root_error() {
+    let (_d, adb, dumps) = fake_ui(usize::MAX, NULL_ROOT);
+    let err = adb.ui_dump("/sdcard/ui.xml").await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Sdk);
+    assert!(err.message.contains("null root node"), "{err}");
+    assert_eq!(dumps.load(Ordering::SeqCst), 5);
+}
+
+#[tokio::test]
+async fn ui_dump_retries_stay_within_the_timeout() {
+    // The first dump fails at once; the retry hangs past the timeout.
+    let dir = tempfile::tempdir().unwrap();
+    let dumps = AtomicUsize::new(0);
+    let bin = install_fake_fn(dir.path(), "adb", move |_, reply| {
+        if dumps.fetch_add(1, Ordering::SeqCst) > 0 {
+            reply.wait(Duration::from_secs(60));
+        }
+        reply.err(NULL_ROOT);
+        1
+    })
+    .unwrap();
+    let adb = Adb::new(bin).with_timeout(Duration::from_secs(5));
+    let start = std::time::Instant::now();
+    let err = adb.ui_dump("/sdcard/ui.xml").await.unwrap_err();
+    assert!(err.message.contains("null root node"), "{err}");
+    assert!(start.elapsed() < Duration::from_secs(30));
 }
