@@ -604,17 +604,22 @@ pub fn remove_staging(dir: &Path) {
 }
 
 /// For a `path` (resolved) under `root` (the transfers folder, resolved):
-/// `true` when it is inside a staging folder that connection `conn` owns,
-/// `false` when it isn't under `sync/`. `sync/` itself, a staging folder
+/// the sync's id when it is inside a staging folder that connection `conn`
+/// owns, `None` when it isn't under `sync/`. `sync/` itself, a staging folder
 /// itself and a path in a staging folder of another connection, or of no
 /// running sync, are `usage`.
-fn in_own_staging(root: &Path, path: &Path, conn: u64, staging: &Staging) -> JidrResult<bool> {
+fn in_own_staging(
+    root: &Path,
+    path: &Path,
+    conn: u64,
+    staging: &Staging,
+) -> JidrResult<Option<Uuid>> {
     let Ok(rest) = path.strip_prefix(root) else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut parts = rest.components();
     if !matches!(parts.next(), Some(Component::Normal(n)) if is_staging_root(n)) {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(Component::Normal(name)) = parts.next() else {
         return Err(JidrError::usage(format!(
@@ -626,9 +631,12 @@ fn in_own_staging(root: &Path, path: &Path, conn: u64, staging: &Staging) -> Jid
     let owned = name
         .to_str()
         .and_then(|n| Uuid::parse_str(n).ok())
-        .and_then(|id| staging.get(id))
-        .is_some_and(|s| s.connection == conn && s.folder == folder);
-    if !owned {
+        .filter(|id| {
+            staging
+                .get(*id)
+                .is_some_and(|s| s.connection == conn && s.folder == folder)
+        });
+    if owned.is_none() {
         return Err(JidrError::usage(format!(
             "{} is in a remote sync's staging folder; only the connection that started that sync can delete in it",
             path.display()
@@ -639,7 +647,34 @@ fn in_own_staging(root: &Path, path: &Path, conn: u64, staging: &Staging) -> Jid
             "a staging folder itself can't be deleted; stop its sync with file.sync.stop",
         ));
     }
-    Ok(true)
+    Ok(owned)
+}
+
+/// The sync whose staging folder a `transfer.delete` with `params` deletes
+/// in, when connection `conn` owns it: the audit log groups those (#182).
+/// Links are resolved as [`Folder::delete`] resolves them. A path that isn't
+/// there any more counts too (a client that reconnects deletes what went
+/// meanwhile), by its nearest existing parent. `None` for any other path and
+/// for every delete that will be refused.
+pub(crate) fn own_staging_delete(
+    dir: &Path,
+    conn: u64,
+    staging: &Staging,
+    params: &Value,
+) -> Option<Uuid> {
+    let p = DeleteParams::deserialize(params).ok()?;
+    let path = match resolve_inside(dir, &p.path) {
+        Ok(path) => path,
+        Err(e) if e.code == ErrorCode::NotFound => p.path.ancestors().find_map(|a| {
+            match fs::canonicalize(a) {
+                Ok(real) => Some(p.path.strip_prefix(a).ok().map(|rest| real.join(rest))),
+                // A link that doesn't resolve could point anywhere.
+                Err(_) => fs::symlink_metadata(a).is_ok().then_some(None),
+            }
+        })??,
+        Err(_) => return None,
+    };
+    in_own_staging(&fs::canonicalize(dir).ok()?, &path, conn, staging).ok()?
 }
 
 /// Creates the transfers folder; on Unix it is readable by its owner only.
@@ -1313,7 +1348,7 @@ impl Folder {
                 "the transfers folder itself can't be deleted",
             ));
         }
-        let staged = in_own_staging(&root, &path, conn, staging)?;
+        let staged = in_own_staging(&root, &path, conn, staging)?.is_some();
         // Locked through the deletion: no upload takes a hold meanwhile.
         let mut holds = lock(&self.holds);
         if !staged

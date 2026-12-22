@@ -552,11 +552,14 @@ impl Daemon {
             );
         };
         let (provider, spec) = (provider.clone(), spec.clone());
-        if spec.destructive
-            && let Some(r) = &remote
-        {
-            self.audit.command(conn, r, &method);
-        }
+        // Set when the audit log only counted the command: who ran what, in
+        // case it needs a line of its own after all.
+        let counted = match &remote {
+            Some(r) if spec.destructive => self
+                .audit_command(conn, r, &method, &params)
+                .then(|| (r.clone(), method.clone())),
+            _ => None,
+        };
         let is_remote = remote.is_some();
         let client = remote.as_deref().map(RemoteConn::identity);
         // A confined connection's outputs with no `path` land in the
@@ -655,7 +658,41 @@ impl Daemon {
         .await;
         match result {
             Ok(v) => Response::ok(id, v),
-            Err(e) => Response::err(id, RpcError::from_jidr(&e)),
+            Err(e) => {
+                // Refused after all (the sync ended meanwhile, or the file
+                // can't be deleted): a line of its own.
+                if e.code != ErrorCode::NotFound
+                    && let Some((r, method)) = &counted
+                {
+                    self.audit.command(conn, r, method);
+                }
+                Response::err(id, RpcError::from_jidr(&e))
+            }
+        }
+    }
+
+    /// Audits a destructive command of a remote connection, before it runs.
+    /// `true` when it was only counted: a delete in the staging folder of
+    /// the connection's own sync, after another one (#182).
+    fn audit_command(
+        &self,
+        conn: u64,
+        remote: &Arc<RemoteConn>,
+        method: &str,
+        params: &Value,
+    ) -> bool {
+        let sync = (method == "transfer.delete")
+            .then(|| {
+                let dir = self.state.paths.transfers_dir();
+                crate::transfers::own_staging_delete(&dir, conn, &self.staging, params)
+            })
+            .flatten();
+        match sync {
+            Some(sync) => self.audit.staging_delete(conn, remote, method, sync),
+            None => {
+                self.audit.command(conn, remote, method);
+                false
+            }
         }
     }
 

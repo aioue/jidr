@@ -549,6 +549,164 @@ async fn only_the_owning_connection_deletes_in_its_staging() {
     h.stop().await;
 }
 
+// ---- the audit log ----------------------------------------------------------
+
+/// The audit log's `transfer.delete` lines.
+fn delete_lines(log: &Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["method"] == "transfer.delete")
+        .collect()
+}
+
+/// Writes `n` files into `staging` and deletes each over `c`.
+async fn delete_files(c: &mut Conn, staging: &Path, n: usize) {
+    let dir = staging.join("build");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..n {
+        let file = dir.join(format!("{i}.o"));
+        std::fs::write(&file, "o").unwrap();
+        c.ok("transfer.delete", json!({ "path": file })).await;
+        assert!(!file.exists());
+    }
+}
+
+/// #182: a sync's deletes in its own staging folder share a line; any other
+/// `transfer.delete` still has its own.
+#[tokio::test]
+async fn many_staging_deletes_share_an_audit_line_and_no_other_delete_does() {
+    let h = Harness::start().await;
+    logging_adb(&h);
+    let audit = h.paths.audit_log();
+    let mut local = h.client().await;
+    let (mut owner, sync, staging) = with_sync(&h, &mut local).await;
+    let mut other = remote(&h).await;
+
+    delete_files(&mut owner, &staging, 200).await;
+    // Files already gone are the same mirroring (a client that reconnects
+    // deletes what went meanwhile).
+    for i in 0..50 {
+        let path = staging.join("away").join(format!("{i}.o"));
+        let e = owner.err("transfer.delete", json!({ "path": path })).await;
+        assert_eq!(e["data"]["code"], "not_found", "{e}");
+    }
+    // The first at once, like any destructive command; the rest are counted.
+    let lines = delete_lines(&audit);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].get("count").is_none(), "{lines:?}");
+
+    // While that group is open: a file outside staging, the staging folder
+    // itself, a path that climbs out with `..`, bad params, and another
+    // connection in this staging folder.
+    let root = std::fs::canonicalize(h.paths.transfers_dir()).unwrap();
+    let outside = root.join("out.png");
+    std::fs::write(&outside, "png").unwrap();
+    owner
+        .ok("transfer.delete", json!({ "path": outside }))
+        .await;
+    assert!(!outside.exists());
+    let keep = root.join("keep.png");
+    std::fs::write(&keep, "png").unwrap();
+    std::fs::write(staging.join("mine.txt"), "m").unwrap();
+    // As text: joining `..` to a `\\?\` path resolves it on Windows.
+    let climbing = ["..", "..", "keep.png"]
+        .iter()
+        .fold(staging.display().to_string(), |path, part| {
+            format!("{path}{}{part}", std::path::MAIN_SEPARATOR)
+        });
+    let mut refused = 0;
+    for params in [
+        json!({ "path": staging }),
+        json!({ "path": climbing }),
+        json!({ "path": staging.join("mine.txt"), "force": true }),
+    ] {
+        owner.err("transfer.delete", params).await;
+        refused += 1;
+    }
+    for path in [staging.join("mine.txt"), staging.join("gone.txt")] {
+        other.err("transfer.delete", json!({ "path": path })).await;
+        refused += 1;
+    }
+    // Links out of staging: refused outside the transfers folder, and the
+    // target's own rules inside it.
+    #[cfg(unix)]
+    {
+        let secret = h.tmp.path().join("secret.txt");
+        std::fs::write(&secret, "s").unwrap();
+        std::os::unix::fs::symlink(&secret, staging.join("out")).unwrap();
+        std::os::unix::fs::symlink(h.tmp.path().join("nowhere"), staging.join("dangling")).unwrap();
+        for link in ["out", "dangling"] {
+            owner
+                .err("transfer.delete", json!({ "path": staging.join(link) }))
+                .await;
+            refused += 1;
+        }
+        assert!(secret.is_file());
+        std::os::unix::fs::symlink(&keep, staging.join("keep")).unwrap();
+        owner
+            .ok("transfer.delete", json!({ "path": staging.join("keep") }))
+            .await;
+        assert!(!keep.exists());
+        refused += 1;
+    }
+    assert!(staging.join("mine.txt").is_file());
+    let lines = delete_lines(&audit);
+    assert_eq!(lines.len(), 2 + refused, "{lines:?}");
+    assert!(lines.iter().all(|l| l.get("count").is_none()), "{lines:?}");
+
+    // The sync's end writes the group: who, what and how many.
+    owner.ok("file.sync.stop", json!({ "id": sync })).await;
+    let lines = delete_lines(&audit);
+    assert_eq!(lines.len(), 3 + refused, "{lines:?}");
+    let group = &lines[lines.len() - 1];
+    assert_eq!(group["event"], "command", "{group}");
+    assert_eq!(group["sync"], sync, "{group}");
+    assert_eq!(group["count"], 249, "{group}");
+    assert_eq!(group["client"], "test", "{group}");
+    assert_eq!(group["transport"], "ssh", "{group}");
+    assert_eq!(group["connection"], lines[0]["connection"], "{group}");
+    assert!(group["since"].is_string(), "{group}");
+    h.stop().await;
+}
+
+/// #182: what was only counted is written when the connection drops or the
+/// daemon stops.
+#[tokio::test]
+async fn counted_staging_deletes_are_written_when_the_client_or_the_daemon_goes() {
+    let h = Harness::start().await;
+    logging_adb(&h);
+    let audit = h.paths.audit_log();
+    let mut local = h.client().await;
+    let mut sub = subscribed(&h).await;
+    let (mut c, sync, staging) = with_sync(&h, &mut local).await;
+    delete_files(&mut c, &staging, 5).await;
+    assert_eq!(delete_lines(&audit).len(), 1);
+    drop(c);
+    assert_eq!(stopped(&mut sub, &sync).await, "client_gone");
+    let lines = delete_lines(&audit);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[1]["sync"], sync);
+    assert_eq!(lines[1]["count"], 4);
+
+    let mut c = remote(&h).await;
+    let s = c
+        .ok(
+            "file.sync.start",
+            json!({ "device": "P", "remote": "/sdcard/Download/site" }),
+        )
+        .await;
+    delete_files(&mut c, &staging_of(&h, &s), 7).await;
+    assert_eq!(delete_lines(&audit).len(), 3);
+    let _files = h.stop_keeping_files().await;
+    let lines = delete_lines(&audit);
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(lines[3]["sync"], s["id"]);
+    assert_eq!(lines[3]["count"], 6);
+    drop(c);
+}
+
 // ---- transfer.put ---------------------------------------------------------
 
 fn sha(bytes: &[u8]) -> String {

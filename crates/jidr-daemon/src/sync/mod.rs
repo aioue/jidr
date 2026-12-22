@@ -28,7 +28,7 @@ pub mod plan;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -175,7 +175,8 @@ pub struct StagedSync {
 }
 
 /// What a sync's end runs when its staging entry goes: `transfers` drops
-/// the sync's open puts (their parts and table entries).
+/// the sync's open puts (their parts and table entries), and the audit log
+/// writes the deletes it only counted.
 pub type EndHook = Box<dyn Fn(Uuid) + Send + Sync>;
 
 /// Remote syncs' staging folders by sync id (D53), shared by the sync and
@@ -184,7 +185,7 @@ pub type EndHook = Box<dyn Fn(Uuid) + Send + Sync>;
 #[derive(Default)]
 pub struct Staging {
     inner: Mutex<StagingInner>,
-    on_end: OnceLock<EndHook>,
+    on_end: Mutex<Vec<EndHook>>,
 }
 
 #[derive(Default)]
@@ -214,14 +215,14 @@ impl Staging {
             .collect()
     }
 
-    /// Sets what runs when a sync ends (once; later calls are ignored).
+    /// Adds something to run when a sync ends.
     pub fn on_end(&self, hook: EndHook) {
-        let _ = self.on_end.set(hook);
+        lock(&self.on_end).push(hook);
     }
 
-    /// Runs the end hook for sync `id` (blocking file work).
+    /// Runs the end hooks for sync `id` (blocking file work).
     fn ended(&self, id: Uuid) {
-        if let Some(hook) = self.on_end.get() {
+        for hook in lock(&self.on_end).iter() {
             hook(id);
         }
     }
