@@ -139,21 +139,36 @@ async fn connect(
     }
 }
 
-/// Follows a `{job, pending}` answer to its end, with an optional deadline
-/// after which the job is cancelled.
+/// How long a boot that passed its deadline gets to take the cancel.
+const CANCEL_WITHIN: Duration = Duration::from_secs(10);
+
+/// Follows a `{job, pending}` answer to its end, through a dropped remote
+/// connection ([`Client::poll_job`]). A boot (`device.start`) can have a
+/// deadline, after which it is cancelled; it also ends the wait for a
+/// reconnect.
 async fn follow(
     client: &Client,
     out: Out,
     v: Value,
-    timeout: Option<Duration>,
+    boot_timeout: Option<Duration>,
 ) -> JidrResult<Value> {
     let Some(job) = jidr_client::pending_job(&v) else {
         return Ok(v);
     };
-    let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
+    let deadline = boot_timeout.map(|t| (tokio::time::Instant::now() + t, t));
     let mut last: Option<(Option<f32>, String)> = None;
     loop {
-        let j: Job = client.wait_job(job, Some(Duration::from_secs(1))).await?;
+        let poll = client.poll_job(job);
+        let j: Job = match deadline {
+            None => poll.await?,
+            Some((at, timeout)) => match tokio::time::timeout_at(at, poll).await {
+                Ok(j) => j?,
+                Err(_) => {
+                    out.progress_done();
+                    return Err(boot_timed_out(client, job, timeout).await);
+                }
+            },
+        };
         if last.as_ref() != Some(&(j.progress, j.message.clone())) {
             out.progress(&j);
             last = Some((j.progress, j.message.clone()));
@@ -175,26 +190,24 @@ async fn follow(
             }
             JobState::Pending | JobState::Running => {}
         }
-        if let Some(d) = deadline
-            && tokio::time::Instant::now() >= d
-        {
-            out.progress_done();
-            let _ = client.cancel_job(job).await;
-            let _ = client.wait_job(job, Some(Duration::from_secs(30))).await;
-            let secs = timeout.map(|t| t.as_secs()).unwrap_or(0);
-            return Err(if j.kind == "device.start" {
-                JidrError::boot_timeout(format!(
-                    "the device did not boot within {secs} s; the boot was cancelled"
-                ))
-            } else {
-                JidrError::unexpected(format!(
-                    "{} did not finish within {secs} s; it was cancelled",
-                    j.kind
-                ))
-            }
-            .with_data(json!({ "job": job })));
-        }
     }
+}
+
+/// Cancels a boot that passed its deadline; the error says whether that
+/// worked (it can't while a remote connection is down).
+async fn boot_timed_out(client: &Client, job: Uuid, timeout: Duration) -> JidrError {
+    let cancel = tokio::time::timeout(CANCEL_WITHIN, client.cancel_job(job)).await;
+    let end = if matches!(cancel, Ok(Ok(_))) {
+        let _ = client.wait_job(job, Some(Duration::from_secs(30))).await;
+        "the boot was cancelled"
+    } else {
+        "the boot could not be cancelled and may still be running"
+    };
+    JidrError::boot_timeout(format!(
+        "the device did not boot within {} s; {end}",
+        timeout.as_secs()
+    ))
+    .with_data(json!({ "job": job }))
 }
 
 /// `jidr input …`: touch, keys, text and the UI tree of a running device.
@@ -294,18 +307,83 @@ async fn record(
     }
     let ended = tokio::select! {
         r = follow(c, out, started.clone(), None) => r,
-        _ = tokio::signal::ctrl_c() => match c.call(stop, json!({ "device": device })).await {
-            Ok(_) => follow(c, out, started, None).await,
-            Err(e) => Err(e),
-        },
+        _ = tokio::signal::ctrl_c() => stop_and_follow(c, out, stop, device, started).await,
     };
     match ended {
         Ok(v) => prepared.finish(c, v).await,
+        // The link is still down: nothing can be deleted, and the recording
+        // may still be running.
+        Err(e) if !c.is_connected() => Err(left_on_host(e, &prepared.server_outputs())),
         Err(e) => {
             prepared.discard(c).await;
             Err(e)
         }
     }
+}
+
+/// Calls `stop` for `device` after a Ctrl-C, then follows the job it ends.
+///
+/// A terminal's Ctrl-C also ends `ssh` (it is in this process group), so on a
+/// remote host `stop` usually meets a lost connection. It is sent again once
+/// the connection is back, unless the job has ended by then: another client
+/// may be using the device. A second Ctrl-C during that wait gives up.
+async fn stop_and_follow(
+    c: &Client,
+    out: Out,
+    stop: &str,
+    device: &str,
+    started: Value,
+) -> JidrResult<Value> {
+    let mut lost = false;
+    loop {
+        match c.call(stop, json!({ "device": device })).await {
+            Ok(_) => break,
+            Err(e) if jidr_client::is_lost(&e) => {
+                if !lost {
+                    out.info(
+                        "The connection was lost; stopping once it is back. Press Ctrl-C again to give up.",
+                    );
+                }
+                lost = true;
+                tokio::select! {
+                    r = c.wait_connected() => r?,
+                    _ = tokio::signal::ctrl_c() => return Err(e),
+                }
+                if let Ok(running) = c.call("jobs.list", json!({})).await
+                    && !lists_job(&running, &started["job"])
+                {
+                    break;
+                }
+            }
+            // The stop sent before the connection broke got through.
+            Err(e) if lost && e.code == ErrorCode::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    follow(c, out, started, None).await
+}
+
+/// Whether `jobs`, a `jobs.list` answer, has the job `id`.
+fn lists_job(jobs: &Value, id: &Value) -> bool {
+    jobs.as_array()
+        .is_some_and(|l| l.iter().any(|j| j["id"] == *id))
+}
+
+/// The error of a recording whose host can't be reached any more: says where
+/// the recording is, when the client chose its path there (`server`).
+fn left_on_host(mut e: JidrError, server: &[String]) -> JidrError {
+    e.message = format!(
+        "{}; the recording may still be running on the host",
+        e.message
+    );
+    if !server.is_empty() {
+        e.message = format!(
+            "{}, which keeps it at {} for 24 hours",
+            e.message,
+            server.join(", ")
+        );
+    }
+    e
 }
 
 /// Commands whose provider isn't registered (the CLI's in-process test
@@ -1673,13 +1751,10 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                     )
                 });
             } else {
-                let job = follow(c, out, v, None);
-                tokio::pin!(job);
                 let v = tokio::select! {
-                    r = &mut job => r?,
+                    r = follow(c, out, v.clone(), None) => r?,
                     _ = tokio::signal::ctrl_c() => {
-                        c.call("input.gamepad.disconnect", json!({ "device": device })).await?;
-                        job.await?
+                        stop_and_follow(c, out, "input.gamepad.disconnect", &device, v).await?
                     }
                 };
                 out.ok(&v, output::gamepad);

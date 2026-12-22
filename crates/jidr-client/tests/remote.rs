@@ -241,6 +241,29 @@ async fn a_call_in_flight_at_the_kill_is_lost_and_a_followed_job_is_followed_aga
     d.stop().await;
 }
 
+/// A daemon that restarted while the connection was down lost its jobs: a
+/// follower ends with an error that says so.
+#[tokio::test]
+async fn a_job_the_server_forgot_during_a_break_ends_the_follower() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, c, stop) = remote_client(tmp.path()).await;
+    let gone = uuid::Uuid::new_v4();
+    let plain = c.poll_job(gone).await.unwrap_err();
+    assert_eq!(plain.message, format!("no job {gone}"));
+
+    kill_and_wait(&c, &stop).await;
+
+    let e = c.poll_job(gone).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotFound);
+    assert!(
+        e.message.contains("on mini") && e.message.contains("restarted"),
+        "{}",
+        e.message
+    );
+    drop(c);
+    d.stop().await;
+}
+
 #[tokio::test]
 async fn a_local_client_does_not_reconnect() {
     let tmp = tempfile::tempdir().unwrap();
