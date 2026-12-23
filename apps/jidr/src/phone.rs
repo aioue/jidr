@@ -107,13 +107,12 @@ pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
             filter,
             follow: true,
         } => {
-            let _ = lines;
+            let mut p = json!({ "device": phone, "filter": filter });
+            if let Some(n) = lines {
+                p["lines"] = json!(n);
+            }
             let mut rx = c.events();
-            c.call(
-                "logcat.follow",
-                json!({ "device": phone, "filter": filter }),
-            )
-            .await?;
+            c.call("logcat.follow", p).await?;
             loop {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => break,

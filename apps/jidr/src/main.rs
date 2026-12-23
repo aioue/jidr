@@ -1393,11 +1393,11 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                 out.ok(&v, |_| String::new());
             } else if follow {
                 let mut rx = c.events();
-                c.call(
-                    "logcat.follow",
-                    json!({ "device": device, "filter": filter }),
-                )
-                .await?;
+                let mut p = json!({ "device": device, "filter": filter });
+                if let Some(n) = lines {
+                    p["lines"] = json!(n);
+                }
+                c.call("logcat.follow", p).await?;
                 loop {
                     tokio::select! {
                         _ = tokio::signal::ctrl_c() => break,

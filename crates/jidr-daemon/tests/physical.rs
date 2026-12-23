@@ -463,6 +463,26 @@ async fn logcat_follow_takes_a_phone_serial() {
     h.stop().await;
 }
 
+/// Regression: `logcat -f -n N` ignored N and replayed the whole buffer.
+#[tokio::test]
+async fn logcat_follow_starts_with_the_last_lines() {
+    let h = Harness::start().await;
+    let dir = fake_adb(&h);
+    let mut c = h.client().await;
+    c.ok(
+        "logcat.follow",
+        json!({ "device": "R5CT1234ABC", "lines": 3, "filter": ["App:I", "*:S"] }),
+    )
+    .await;
+    next_event(&mut c, "logcat").await;
+    let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("logcat -v threadtime -T 3 App:I *:S"),
+        "{calls}"
+    );
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn only_the_phone_shell_is_destructive() {
     let h = Harness::start().await;

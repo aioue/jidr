@@ -735,7 +735,7 @@ impl Daemon {
         Ok((json!({ "subscribed": p.topics }), task))
     }
 
-    /// `logcat.follow {device, filter}`: streams `logcat` events to this connection.
+    /// `logcat.follow {device, filter, lines}`: streams `logcat` events to this connection.
     async fn logcat_follow(
         &self,
         params: Value,
@@ -759,6 +759,11 @@ impl Daemon {
             Err(e) => return Err(e),
         };
         let mut args = vec!["-v", "threadtime"];
+        // `-T`, not `-t`: that one implies `-d` and wouldn't follow.
+        let lines = p.lines.map(|n| n.to_string());
+        if let Some(n) = &lines {
+            args.extend(["-T", n]);
+        }
         args.extend(p.filter.iter().map(String::as_str));
         let mut stream = adb.logcat_follow(&args)?;
         let following = id.clone();
@@ -793,4 +798,8 @@ pub struct LogcatFollowParams {
     /// logcat filter specs.
     #[serde(default)]
     pub filter: Vec<String>,
+    /// Start with only the last N log lines (default: the whole buffer).
+    /// logcat counts them before it applies `filter`.
+    #[serde(default)]
+    pub lines: Option<u32>,
 }
