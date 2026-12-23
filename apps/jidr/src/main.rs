@@ -2066,7 +2066,7 @@ async fn device(c: &Client, out: Out, cmd: DeviceCmd) -> JidrResult<()> {
             out.ok(&Value::Array(results.clone()), |_| {
                 results
                     .iter()
-                    .map(output::device)
+                    .map(output::stopped)
                     .collect::<Vec<_>>()
                     .join("\n")
             });

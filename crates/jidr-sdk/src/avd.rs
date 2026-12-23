@@ -577,6 +577,21 @@ pub fn check_snapshot(avd_dir: &Path, name: &str) -> JidrResult<()> {
     Ok(())
 }
 
+/// True when `snapshots/<name>/` exists but the emulator didn't finish
+/// writing it (killed mid-save): the guest memory or `textures.bin` is empty,
+/// or `snapshot.pb` is only its placeholder. Loading one can hang the start.
+pub fn snapshot_unfinished(avd_dir: &Path, name: &str) -> bool {
+    let dir = avd_dir.join("snapshots").join(name);
+    if !dir.is_dir() {
+        return false;
+    }
+    let len = |f: &str| std::fs::metadata(dir.join(f)).map(|m| m.len()).unwrap_or(0);
+    // A file-backed quick boot maps `ram.img`, dirty until it is saved.
+    let ram = len("ram.bin") > 0 || (len("ram.img") > 0 && !dir.join("ram.img.dirty").exists());
+    // A killed save left 11 bytes of `snapshot.pb`; a complete one is over 1 KB.
+    !ram || len("textures.bin") == 0 || len("snapshot.pb") <= 64
+}
+
 /// In a fresh clone: every lock, the per-session files and every snapshot
 /// but `keep` go; `jidr/snapshots.json` keeps only `keep`'s tag (D29: the
 /// root-mode tag travels with the snapshot).
@@ -812,6 +827,29 @@ fn allocated(meta: &std::fs::Metadata) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_killed_save_is_told_from_a_complete_one() {
+        let avd = tempfile::tempdir().unwrap();
+        let dir = avd.path().join("snapshots/default_boot");
+        let unfinished = || snapshot_unfinished(avd.path(), "default_boot");
+        assert!(!unfinished(), "nothing there");
+        let write = |f: &str, len: usize| std::fs::write(dir.join(f), vec![1; len]).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        for (ram, pb, textures) in [(0, 0, 0), (4096, 11, 0), (0, 2000, 8), (4096, 2000, 0)] {
+            write("ram.bin", ram);
+            write("snapshot.pb", pb);
+            write("textures.bin", textures);
+            assert!(unfinished(), "{ram} {pb} {textures}");
+        }
+        write("textures.bin", 8);
+        assert!(!unfinished());
+        std::fs::remove_file(dir.join("ram.bin")).unwrap();
+        write("ram.img", 4096);
+        assert!(!unfinished());
+        write("ram.img.dirty", 0);
+        assert!(unfinished());
+    }
 
     const STUDIO_STYLE: &str = "\
 AvdId = Pixel_5_API_31

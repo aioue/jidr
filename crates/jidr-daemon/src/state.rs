@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use jidr_adb::Adb;
-use jidr_backend::{Backend, BootStage, InstanceInfo, LaunchOptions, LaunchSpec};
+use jidr_backend::{Backend, BootStage, InstanceInfo, LaunchOptions, LaunchSpec, StopOutcome};
 use jidr_core::provider::{CallCtx, CommandProvider, DaemonContext, DeviceUpdate};
 use jidr_core::{
     Cancel, ConnectInfo, Device, DeviceStatus, JidrError, JidrPaths, JidrResult, RootMode, Settings,
@@ -426,23 +426,28 @@ impl State {
     }
 
     /// `stop_device`, or with `shut_down` the Android shutdown of
-    /// `shut_down_device`.
-    async fn stop(&self, id: Uuid, shut_down: bool) -> JidrResult<Device> {
+    /// `shut_down_device`. The flag is true when the emulator was cut off
+    /// while saving and the unfinished quick-boot state was removed.
+    pub(crate) async fn stop(&self, id: Uuid, shut_down: bool) -> JidrResult<(Device, bool)> {
         let current = self.with_store(|s| s.get(id).cloned())?;
         if matches!(current.status, DeviceStatus::Hibernated) {
             // Already stopped, with its state saved for the next start.
-            return Ok(current);
+            return Ok((current, false));
         }
         if let Some(w) = lock(&self.watchers).remove(&id) {
             w.abort();
         }
+        let mut state_lost = false;
         let info = lock(&self.instances).remove(&id);
         if let Some(info) = info {
             self.set_status(id, DeviceStatus::Stopping, None);
             let resumed = lock(&self.resumed).remove(&id);
             let stopped = if shut_down && self.shut_down_guest(&info).await {
                 // Powered off: there is nothing left to save.
-                self.backend.stop_without_save(&info).await
+                self.backend
+                    .stop_without_save(&info)
+                    .await
+                    .map(|()| StopOutcome::Clean)
             } else {
                 self.flush_guest_storage(&current.name, &info).await;
                 if resumed
@@ -463,17 +468,36 @@ impl State {
                 }
                 self.backend.stop(&info).await
             };
-            if let Err(e) = stopped {
-                // Put it back: we don't know its state.
-                lock(&self.instances).insert(id, info.clone());
-                self.watch_crash(id, info);
-                return Err(e);
+            match stopped {
+                Ok(StopOutcome::Clean) => {}
+                Ok(StopOutcome::CutShort) => state_lost = self.drop_unfinished_quick_boot(&current),
+                Err(e) => {
+                    // Put it back: we don't know its state.
+                    lock(&self.instances).insert(id, info.clone());
+                    self.watch_crash(id, info);
+                    return Err(e);
+                }
             }
         }
         self.finish_footprint(id);
         crate::state::lock(&self.activity).remove(&id);
         self.set_status(id, DeviceStatus::Stopped, Some(None));
-        self.with_store(|s| s.get(id).cloned())
+        let device = self.with_store(|s| s.get(id).cloned())?;
+        Ok((device, state_lost))
+    }
+
+    /// Removes `default_boot` if the emulator didn't finish writing it, so
+    /// the next start cold boots. True if it was unfinished.
+    fn drop_unfinished_quick_boot(&self, d: &Device) -> bool {
+        let dir = self.avds().dir(&d.avd);
+        if !jidr_sdk::avd::snapshot_unfinished(&dir, "default_boot") {
+            return false;
+        }
+        tracing::warn!(device = %d.name, "stop cut off the quick-boot save; removing it");
+        if let Err(e) = std::fs::remove_dir_all(dir.join("snapshots").join("default_boot")) {
+            tracing::warn!(device = %d.name, "removing the unfinished quick-boot state: {e}");
+        }
+        true
     }
 
     /// Asks Android to shut down (the framework path, which saves what its
@@ -696,11 +720,11 @@ impl DaemonContext for State {
     }
 
     async fn stop_device(&self, id: Uuid) -> JidrResult<Device> {
-        self.stop(id, false).await
+        Ok(self.stop(id, false).await?.0)
     }
 
     async fn shut_down_device(&self, id: Uuid) -> JidrResult<Device> {
-        self.stop(id, true).await
+        Ok(self.stop(id, true).await?.0)
     }
 
     fn emit(&self, topic: &str, data: Value) {

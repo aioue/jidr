@@ -349,6 +349,18 @@ pub fn device(d: &Value) -> String {
     )
 }
 
+/// A `device.stop` result.
+pub fn stopped(d: &Value) -> String {
+    let mut line = device(d);
+    if d["state_saved"] == false {
+        line.push_str(&format!(
+            "\nWarning: {}'s state was not saved: the emulator was stopped before it finished saving. The next start is a cold boot.",
+            s(d, "name")
+        ));
+    }
+    line
+}
+
 pub fn images(v: &Value) -> String {
     let rows: Vec<Vec<String>> = v
         .as_array()

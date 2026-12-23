@@ -22,13 +22,17 @@ use crate::ports::{PortAllocator, Ports};
 use crate::screen::{self, FrameStream, InputSink};
 use crate::{
     Backend, BootProgress, BootStage, InstanceInfo, LaunchOptions, LaunchSpec, SOFTWARE_GPU,
-    default_gpu,
+    StopOutcome, default_gpu,
 };
 
 /// How long the emulator gets to write its discovery file.
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long a graceful shutdown (which saves the quick-boot snapshot) may take.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(120);
+/// The emulator has its own kill timer of `SHUTDOWN_TIMEOUT` (see `launch`),
+/// and can exit "by itself" mid-save when it runs out. A stop that took this
+/// close to the timeout counts as cut short.
+const KILL_TIMER_MARGIN: Duration = Duration::from_secs(5);
 /// The snapshot the emulator loads on a quick boot.
 const QUICK_BOOT_SNAPSHOT: &str = "default_boot";
 
@@ -84,6 +88,15 @@ fn merge_features(os: &str, extra: &[String]) -> Vec<String> {
         _ => args.extend(["-feature".into(), off.join(",")]),
     }
     args
+}
+
+/// Whether a graceful stop that took `took` may have cut the save off.
+fn stop_outcome(exited: bool, took: Duration) -> StopOutcome {
+    if exited && took + KILL_TIMER_MARGIN < SHUTDOWN_TIMEOUT {
+        StopOutcome::Clean
+    } else {
+        StopOutcome::CutShort
+    }
 }
 
 /// The explicit save only replaces the graceful stop when it worked.
@@ -594,7 +607,7 @@ impl Backend for AospBackend {
         result
     }
 
-    async fn stop(&self, instance: &InstanceInfo) -> JidrResult<()> {
+    async fn stop(&self, instance: &InstanceInfo) -> JidrResult<StopOutcome> {
         // W10b on windows-2025: the emulator's own save-on-exit left a
         // `default_boot` the next start couldn't load (and took 125 s). D29
         // still wants the quick-boot snapshot saved, so on Windows save it over
@@ -605,12 +618,14 @@ impl Backend for AospBackend {
                 .await
                 .is_ok();
         if stop_plan(std::env::consts::OS, saved) == StopPlan::SaveThenKill {
-            return self.stop_without_save(instance).await;
+            self.stop_without_save(instance).await?;
+            return Ok(StopOutcome::Clean);
         }
         // On Windows `instance.pid` is QEMU, the child of a launcher and with
         // children of its own: the stop isn't done until all of them are gone.
         // Record them before the shutdown request, since any may exit early.
         let tree = self.instance_tree(instance).await;
+        let began = Instant::now();
         let graceful = match grpc::connect(instance).await {
             Ok((mut c, _)) => c
                 .set_vm_state(VmRunState {
@@ -629,6 +644,7 @@ impl Backend for AospBackend {
                 process_alive,
             )
             .await;
+        let outcome = stop_outcome(exited, began.elapsed());
         if !exited {
             // Then the console's `kill`, which ends QEMU from the inside
             // (Windows has no SIGTERM), then the process tree.
@@ -657,7 +673,7 @@ impl Backend for AospBackend {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&instance.pid);
         self.ports.release(instance.ports());
-        Ok(())
+        Ok(outcome)
     }
 
     async fn is_alive(&self, instance: &InstanceInfo) -> bool {
@@ -1021,6 +1037,17 @@ mod tests {
         assert_eq!(stop_plan("windows", false), StopPlan::Graceful);
         assert_eq!(stop_plan("macos", true), StopPlan::Graceful);
         assert_eq!(stop_plan("linux", false), StopPlan::Graceful);
+    }
+
+    /// Regression: the emulator's own kill timer ends a long save too.
+    #[test]
+    fn a_stop_near_the_timeout_counts_as_cut_short() {
+        let quick = Duration::from_secs(9);
+        assert_eq!(stop_outcome(true, quick), StopOutcome::Clean);
+        assert_eq!(stop_outcome(false, quick), StopOutcome::CutShort);
+        assert_eq!(stop_outcome(true, SHUTDOWN_TIMEOUT), StopOutcome::CutShort);
+        let just_before = SHUTDOWN_TIMEOUT - Duration::from_secs(1);
+        assert_eq!(stop_outcome(true, just_before), StopOutcome::CutShort);
     }
 
     #[test]

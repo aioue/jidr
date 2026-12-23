@@ -17,7 +17,9 @@ use tokio_stream::wrappers::IntervalStream;
 
 use crate::crash::{CrashKind, CrashReport};
 use crate::screen::{DeviceInput, FrameStream, INPUT_QUEUE, InputSink, RawFrame};
-use crate::{Backend, BootProgress, BootStage, InstanceInfo, LaunchOptions, LaunchSpec};
+use crate::{
+    Backend, BootProgress, BootStage, InstanceInfo, LaunchOptions, LaunchSpec, StopOutcome,
+};
 
 /// The fake device's own size until [`FakeBackend::set_screen`]: small, so
 /// tests encode its frames quickly.
@@ -38,6 +40,9 @@ struct FakeState {
     saves: Vec<(String, String)>,
     /// `save_snapshot` writes an empty `ram.bin` (a failed save).
     empty_saves: bool,
+    /// `stop` kills the instance, leaving a half-written `default_boot` in
+    /// this AVD folder.
+    cut_short_stop: Option<std::path::PathBuf>,
     /// Instances stopped without the exit save.
     unsaved_stops: Vec<String>,
     /// Instances waited on to power off (an Android shutdown).
@@ -118,6 +123,12 @@ impl FakeBackend {
     /// From now on `save_snapshot` leaves an empty `ram.bin`.
     pub fn fail_saves(&self) {
         self.lock().empty_saves = true;
+    }
+
+    /// From now on `stop` reports it killed the emulator while it was saving
+    /// `default_boot` into `avd_dir`.
+    pub fn cut_short_stops(&self, avd_dir: &Path) {
+        self.lock().cut_short_stop = Some(avd_dir.to_path_buf());
     }
 
     /// Every `save_snapshot` so far: (AVD, snapshot name).
@@ -303,9 +314,20 @@ impl Backend for FakeBackend {
         })
     }
 
-    async fn stop(&self, instance: &InstanceInfo) -> JidrResult<()> {
-        self.lock().running.remove(&instance.pid);
-        Ok(())
+    async fn stop(&self, instance: &InstanceInfo) -> JidrResult<StopOutcome> {
+        let mut s = self.lock();
+        s.running.remove(&instance.pid);
+        let Some(avd_dir) = &s.cut_short_stop else {
+            return Ok(StopOutcome::Clean);
+        };
+        // What a kill mid-save leaves behind.
+        let dir = avd_dir.join("snapshots").join("default_boot");
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(dir.join("ram.bin"), vec![1; 4096]))
+            .and_then(|()| std::fs::write(dir.join("snapshot.pb"), [0; 11]))
+            .and_then(|()| std::fs::write(dir.join("textures.bin"), []))
+            .map_err(|e| JidrError::unexpected(format!("fake cut-short stop: {e}")))?;
+        Ok(StopOutcome::CutShort)
     }
 
     async fn is_alive(&self, instance: &InstanceInfo) -> bool {

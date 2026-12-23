@@ -1208,7 +1208,12 @@ impl CommandProvider for CoreProvider {
             "device.stop" => {
                 let p: DeviceParams = parse_params(params)?;
                 let d = self.state.device(&p.device).await?;
-                json(self.state.stop_device(d.id).await?)
+                let (d, state_lost) = self.state.stop(d.id, false).await?;
+                let mut v = json(d)?;
+                if state_lost {
+                    v["state_saved"] = json!(false);
+                }
+                Ok(v)
             }
             "device.hibernate" => {
                 let p: DeviceParams = parse_params(params)?;

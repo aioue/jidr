@@ -177,6 +177,16 @@ impl BootStage {
     }
 }
 
+/// How [`Backend::stop`] ended the instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// It shut down by itself, in time.
+    Clean,
+    /// It was killed, or ran into its own kill timer: a quick-boot save it
+    /// was writing may be unfinished.
+    CutShort,
+}
+
 /// A running emulator instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct InstanceInfo {
@@ -229,7 +239,7 @@ pub trait Backend: Send + Sync + std::fmt::Debug {
 
     /// Shuts the device down gracefully (saving the quick-boot snapshot when
     /// it was launched with `snapshot_save`), killing it if it hangs.
-    async fn stop(&self, instance: &InstanceInfo) -> JidrResult<()>;
+    async fn stop(&self, instance: &InstanceInfo) -> JidrResult<StopOutcome>;
 
     /// True if the instance's process is still running.
     async fn is_alive(&self, instance: &InstanceInfo) -> bool;
