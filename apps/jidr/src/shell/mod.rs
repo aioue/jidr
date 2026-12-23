@@ -514,7 +514,7 @@ impl Session {
         argv.extend(words);
         let cli = match Cli::try_parse_from(&argv) {
             Ok(cli) => cli,
-            Err(e) => return self.clap_error(&e, argv.iter().any(|a| a == "--json")),
+            Err(e) => return self.clap_error(&e, crate::wants_json(&argv)),
         };
         let out = Out {
             json: cli.json,
@@ -533,13 +533,7 @@ impl Session {
                 )));
             }
             Cmd::Completions { shell } => {
-                use clap::CommandFactory;
-                clap_complete::generate(
-                    *shell,
-                    &mut Cli::command(),
-                    "jidr",
-                    &mut std::io::stdout(),
-                );
+                crate::output::completions(*shell);
                 return Ok(Flow::Next);
             }
             Cmd::Call { method, params } => {
@@ -598,9 +592,7 @@ impl Session {
             return Ok(Flow::Next);
         }
         if json {
-            let msg = e.render().to_string();
-            let msg = msg.trim().trim_start_matches("error: ");
-            return Err(Out { json, quiet: false }.err(&JidrError::usage(msg)));
+            return Err(Out { json, quiet: false }.err(&crate::usage_error(e)));
         }
         let _ = e.print();
         Err(ErrorCode::Usage.exit_code())

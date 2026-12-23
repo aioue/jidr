@@ -62,10 +62,14 @@ pub async fn run_command(c: &Client, out: Out, params: StreamOpenParams) -> Jidr
         match reader.next().await? {
             StreamEvent::Data(bytes) if out.json => collected.extend_from_slice(&bytes),
             StreamEvent::Data(bytes) => {
-                if stdout.write_all(&bytes).await.is_err() {
-                    return Err(JidrError::unexpected("can't write to stdout"));
+                let written = stdout.write_all(&bytes).await;
+                match written.and(stdout.flush().await) {
+                    Ok(()) => {}
+                    // Nobody reads any more (`| head`), and the command may
+                    // never end: stop here, without its exit code.
+                    Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+                    Err(_) => return Err(JidrError::unexpected("can't write to stdout")),
                 }
-                let _ = stdout.flush().await;
             }
             StreamEvent::Close(close) => {
                 // Ended by the daemon on an error, with no command status.
@@ -285,11 +289,17 @@ mod unix {
             loop {
                 match reader.next().await? {
                     StreamEvent::Data(bytes) => {
-                        stdout
-                            .write_all(&bytes)
-                            .await
-                            .map_err(|e| JidrError::unexpected(format!("writing stdout: {e}")))?;
-                        let _ = stdout.flush().await;
+                        let written = stdout.write_all(&bytes).await;
+                        match written.and(stdout.flush().await) {
+                            Ok(()) => {}
+                            // Nobody reads any more (`| head`): end quietly.
+                            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                                return Ok(ClosePayload::default());
+                            }
+                            Err(e) => {
+                                return Err(JidrError::unexpected(format!("writing stdout: {e}")));
+                            }
+                        }
                     }
                     StreamEvent::Close(close) => return Ok(close),
                 }

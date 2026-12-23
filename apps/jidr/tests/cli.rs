@@ -232,3 +232,60 @@ fn pool_base_budget_and_hibernate() {
     let s = e.ok(&["device", "start", "Src"]);
     assert_eq!(s[0]["status"]["state"], "running");
 }
+
+#[test]
+fn a_closed_stdout_ends_quietly() {
+    let e = Env::new();
+    e.ok(&["device", "create", "P", "--image", "35"]);
+    e.ok(&["device", "start", "P"]);
+    for (args, code) in [
+        (&["logcat", "P", "-n", "5"][..], 0),
+        (&["--json", "device", "list"], 0),
+        // A follow loop ends at its first line.
+        (&["logcat", "P", "--follow"], 0),
+        (&["--json", "logcat", "P", "--follow"], 0),
+        (&["completions", "bash"], 0),
+        (&["--help"], 0),
+        // A failure keeps its exit code.
+        (&["--json", "device", "start", "nope"], 3),
+        (&["--json", "jobs", "wait"], 2),
+    ] {
+        let o = e.jidr_closed_stdout(args);
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(code), "{args:?}: {stderr}");
+        assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn a_usage_error_with_json_is_a_json_document() {
+    let e = Env::new();
+    let err = e.fail(&["jobs", "wait"], 2);
+    assert_eq!(err["code"], "usage", "{err}");
+    assert!(err["message"].as_str().unwrap().contains("<JOB>"), "{err}");
+    // `--json` after the subcommand counts too.
+    let o = e.jidr(&["device", "list", "--nope", "--json"]);
+    assert_eq!(o.status.code(), Some(2));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["ok"], false, "{v}");
+    // Without it, and behind `--`, clap's own message on stderr.
+    for args in [
+        &["jobs", "wait"][..],
+        &["jobs", "wait", "--", "a", "--json"],
+    ] {
+        let o = e.jidr(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(o.stdout.is_empty(), "{args:?}: {o:?}");
+    }
+    // Help and the version stay text.
+    for flag in ["--help", "--version"] {
+        let o = e.jidr(&["--json", flag]);
+        assert_eq!(o.status.code(), Some(0), "{flag}");
+        assert!(!o.stdout.starts_with(b"{"), "{flag}");
+    }
+    // A `jidr shell` line answers the same way.
+    let o = e.jidr_stdin(&["--json", "shell"], "jobs wait\n");
+    assert_eq!(o.status.code(), Some(2));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["error"], err);
+}

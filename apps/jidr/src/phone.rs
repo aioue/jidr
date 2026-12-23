@@ -119,10 +119,14 @@ pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
                     _ = tokio::signal::ctrl_c() => break,
                     ev = rx.recv() => match ev {
                         Ok(ev) if ev.topic == "logcat" => {
-                            if out.json {
-                                println!("{}", json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }));
+                            let open = if out.json {
+                                output::line(json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }))
                             } else {
-                                println!("{}", ev.data["line"].as_str().unwrap_or_default());
+                                output::line(ev.data["line"].as_str().unwrap_or_default())
+                            };
+                            // Nobody reads any more (`| head`).
+                            if !open {
+                                break;
                             }
                         }
                         Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}

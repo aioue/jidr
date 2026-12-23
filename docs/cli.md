@@ -430,6 +430,8 @@ Every command prints exactly one JSON line (`logcat -f` prints one per log line;
 {"jidr_json": 1, "ok": false, "error": {"code": "not_found", "exit_code": 3, "message": "no device named \"x\"", "data": null}}
 ```
 
+A command line `jidr` can't parse is one of these too when `--json` is among its arguments (before any `--`): `code` `usage`, exit 2, with the parser's message. `--help` and `--version` stay text.
+
 `jidr_json` is the envelope version; it changes only on breaking changes (see the changelog below). `result` is the protocol result of the underlying command (docs/control-protocol.md), except for `remote …` and `device list --all-hosts`, described under [Remote hosts](#remote-hosts). Commands that act on several devices (`device start|stop|delete`) return an array.
 
 ## Exit codes
@@ -446,6 +448,8 @@ Every command prints exactly one JSON line (`logcat -f` prints one per log line;
 | 7 | Root failed |
 | 8 | Daemon stale: a daemon of another version is running (use `--restart-stale`); on a remote host, a different protocol or a server without a command (upgrade the older side, `error.data.remote` is `true`) |
 | 9 | Resource exhausted: starting would go past the host RAM budget (`error.data.devices` lists what uses it; see `jidr budget`) |
+
+**Closed stdout.** When whatever reads stdout goes away (`jidr logcat Phone | head -1`), `jidr` stops writing without a message. It is not an error: the command still does its work and exits with its own code, so 0 when it succeeded. `logcat -f` and a remote host's shell end at their next output, with 0 (a remote command's own exit code is then not known). Any other failure to write stdout (a full disk) is reported on stderr and is not exit 0.
 
 ## Environment
 

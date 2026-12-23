@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::{CommandFactory, Parser};
+use clap::Parser;
 use cli::{
     AudioCmd, BaseCmd, CacheCmd, CertCmd, Cli, ClientsCmd, Cmd, DaemonCmd, DeviceCmd, FingerCmd,
     GamepadCmd, GpsCmd, Hardware, ImageCmd, InputCmd, JobsCmd, ModuleCmd, NetworkCmd, PoolCmd,
@@ -33,7 +33,19 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // `--json` answers a usage error in JSON too; help and --version
+        // (exit 0) stay as clap prints them.
+        Err(e) if e.exit_code() != 0 && wants_json(std::env::args_os().skip(1)) => {
+            let out = Out {
+                json: true,
+                quiet: false,
+            };
+            return ExitCode::from(out.err(&usage_error(&e)));
+        }
+        Err(e) => e.exit(),
+    };
     let out = Out {
         json: cli.json,
         quiet: cli.quiet,
@@ -44,7 +56,7 @@ fn main() -> ExitCode {
     }
     let code = match &cli.cmd {
         Cmd::Completions { shell } => {
-            clap_complete::generate(*shell, &mut Cli::command(), "jidr", &mut std::io::stdout());
+            output::completions(*shell);
             0
         }
         Cmd::Daemon {
@@ -67,7 +79,25 @@ fn main() -> ExitCode {
             Err(e) => out.err(&JidrError::unexpected(format!("tokio runtime: {e}"))),
         },
     };
-    ExitCode::from(code)
+    ExitCode::from(if code == 0 && output::write_failed() {
+        1
+    } else {
+        code
+    })
+}
+
+/// Whether `--json` is among a command line's arguments, for a line clap
+/// refused. What follows `--` belongs to the command, not to `jidr`.
+pub(crate) fn wants_json<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> bool {
+    args.into_iter()
+        .take_while(|a| a.as_ref() != "--")
+        .any(|a| a.as_ref() == "--json")
+}
+
+/// clap's refusal of a command line, as a usage error.
+pub(crate) fn usage_error(e: &clap::Error) -> JidrError {
+    let msg = e.render().to_string();
+    JidrError::usage(msg.trim().trim_start_matches("error: "))
 }
 
 fn interactive(out: Out) -> bool {
@@ -1403,10 +1433,14 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                         _ = tokio::signal::ctrl_c() => break,
                         ev = rx.recv() => match ev {
                             Ok(ev) if ev.topic == "logcat" => {
-                                if out.json {
-                                    println!("{}", json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }));
+                                let open = if out.json {
+                                    output::line(json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }))
                                 } else {
-                                    println!("{}", ev.data["line"].as_str().unwrap_or_default());
+                                    output::line(ev.data["line"].as_str().unwrap_or_default())
+                                };
+                                // Nobody reads any more (`| head`).
+                                if !open {
+                                    break;
                                 }
                             }
                             Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}

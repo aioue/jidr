@@ -82,6 +82,27 @@ impl Env {
         c
     }
 
+    /// Runs `jidr <args>` with a stdout nobody reads, as after `| head`: a
+    /// pipe whose read end is closed before `jidr` starts.
+    pub fn jidr_closed_stdout(&self, args: &[&str]) -> std::process::Output {
+        let c = self.command(args);
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut std = std::process::Command::new(c.get_program());
+        std.args(c.get_args()).stdout(writer);
+        for (k, v) in c.get_envs() {
+            match v {
+                Some(v) => std.env(k, v),
+                None => std.env_remove(k),
+            };
+        }
+        std.stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+            .wait_with_output()
+            .unwrap()
+    }
+
     /// Runs `jidr <args>` with `stdin` piped in (`jidr shell` reads it as a script).
     pub fn jidr_stdin(&self, args: &[&str], stdin: &str) -> std::process::Output {
         self.command(args).write_stdin(stdin).output().unwrap()

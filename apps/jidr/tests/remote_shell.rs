@@ -262,3 +262,18 @@ fn a_device_shell_on_a_stopped_device_is_not_found() {
     let o = rig.run(&["--json", "device", "shell", "mini/Pixel", "id"], "");
     assert_eq!(o.status.code(), Some(3));
 }
+
+#[test]
+fn a_hosts_shell_ends_quietly_when_stdout_is_closed() {
+    let rig = rig(0);
+    let phone = format!("mini/{PHONE}");
+    // A command's output, then an interactive shell's (its stdin a pipe).
+    for args in [
+        &["device", "shell", "mini/Pixel", "echo", "hi"][..],
+        &["phone", "shell", &phone],
+    ] {
+        let o = rig.client.jidr_closed_stdout(args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {o:?}");
+        assert!(o.stderr.is_empty(), "{args:?}: {o:?}");
+    }
+}

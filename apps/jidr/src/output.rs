@@ -4,9 +4,51 @@ use std::io::{IsTerminal, Write};
 
 use jidr_core::{JidrError, Job, display_path};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Version of the `--json` envelope. Bump on breaking changes (docs/cli.md).
 pub const JSON_VERSION: u32 = 1;
+
+/// A write to stdout failed for another reason than a closed pipe.
+static WRITE_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Writes to stdout; everything the CLI prints there goes through this or
+/// [`line`], because `println!` panics when stdout is closed (`jidr … | head`).
+/// `false` once it can't be written, so a loop can end. A closed pipe says
+/// nothing; any other failure is reported and makes [`write_failed`] true.
+pub fn write(bytes: &[u8]) -> bool {
+    let mut stdout = std::io::stdout().lock();
+    match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
+        Ok(()) => true,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::BrokenPipe
+                && !WRITE_FAILED.swap(true, Ordering::Relaxed)
+            {
+                let _ = writeln!(std::io::stderr(), "error: can't write to stdout: {e}");
+            }
+            false
+        }
+    }
+}
+
+/// [`write`] with a newline.
+pub fn line(text: impl std::fmt::Display) -> bool {
+    write(format!("{text}\n").as_bytes())
+}
+
+/// Whether output was lost (not to a closed pipe): the exit code can't be 0.
+pub fn write_failed() -> bool {
+    WRITE_FAILED.load(Ordering::Relaxed)
+}
+
+/// The shell completion script. Built in memory first: `clap_complete` panics
+/// when its writer fails.
+pub fn completions(shell: clap_complete::Shell) {
+    use clap::CommandFactory;
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut crate::cli::Cli::command(), "jidr", &mut script);
+    write(&script);
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Out {
@@ -19,7 +61,7 @@ impl Out {
     pub fn ok(&self, result: &Value, human: impl FnOnce(&Value) -> String) {
         let text = self.result(result, human);
         if !text.is_empty() {
-            println!("{}", text.trim_end());
+            line(text.trim_end());
         }
     }
 
@@ -35,9 +77,8 @@ impl Out {
     /// Prints an error (to stdout as JSON, else stderr) and returns its exit code.
     pub fn err(&self, e: &JidrError) -> u8 {
         if self.json {
-            println!(
-                "{}",
-                json!({ "jidr_json": JSON_VERSION, "ok": false, "error": { "code": e.code, "exit_code": e.code.exit_code(), "message": e.message, "data": e.data } })
+            line(
+                json!({ "jidr_json": JSON_VERSION, "ok": false, "error": { "code": e.code, "exit_code": e.code.exit_code(), "message": e.message, "data": e.data } }),
             );
         } else {
             let mut stderr = std::io::stderr().lock();
