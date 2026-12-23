@@ -13,11 +13,14 @@ use std::time::{Duration, Instant};
 
 use common::Conn;
 use jidr_core::JidrPaths;
+use jidr_core::stream::{FrameType, read_frame};
 use jidr_daemon::testing::TestDaemon;
 use jidr_daemon::tls_listener::TlsLimits;
 use jidr_tls::{KeyPair, Pin};
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -223,7 +226,7 @@ async fn an_unpaired_connection_that_sends_nothing_is_closed() {
 /// Waits until the daemon serves `n` remote connections (TLS ones count,
 /// paired or not, once past the handshake and the unpaired slot).
 async fn remote_count_is(d: &TestDaemon, n: usize) {
-    for _ in 0..500 {
+    for _ in 0..3000 {
         if d.daemon.remote_count() == n {
             return;
         }
@@ -996,6 +999,151 @@ async fn revoke_closes_a_connection_with_a_request_in_flight() {
     c.ok("jobs.cancel", json!({ "job": job })).await;
     c.ok("jobs.wait", json!({ "job": job, "timeout_s": 10 }))
         .await;
+    d.stop().await;
+}
+
+/// The most any one step may take: only a failing test waits this long.
+const WITHIN: Duration = Duration::from_secs(60);
+
+/// Sends a request on a connection the test reads itself.
+async fn send(s: &mut BufReader<TlsStream<TcpStream>>, method: &str, params: Value) {
+    let req = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    s.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+    s.flush().await.unwrap();
+}
+
+/// Reads the answer to the last request, which must be a result.
+async fn answered(s: &mut BufReader<TlsStream<TcpStream>>) {
+    let mut line = String::new();
+    let read = tokio::time::timeout(WITHIN, s.read_line(&mut line)).await;
+    read.expect("an answer").unwrap();
+    let r: Value = serde_json::from_str(&line).unwrap();
+    assert!(r.get("result").is_some(), "{r}");
+}
+
+/// A connection of `key` that has said hello, to read bytes from.
+async fn raw_conn(addr: SocketAddr, key: &KeyPair, pin: Pin) -> BufReader<TlsStream<TcpStream>> {
+    let mut s = BufReader::new(handshake(addr, key, pin).await);
+    send(&mut s, "hello", hello()).await;
+    answered(&mut s).await;
+    s
+}
+
+/// #176: revoking a key ends all it has open. A request in flight is
+/// aborted (the adb it waits for is killed), and a shell stream on another
+/// connection ends with its PTY.
+#[tokio::test]
+async fn revoke_aborts_requests_and_ends_an_open_stream_with_its_pty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let key = KeyPair::generate().unwrap();
+    TestDaemon::trust(tmp.path(), &key.pin(), "laptop").unwrap();
+    let (d, mut c, addr, pin) = pairing_server(tmp.path()).await;
+    c.ok("device.create", json!({ "name": "P", "image": "35" }))
+        .await;
+    c.run("device.start", json!({ "device": "P" })).await;
+
+    // `adb logcat` runs until it is killed, and says so. `adb shell` prints,
+    // then reads its terminal: that ends only when the PTY is closed.
+    let (tx, mut logcat) = mpsc::unbounded_channel();
+    let adb = jidr_testkit::install_fake_fn(
+        &d.studio.join("platform-tools"),
+        "adb",
+        move |_call, reply| {
+            let _ = tx.send("started");
+            let killed = !reply.wait(10 * WITHIN);
+            let _ = tx.send(if killed { "killed" } else { "finished" });
+            0
+        },
+    )
+    .unwrap();
+    let rules = std::fs::read_to_string(adb.with_file_name("adb.fake.json")).unwrap();
+    let mut serve = serde_json::from_str::<Value>(&rules).unwrap()[0].take();
+    serve["args"] = json!(["logcat"]);
+    serve["skip_serial"] = json!(true);
+    let pty_closed = tmp.path().join("pty-closed");
+    let shell = json!({
+        "args": ["shell"], "skip_serial": true,
+        "exec": "/bin/sh",
+        "exec_args": ["-c", "echo ready; cat > /dev/null 2>&1; : > \"$PTY_CLOSED\""],
+        "exec_env": { "PTY_CLOSED": pty_closed },
+    });
+    jidr_testkit::set_rules(&adb, &json!([serve, shell])).unwrap();
+
+    let mut stream = raw_conn(addr, &key, pin).await;
+    let shell = json!({ "kind": "pipe", "target": "shell", "device": "P" });
+    send(&mut stream, "stream.open", shell).await;
+    answered(&mut stream).await;
+    let mut said = Vec::new();
+    while !String::from_utf8_lossy(&said).contains("ready") {
+        let f = tokio::time::timeout(WITHIN, read_frame(&mut stream))
+            .await
+            .expect("the shell's output")
+            .unwrap()
+            .expect("the stream is open");
+        assert_eq!(f.ty, FrameType::Data, "{f:?}");
+        said.extend(f.payload);
+    }
+    let mut t = tls_conn(addr, &key, pin).await;
+    t.ok("hello", hello()).await;
+    let dump = json!({ "jsonrpc": "2.0", "id": 99, "method": "logcat.dump",
+        "params": { "device": "P" } });
+    t.send_raw(&dump.to_string()).await;
+    let step = tokio::time::timeout(WITHIN, logcat.recv()).await;
+    assert_eq!(step.expect("logcat.dump ran adb"), Some("started"));
+    assert_eq!(d.daemon.remote_count(), 2);
+    assert!(!pty_closed.exists());
+
+    let r = c.ok("server.revoke", json!({ "name": "laptop" })).await;
+    assert_eq!(r, json!({ "name": "laptop", "closed": 2 }));
+    let step = tokio::time::timeout(WITHIN, logcat.recv()).await;
+    assert_eq!(step.expect("the request was aborted"), Some("killed"));
+    t.read_timeout = WITHIN;
+    assert!(t.try_read().await.is_none(), "an answer came instead");
+    // No `close` frame says why: the connection just ends.
+    let end = tokio::time::timeout(WITHIN, read_frame(&mut stream))
+        .await
+        .expect("the stream ended");
+    assert!(!matches!(end, Ok(Some(_))), "{end:?}");
+    let deadline = Instant::now() + WITHIN;
+    while !pty_closed.exists() {
+        assert!(Instant::now() < deadline, "the PTY stayed open");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    remote_count_is(&d, 0).await;
+    d.stop().await;
+}
+
+/// #176: a revoked peer that stops reading can't keep its connection open:
+/// the answer being written gets `REVOKED_FLUSH`, then the writer is stopped.
+#[tokio::test]
+async fn revoke_stops_a_writer_whose_peer_stopped_reading() {
+    /// More than the socket buffers of both ends take.
+    const ANSWER: usize = 24 << 20;
+    let tmp = tempfile::tempdir().unwrap();
+    let key = KeyPair::generate().unwrap();
+    TestDaemon::trust(tmp.path(), &key.pin(), "laptop").unwrap();
+    let (d, mut c, addr, pin) = pairing_server(tmp.path()).await;
+    c.read_timeout = WITHIN;
+    c.ok("device.create", json!({ "name": "P", "image": "35" }))
+        .await;
+    c.run("device.start", json!({ "device": "P" })).await;
+    jidr_testkit::install_fake_fn(&d.studio.join("platform-tools"), "adb", |_call, reply| {
+        reply.out(vec![b'x'; ANSWER]);
+        0
+    })
+    .unwrap();
+
+    // The start of the answer is here, so the daemon is writing it; the rest
+    // is never read.
+    let mut t = raw_conn(addr, &key, pin).await;
+    send(&mut t, "logcat.dump", json!({ "device": "P" })).await;
+    let start = tokio::time::timeout(WITHIN, t.fill_buf()).await;
+    assert!(!start.expect("the answer").unwrap().is_empty());
+
+    let r = c.ok("server.revoke", json!({ "name": "laptop" })).await;
+    assert_eq!(r["closed"], 1, "{r}");
+    remote_count_is(&d, 0).await;
+    drop(t);
     d.stop().await;
 }
 

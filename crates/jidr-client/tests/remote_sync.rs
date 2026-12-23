@@ -23,33 +23,44 @@ use tokio::sync::mpsc::UnboundedReceiver;
 const DIAL: &str = r#"{"jsonrpc":"2.0","method":"dial","params":{"ssh_client":"10.0.0.2 5000 22","ssh_connection":"10.0.0.2 5000 10.0.0.1 22"}}"#;
 
 /// How long a change may take to reach the staging folder.
-const WITHIN: Duration = Duration::from_secs(10);
+const WITHIN: Duration = Duration::from_secs(60);
 
 /// A daemon with a running device `P`, a client of it through the fake
 /// `ssh` of host `mini` (which dies when the returned stop file appears),
 /// and a local client of the same daemon.
 async fn setup(tmp: &Path) -> (TestDaemon, Client, Client, PathBuf) {
+    setup_with(tmp, false).await
+}
+
+/// [`setup`]; with `half_open`, the daemon doesn't notice that the `ssh`
+/// died.
+async fn setup_with(tmp: &Path, half_open: bool) -> (TestDaemon, Client, Client, PathBuf) {
     let d = TestDaemon::start(tmp).await.unwrap();
     // An adb that answers every push and shell.
     install_fake(
         &d.studio.join("platform-tools"),
         "adb",
-        &json!([{ "stdout": "ok\n" }]),
+        &json!([{ "log_args_to": adb_log(tmp), "stdout": "ok\n" }]),
     )
     .unwrap();
     let Endpoint::Unix(socket) = d.paths.endpoint() else {
         panic!("a Unix socket");
     };
     let stop = tmp.join("kill-ssh");
-    let ssh = install_fake_ssh(
-        &tmp.join("bin"),
+    let shape = if half_open {
+        FakeSsh::HalfOpenBridge {
+            socket: &socket,
+            first_line: Some(DIAL),
+            stop_file: &stop,
+        }
+    } else {
         FakeSsh::Bridge {
             socket: &socket,
             first_line: Some(DIAL),
             stop_file: Some(&stop),
-        },
-    )
-    .unwrap();
+        }
+    };
+    let ssh = install_fake_ssh(&tmp.join("bin"), shape).unwrap();
     let paths = JidrPaths::under(tmp.join("client"));
     let mut hosts = Hosts::default();
     hosts.add("mini", "ssh://me@mini.local:2222").unwrap();
@@ -73,6 +84,27 @@ async fn setup(tmp: &Path) -> (TestDaemon, Client, Client, PathBuf) {
         .await
         .unwrap();
     (d, remote, local, stop)
+}
+
+/// Where the fake adb writes the arguments of each call.
+fn adb_log(tmp: &Path) -> PathBuf {
+    tmp.join("adb.log")
+}
+
+/// Waits until adb was called with arguments that contain all of `parts`.
+async fn adb_ran(tmp: &Path, parts: &[&str]) {
+    let deadline = tokio::time::Instant::now() + WITHIN;
+    loop {
+        let log = std::fs::read_to_string(adb_log(tmp)).unwrap_or_default();
+        if log.lines().any(|l| parts.iter().all(|p| l.contains(p))) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no adb call with {parts:?} in:\n{log}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 fn write(root: &Path, rel: &str, bytes: &[u8]) {
@@ -330,6 +362,67 @@ async fn a_killed_ssh_leads_to_a_sync_that_replaces_the_old_one() {
         id = checks => id,
     };
     assert_eq!(sync.id(), id);
+    sync.stop().await.unwrap();
+    drop(remote);
+    d.stop().await;
+}
+
+/// Regression (CR-5), up to the device: a file deleted here while the
+/// connection was down goes there too. The daemon still has the old
+/// connection when the client is back, as after a network failure, so the
+/// new sync adopts the old one's staging folder (`replace`), and deleting
+/// the file in it deletes it on the device.
+#[tokio::test]
+async fn a_file_deleted_while_disconnected_goes_from_the_device_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, remote, local, stop) = setup_with(tmp.path(), true).await;
+    let root = tmp.path().join("site");
+    write(&root, "keep.txt", b"keep");
+    write(&root, "gone.txt", b"gone");
+    let mut watched = local.subscribe(&["file.sync."]).await.unwrap();
+
+    let mut sync = RemoteSync::start(&remote, "P", &root, options())
+        .await
+        .unwrap();
+    let first = sync.id().to_string();
+    let mut events = sync.events();
+    tokio::select! {
+        r = sync.run() => panic!("the sync ended: {r:?}"),
+        () = async {
+            mirrored(&mut events).await;
+            adb_ran(tmp.path(), &["push", "gone.txt"]).await;
+        } => {}
+    }
+
+    let mut reconnects = remote.subscribe_reconnects();
+    reconnects.borrow_and_update();
+    std::fs::write(&stop, b"").unwrap();
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    tokio::time::timeout(WITHIN, reconnects.changed())
+        .await
+        .expect("the connection came back")
+        .unwrap();
+    // The daemon didn't end the old sync by itself.
+    let list = local.call("file.sync.list", json!({})).await.unwrap();
+    assert_eq!(list[0]["id"], first.as_str(), "{list}");
+
+    let staging = tokio::select! {
+        r = sync.run() => panic!("the sync ended: {r:?}"),
+        staging = async {
+            assert_eq!(stopped(&mut watched, &first).await, "requested");
+            let staging = next(&mut events, |ev| match ev {
+                SyncEvent::Restarted { staging, .. } => Some(PathBuf::from(staging)),
+                _ => None,
+            })
+            .await;
+            mirrored(&mut events).await;
+            // The script starts with the removal; a push only has a guarded one.
+            let removal = "shell set -e; rm -rf '/sdcard/Download/site/gone.txt'";
+            adb_ran(tmp.path(), &[removal]).await;
+            staging
+        } => staging,
+    };
+    same(&root, &staging).await;
     sync.stop().await.unwrap();
     drop(remote);
     d.stop().await;

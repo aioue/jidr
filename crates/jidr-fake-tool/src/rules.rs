@@ -50,6 +50,10 @@ pub struct Rule {
     /// removes it (so the next run isn't killed) and exits with `exit` if
     /// that is non-zero, else 255. A path that exists at the start counts.
     pub stop_file: Option<PathBuf>,
+    /// When `stop_file` ends the bridge, its connection to the socket stays
+    /// open, as a server's side does when the network under it goes: a
+    /// process left behind holds it until the other side closes.
+    pub half_open: bool,
     /// A program to run with inherited stdio and the caller's environment
     /// plus `exec_env`, with `exec_args` as its arguments (each `{env:X}`
     /// expanded) and without the caller's arguments. The fake exits with its
@@ -101,6 +105,7 @@ impl Rule {
                 "bridge" => r.bridge = Some(path(val, k, dir)?),
                 "bridge_first_line" => r.bridge_first_line = Some(text(val, k)?),
                 "stop_file" => r.stop_file = Some(path(val, k, dir)?),
+                "half_open" => r.half_open = flag(val, k)?,
                 "exec" => r.exec = Some(path(val, k, dir)?),
                 "exec_args" => {
                     r.exec_args = val
@@ -316,12 +321,14 @@ mod tests {
             "wait_ms": 5, "touch": "t", "stdout": "o", "stderr": "e",
             "sleep_ms": 7, "exit": 3, "serve": "127.0.0.1:1",
             "bridge": "sock", "bridge_first_line": "hi", "stop_file": "stop",
+            "half_open": true,
             "exec": "/abs/prog", "exec_args": ["daemon", "{env:X}"], "exec_env": { "A": "1" }
         }));
         assert_eq!(r.exec_args, ["daemon", "{env:X}"]);
         assert_eq!(r.arg_equals.as_deref(), Some("d"));
         assert_eq!(r.bridge, Some(PathBuf::from("/fake/sock")));
         assert_eq!(r.stop_file, Some(PathBuf::from("/fake/stop")));
+        assert!(r.half_open);
         assert_eq!(r.exec, Some(PathBuf::from("/abs/prog")));
         assert_eq!(r.exec_env.get("A").map(String::as_str), Some("1"));
         assert_eq!(r.if_exists, Some(PathBuf::from("/fake/a")));
