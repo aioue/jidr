@@ -265,6 +265,10 @@ pub struct ScreenOpen {
     pub max_height: Option<u32>,
     /// The most frames a second wanted, at most the daemon's own cap.
     pub fps: Option<u32>,
+    /// Only watch: the stream doesn't keep the device from auto-hibernating,
+    /// and the daemon closes it when it gets input. A server that predates it
+    /// refuses the open (`usage`, naming the field).
+    pub watch_only: bool,
 }
 
 impl ScreenOpen {
@@ -278,6 +282,8 @@ impl ScreenOpen {
             max_width: self.max_width,
             max_height: self.max_height,
             fps: self.fps,
+            // Only when set: an older daemon refuses the field.
+            watch_only: self.watch_only.then_some(true),
             ..Default::default()
         }
     }
@@ -444,6 +450,20 @@ impl ScreenWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A daemon that predates `watch_only` refuses the field.
+    #[test]
+    fn watch_only_is_sent_only_when_set() {
+        let sent = |watch_only| {
+            let open = ScreenOpen {
+                watch_only,
+                ..Default::default()
+            };
+            serde_json::to_value(open.params()).unwrap()
+        };
+        assert_eq!(sent(false).get("watch_only"), None);
+        assert_eq!(sent(true)["watch_only"], true);
+    }
 
     #[test]
     fn the_halves_move_to_other_tasks() {

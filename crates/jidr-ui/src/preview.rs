@@ -6,7 +6,8 @@
 //! It is on for at most one device, and only runs while its picture can be
 //! seen:
 //!
-//! - it turns off when the device stops, another device, phone or simulator
+//! - it turns off when the device stops or hibernates (watching it doesn't
+//!   keep it from auto-hibernating), another device, phone or simulator
 //!   is selected, or its stream ends or fails (the plain picture comes back,
 //!   with no error);
 //! - it pauses while a device tab or the snapshots page is open, or the
@@ -137,6 +138,8 @@ fn open(ctx: &Rc<Ctx>, id: Uuid) -> Option<Stream> {
         max_width: Some(side),
         max_height: Some(side),
         fps: Some(FPS),
+        // Looking at the Library isn't using the device: it may hibernate.
+        watch_only: true,
     };
     let session = ScreenSession::open(&bridge.handle(), client, screen, |e| {
         if let Some(c) = crate::app::ctx() {
@@ -350,6 +353,11 @@ mod tests {
         assert_eq!(t.state(), (false, 0), "a stopped device has no preview");
         set(DeviceStatus::Running);
         assert_eq!(t.state(), (false, 0), "a restart doesn't turn it on");
+        t.click();
+        t.frame(100, 220);
+        set(DeviceStatus::Hibernated);
+        assert_eq!(t.state(), (false, 0), "nor does it outlive hibernation");
+        assert!(!t.app().get_preview_has_frame());
     }
 
     #[test]

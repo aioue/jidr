@@ -193,6 +193,9 @@ pub(crate) struct Screen {
     /// The box the frames are fitted into.
     size: (u32, u32),
     fps: u32,
+    /// The client only watches: input that would reach the device closes the
+    /// stream.
+    watch_only: bool,
     /// When the stream opened: frames' `captured_ms` count from it.
     opened: Instant,
 }
@@ -214,7 +217,8 @@ pub(crate) struct ScreenInfo {
     pub(crate) width: u32,
     pub(crate) height: u32,
     /// The Jidr device, kept from auto-hibernating while the stream is open
-    /// (`None` for a phone or a simulator, which don't hibernate).
+    /// (`None` for a `watch_only` stream, which isn't activity, and for a
+    /// phone or a simulator, which don't hibernate).
     pub(crate) device: Option<Uuid>,
 }
 
@@ -230,6 +234,7 @@ impl Daemon {
             ));
         }
         let codec = pick_codec(p.codecs.as_deref())?;
+        let watch_only = p.watch_only.unwrap_or(false);
         let fps = match p.fps {
             Some(0) => return Err(JidrError::usage("fps must be at least 1")),
             fps => fps,
@@ -249,7 +254,9 @@ impl Daemon {
                     .state
                     .instance(device.id)
                     .ok_or_else(|| JidrError::not_found("device is not running; start it first"))?;
-                self.state.touch(device.id);
+                if !watch_only {
+                    self.state.touch(device.id);
+                }
                 let size = device_size(&self.state, &device).ok_or_else(|| {
                     JidrError::unexpected(format!("couldn't tell {}'s screen size", device.name))
                 })?;
@@ -260,7 +267,8 @@ impl Daemon {
                     state: self.state.clone(),
                     id: device.id,
                 };
-                (source, size, Some(device.id), capped(SCREEN_FPS_MAX))
+                let active = (!watch_only).then_some(device.id);
+                (source, size, active, capped(SCREEN_FPS_MAX))
             }
             TARGET_PHYSICAL => {
                 let commands = self
@@ -302,6 +310,7 @@ impl Daemon {
                 shown,
                 size,
                 fps,
+                watch_only,
                 opened: Instant::now(),
             },
             ScreenInfo {
@@ -369,6 +378,7 @@ pub(super) async fn serve<R: AsyncRead + Unpin>(
         shown,
         size,
         fps,
+        watch_only,
         opened,
     } = screen;
     // The newest frame the client has acknowledged (frames start at 1).
@@ -389,6 +399,9 @@ pub(super) async fn serve<R: AsyncRead + Unpin>(
                                 }
                                 newer
                             });
+                        }
+                        Ok(event) if watch_only && is_input(&event) => {
+                            return End::Invalid("this stream is watch-only".into());
                         }
                         Ok(event) => {
                             // A full queue (the device stalled) drops a
@@ -610,6 +623,18 @@ fn input_event(frame: &Frame) -> Result<InputEvent, String> {
         .map_err(|e| format!("bad input event: {e}"))?;
     event.check().map_err(|e| e.message)?;
     Ok(event)
+}
+
+/// Whether an event is meant for the device, which a `watch_only` stream
+/// refuses. The others only steer the stream, or are unknown and ignored.
+fn is_input(event: &InputEvent) -> bool {
+    match event {
+        InputEvent::Touch { .. }
+        | InputEvent::Key { .. }
+        | InputEvent::Text { .. }
+        | InputEvent::Wheel { .. } => true,
+        InputEvent::Ack { .. } | InputEvent::Keyframe {} | InputEvent::Unknown => false,
+    }
 }
 
 /// What a checked input event does on the device, `None` for nothing.

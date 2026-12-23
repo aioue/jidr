@@ -343,6 +343,7 @@ mod tests {
             max_width: Some(64),
             max_height: Some(64),
             fps: Some(30),
+            watch_only: true,
         };
         let session = ScreenSession::start(rt.handle(), client.clone(), screen, shared);
         let next = || {
