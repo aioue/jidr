@@ -47,7 +47,7 @@ fn answer(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
                 reply.err(format!("adb: failed to install {apk}: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package signatures do not match]\n"));
                 return 1;
             }
-            if a1.contains("needs-splits") {
+            if call.rest().iter().any(|a| a.contains("needs-splits")) {
                 reply.err(format!("adb: failed to install {apk}: Failure [INSTALL_FAILED_MISSING_SPLIT: Missing split for com.example]\n"));
                 return 1;
             }
@@ -166,6 +166,18 @@ async fn install_success_and_signature_mismatch() {
     let data = err.data.unwrap();
     assert_eq!(data["reason"], "INSTALL_FAILED_UPDATE_INCOMPATIBLE");
     assert_eq!(data["signature_mismatch"], true);
+    assert_eq!(data["detail"], "Existing package signatures do not match");
+    assert!(
+        err.message.contains("signatures do not match"),
+        "{}",
+        err.message
+    );
+    // Not replacing must say so: Android replaces by default.
+    assert!(
+        calls(dir.path())
+            .iter()
+            .any(|c| c.ends_with("install -R /tmp/bad-sig.apk"))
+    );
     dev.uninstall("com.example").await.unwrap();
 }
 

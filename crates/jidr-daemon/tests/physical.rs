@@ -262,6 +262,11 @@ async fn screenshots_input_files_logcat_shell_and_reboot_go_through_adb() {
         json!({ "device": d, "apk": apk, "splits": [apk] }),
     )
     .await;
+    c.ok(
+        "physical.install",
+        json!({ "device": d, "apk": apk, "replace": false }),
+    )
+    .await;
     let pushed = c
         .ok("physical.push", json!({ "device": d, "local": apk }))
         .await;
@@ -296,6 +301,9 @@ async fn screenshots_input_files_logcat_shell_and_reboot_go_through_adb() {
         "-s R5CT1234ABC shell input keyevent 4",
         "-s R5CT1234ABC shell input text 'hi%sthere'",
         "-s R5CT1234ABC install -r",
+        // An omitted `replace` still replaces; only `false` refuses to.
+        "-s R5CT1234ABC install-multiple -r",
+        "-s R5CT1234ABC install -R",
         "-s R5CT1234ABC push",
         "-s R5CT1234ABC pull /sdcard/Download/jidr-test/a.txt",
         "-s R5CT1234ABC logcat -d -t 50",

@@ -54,7 +54,8 @@ pub struct DeviceEntry {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InstallOptions {
-    /// `-r`: replace an installed app.
+    /// `-r`: replace an installed app. When false, `-R` refuses to: Android
+    /// replaces by default, so leaving `-r` out isn't enough.
     pub replace: bool,
     /// `-g`: grant all runtime permissions.
     pub grant_permissions: bool,
@@ -69,6 +70,9 @@ pub struct InstallFailure {
     pub reason: String,
     /// True when uninstalling the existing app would let the install succeed.
     pub signature_mismatch: bool,
+    /// Android's explanation after the code, when it gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 impl Adb {
@@ -385,9 +389,7 @@ impl Adb {
         } else {
             "install-multiple"
         }];
-        if opts.replace {
-            args.push("-r");
-        }
+        args.push(if opts.replace { "-r" } else { "-R" });
         if opts.grant_permissions {
             args.push("-g");
         }
@@ -407,8 +409,12 @@ impl Adb {
                 } else {
                     ""
                 };
+                let detail = f
+                    .detail
+                    .as_ref()
+                    .map_or(String::new(), |d| format!(": {d}"));
                 Err(
-                    JidrError::sdk(format!("install failed: {}{help}", f.reason))
+                    JidrError::sdk(format!("install failed: {}{detail}{help}", f.reason))
                         .with_data(serde_json::to_value(&f).unwrap_or_default()),
                 )
             }
@@ -678,9 +684,17 @@ pub fn parse_install_failure(text: &str) -> Option<InstallFailure> {
         reason.as_str(),
         "INSTALL_FAILED_UPDATE_INCOMPATIBLE" | "INSTALL_FAILED_SHARED_USER_INCOMPATIBLE"
     );
+    // `Failure [REASON: explanation]`: the explanation may hold brackets or
+    // span lines, so it ends at the last `]`.
+    let detail = text
+        .split_once(&format!("{reason}:"))
+        .map(|(_, rest)| rest.rsplit_once(']').map_or(rest, |(d, _)| d).trim())
+        .filter(|d| !d.is_empty())
+        .map(str::to_string);
     Some(InstallFailure {
         reason,
         signature_mismatch,
+        detail,
     })
 }
 
@@ -758,8 +772,18 @@ mod tests {
         .unwrap();
         assert_eq!(f.reason, "INSTALL_FAILED_UPDATE_INCOMPATIBLE");
         assert!(f.signature_mismatch);
+        assert_eq!(
+            f.detail.as_deref(),
+            Some("Existing package com.x signatures do not match")
+        );
+        let f = parse_install_failure(
+            "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: no certificates [x] in base.apk]\n\n",
+        )
+        .unwrap();
+        assert_eq!(f.detail.as_deref(), Some("no certificates [x] in base.apk"));
         let f = parse_install_failure("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]").unwrap();
         assert!(!f.signature_mismatch);
+        assert_eq!(f.detail, None);
         assert!(parse_install_failure("Success").is_none());
     }
 }

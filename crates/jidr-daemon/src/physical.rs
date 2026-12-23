@@ -87,8 +87,9 @@ pub struct InstallParams {
     /// Paths of the app's split APKs, installed together with `apk`.
     #[serde(default)]
     pub splits: Vec<PathBuf>,
-    /// Replace an installed app (`-r`).
-    #[serde(default)]
+    /// Replace an installed app (`-r`); `false` refuses to (`-R`).
+    // Defaults to true: an omitted value has always replaced, as Android does.
+    #[serde(default = "yes")]
     pub replace: bool,
     /// Grant runtime permissions (`-g`).
     #[serde(default)]
@@ -96,6 +97,10 @@ pub struct InstallParams {
     /// Allow a version downgrade (`-d`).
     #[serde(default)]
     pub downgrade: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

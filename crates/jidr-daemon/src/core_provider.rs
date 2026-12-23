@@ -318,7 +318,7 @@ pub struct InstallParams {
     /// Paths of the app's split APKs, installed together with `apk`.
     #[serde(default)]
     pub splits: Vec<PathBuf>,
-    /// Replace an installed app (`-r`).
+    /// Replace an installed app (`-r`); `false` refuses to (`-R`).
     #[serde(default = "yes")]
     pub replace: bool,
     /// Grant runtime permissions (`-g`).

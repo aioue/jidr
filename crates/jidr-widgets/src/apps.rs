@@ -121,6 +121,19 @@ async fn launch(t: &Target, package: &str) -> JidrResult<bool> {
             ))
             .await?;
         if code != 0 || out.contains("No activities found") || out.contains("monkey aborted") {
+            // `pm path` prints nothing for a package that isn't installed.
+            if adb
+                .shell_status(&format!("pm path {package}"))
+                .await?
+                .1
+                .trim()
+                .is_empty()
+            {
+                return Err(JidrError::not_found(format!(
+                    "{package} is not installed on {}",
+                    t.device.name
+                )));
+            }
             return Err(JidrError::not_found(format!(
                 "{package} has no launcher activity on {}",
                 t.device.name
