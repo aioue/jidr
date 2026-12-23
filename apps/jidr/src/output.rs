@@ -35,10 +35,16 @@ impl Out {
     /// Prints an error (to stdout as JSON, else stderr) and returns its exit code.
     pub fn err(&self, e: &JidrError) -> u8 {
         if self.json {
-            println!(
-                "{}",
-                json!({ "jidr_json": JSON_VERSION, "ok": false, "error": { "code": e.code, "exit_code": e.code.exit_code(), "message": e.message, "data": e.data } })
-            );
+            // A failed shell command's result goes beside the error.
+            let mut data = e.data.clone();
+            let result = data
+                .as_mut()
+                .and_then(|d| d.as_object_mut()?.remove("result"));
+            let mut doc = json!({ "jidr_json": JSON_VERSION, "ok": false, "error": { "code": e.code, "exit_code": e.code.exit_code(), "message": e.message, "data": data } });
+            if let Some(r) = result {
+                doc["result"] = r;
+            }
+            println!("{doc}");
         } else {
             let mut stderr = std::io::stderr().lock();
             let _ = writeln!(stderr, "error: {}", e.message);

@@ -198,9 +198,12 @@ fn device_shell_and_phone_shell_print_the_same_json_and_the_same_failure() {
     let want = json!({ "stdout": "phone says hi\n", "stderr": "", "exit_code": 5 });
     assert_eq!(device[0]["result"], want, "{device:?}");
     assert_eq!(phone[0]["result"], want, "{phone:?}");
-    assert_eq!(device[1]["error"]["code"], "unexpected", "{device:?}");
-    assert_eq!(device[1]["error"]["data"], json!({ "exit_code": 5 }));
-    assert_eq!(device[1]["error"]["data"], phone[1]["error"]["data"]);
+    // One document each: the error and the result together.
+    assert_eq!((device.len(), phone.len()), (1, 1), "{device:?} {phone:?}");
+    assert_eq!(device[0]["ok"], false, "{device:?}");
+    assert_eq!(device[0]["error"]["code"], "unexpected", "{device:?}");
+    assert_eq!(device[0]["error"]["data"], json!({ "exit_code": 5 }));
+    assert_eq!(device[0]["error"]["data"], phone[0]["error"]["data"]);
 }
 
 #[test]

@@ -62,6 +62,12 @@ fn a_local_device_shell_command_runs_the_daemons_adb_and_prints_like_phone_shell
 #[test]
 fn a_failing_local_device_shell_command_is_exit_one_with_its_code_in_the_details() {
     let (env, _, _) = rig(4);
+    let o = env.jidr(&["--json", "device", "shell", "Pixel", "false"]);
+    let doc: serde_json::Value = serde_json::from_slice(&o.stdout).expect("one JSON document");
+    assert_eq!(
+        doc["result"],
+        json!({ "stdout": "phone says hi\n", "stderr": "", "exit_code": 4 })
+    );
     let e = env.fail(&["device", "shell", "Pixel", "false"], 1);
     assert_eq!(e["code"], "unexpected", "{e}");
     assert_eq!(e["data"], json!({ "exit_code": 4 }), "{e}");

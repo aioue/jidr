@@ -82,9 +82,23 @@ pub async fn run_command(c: &Client, out: Out, params: StreamOpenParams) -> Jidr
             "stderr": "",
             "exit_code": code,
         });
-        out.ok(&v, |_| String::new());
+        return shell_json(out, v, code);
     }
     shell_exit(code)
+}
+
+/// A shell command's `--json` answer, one document either way: the result,
+/// and on a non-zero `code` the [`shell_exit`] error with the same `result`
+/// beside it.
+pub fn shell_json(out: Out, result: serde_json::Value, code: i32) -> JidrResult<()> {
+    if code == 0 {
+        out.ok(&result, |_| String::new());
+        return Ok(());
+    }
+    shell_exit(code).map_err(|mut e| {
+        e.data = Some(serde_json::json!({ "exit_code": code, "result": result }));
+        e
+    })
 }
 
 /// `Ok` for exit code 0, else the `unexpected` error `phone shell` gives.

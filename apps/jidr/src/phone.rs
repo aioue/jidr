@@ -235,6 +235,11 @@ pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
 /// as an `unexpected` error (exit 1) with `details.exit_code`. `--json` prints
 /// `{stdout, stderr, exit_code}`.
 fn print_shell_result(out: Out, v: &Value) -> JidrResult<()> {
+    let code = v["exit_code"].as_i64().unwrap_or(0);
+    let code = i32::try_from(code).unwrap_or(1);
+    if out.json {
+        return term::shell_json(out, v.clone(), code);
+    }
     out.ok(v, |v| {
         let mut text = v["stdout"].as_str().unwrap_or_default().to_string();
         if let Some(err) = v["stderr"].as_str().filter(|e| !e.is_empty()) {
@@ -245,8 +250,7 @@ fn print_shell_result(out: Out, v: &Value) -> JidrResult<()> {
         }
         text
     });
-    let code = v["exit_code"].as_i64().unwrap_or(0);
-    term::shell_exit(i32::try_from(code).unwrap_or(1))
+    term::shell_exit(code)
 }
 
 /// `jidr device shell <device> [command…]`. With a command it behaves like

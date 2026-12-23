@@ -430,7 +430,7 @@ Every command prints exactly one JSON line (`logcat -f` prints one per log line;
 {"jidr_json": 1, "ok": false, "error": {"code": "not_found", "exit_code": 3, "message": "no device named \"x\"", "data": null}}
 ```
 
-`jidr_json` is the envelope version; it changes only on breaking changes (see the changelog below). `result` is the protocol result of the underlying command (docs/control-protocol.md), except for `remote …` and `device list --all-hosts`, described under [Remote hosts](#remote-hosts). Commands that act on several devices (`device start|stop|delete`) return an array.
+`jidr_json` is the envelope version; it changes only on breaking changes (see the changelog below). `result` is the protocol result of the underlying command (docs/control-protocol.md), except for `remote …` and `device list --all-hosts`, described under [Remote hosts](#remote-hosts). Commands that act on several devices (`device start|stop|delete`) return an array. A `device shell` or `phone shell` command that exits non-zero prints the error object with the `{stdout, stderr, exit_code}` in a `result` field beside `error`.
 
 ## Exit codes
 
