@@ -1362,7 +1362,9 @@ impl CommandProvider for CoreProvider {
             }
             "cache.prune" => {
                 let p: CachePruneParams = parse_params(params)?;
-                let age = p.older_than_days.map(|d| Duration::from_secs(d * 86_400));
+                let age = p
+                    .older_than_days
+                    .map(|d| Duration::from_secs(d.saturating_mul(86_400)));
                 json(self.cache().prune(age))
             }
             "logcat.clear" => {

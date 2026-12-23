@@ -134,6 +134,12 @@ async fn fuzz_ten_thousand_cases() {
         .iter()
         .map(|s| (s["id"].as_str().unwrap().to_string(), s["params"].clone()))
         .collect();
+    // On a Mac with Xcode these reach the real `simctl`: `simulator.lease {}`
+    // is a valid request, and it creates and boots a simulator in the
+    // developer's own device set. `validator_never_panics` covers their params.
+    if cfg!(target_os = "macos") {
+        methods.retain(|(id, _)| !id.starts_with("simulator."));
+    }
     // Connection-scoped methods too (not daemon.shutdown: it would end the test).
     methods.push((
         "events.subscribe".into(),
@@ -193,6 +199,18 @@ async fn fuzz_ten_thousand_cases() {
     );
     // Still healthy.
     c.ok("daemon.status", json!({})).await;
+    h.stop().await;
+}
+
+/// Regression: an age in days that overflows in seconds got no answer.
+#[tokio::test]
+async fn cache_prune_takes_any_age() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    let report = c
+        .ok("cache.prune", json!({ "older_than_days": u64::MAX }))
+        .await;
+    assert_eq!(report["removed"], 0, "{report}");
     h.stop().await;
 }
 
