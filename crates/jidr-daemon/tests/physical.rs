@@ -89,7 +89,7 @@ fn answer(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
             }
             cmd => reply.out(format!("ran: {cmd}\n")),
         },
-        "install" => reply.out("Performing Streamed Install\nSuccess\n"),
+        "install" | "install-multiple" => reply.out("Performing Streamed Install\nSuccess\n"),
         "push" => reply.out(format!("{a1}: 1 file pushed\n")),
         "pull" => {
             let _ = std::fs::write(a2, "fake mp4\n");
@@ -255,6 +255,11 @@ async fn screenshots_input_files_logcat_shell_and_reboot_go_through_adb() {
     c.ok(
         "physical.install",
         json!({ "device": d, "apk": apk, "replace": true }),
+    )
+    .await;
+    c.ok(
+        "physical.install",
+        json!({ "device": d, "apk": apk, "splits": [apk] }),
     )
     .await;
     let pushed = c

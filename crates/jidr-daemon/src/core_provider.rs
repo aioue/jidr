@@ -313,8 +313,11 @@ pub struct StartParams {
 #[serde(deny_unknown_fields)]
 pub struct InstallParams {
     pub device: String,
-    /// Path of the APK on this machine.
+    /// Path of the APK on this machine (the base APK of a split app).
     pub apk: PathBuf,
+    /// Paths of the app's split APKs, installed together with `apk`.
+    #[serde(default)]
+    pub splits: Vec<PathBuf>,
     /// Replace an installed app (`-r`).
     #[serde(default = "yes")]
     pub replace: bool,
@@ -1114,7 +1117,8 @@ impl CommandProvider for CoreProvider {
             ),
             CommandSpec::new::<InstallParams>("file.install", "Install an APK on a running device")
                 .locks_device()
-                .path_in("apk"),
+                .path_in("apk")
+                .path_in("splits"),
             CommandSpec::new::<PushParams>(
                 "file.push",
                 "Copy a file to a running device (default /sdcard/Download/)",
@@ -1271,10 +1275,13 @@ impl CommandProvider for CoreProvider {
             "file.install" => {
                 let p: InstallParams = parse_params(params)?;
                 let d = self.state.device(&p.device).await?;
-                if !p.apk.is_file() {
+                if let Some(missing) = std::iter::once(&p.apk)
+                    .chain(&p.splits)
+                    .find(|f| !f.is_file())
+                {
                     return Err(JidrError::usage(format!(
                         "no such APK: {}",
-                        p.apk.display()
+                        missing.display()
                     )));
                 }
                 let opts = InstallOptions {
@@ -1285,7 +1292,7 @@ impl CommandProvider for CoreProvider {
                 self.adb(&d)
                     .await?
                     .with_timeout(Duration::from_secs(600))
-                    .install(&p.apk, opts)
+                    .install_with_splits(&p.apk, &p.splits, opts)
                     .await?;
                 Ok(json!({ "installed": p.apk }))
             }

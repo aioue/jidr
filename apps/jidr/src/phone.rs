@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cli::PhoneCmd;
 use crate::output::{self, Out};
-use crate::{exec, record, term};
+use crate::{exec, install, record, term};
 
 pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
     match cmd {
@@ -57,19 +57,13 @@ pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
         PhoneCmd::Install {
             phone,
             apk,
+            splits,
             no_replace,
             grant,
             downgrade,
         } => {
-            let apk = std::path::absolute(&apk).unwrap_or(apk);
-            let v = exec(
-                c,
-                out,
-                "physical.install",
-                json!({ "device": phone, "apk": apk, "replace": !no_replace, "grant_permissions": grant, "downgrade": downgrade }),
-            )
-            .await?;
-            out.ok(&v, |_| format!("Installed {} on {phone}.", apk.display()));
+            let flags = json!({ "replace": !no_replace, "grant_permissions": grant, "downgrade": downgrade });
+            install(c, out, "physical.install", &phone, apk, splits, flags).await?;
         }
         PhoneCmd::Push {
             phone,

@@ -374,6 +374,39 @@ async fn exec(client: &Client, out: Out, method: &str, params: Value) -> JidrRes
     result
 }
 
+/// `install` and `phone install`: `method` with the APK, its splits and
+/// `flags`. `splits` is left out when there are none, so a server from before
+/// it still installs a plain APK.
+async fn install(
+    client: &Client,
+    out: Out,
+    method: &str,
+    device: &str,
+    apk: PathBuf,
+    splits: Vec<PathBuf>,
+    flags: Value,
+) -> JidrResult<()> {
+    let absolute = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
+    let apk = absolute(apk);
+    let splits: Vec<PathBuf> = splits.into_iter().map(absolute).collect();
+    let mut params = flags;
+    params["device"] = json!(device);
+    params["apk"] = json!(apk);
+    if !splits.is_empty() {
+        params["splits"] = json!(splits);
+    }
+    let v = exec(client, out, method, params).await?;
+    out.ok(&v, |_| {
+        let with = match splits.len() {
+            0 => String::new(),
+            1 => " and 1 split".into(),
+            n => format!(" and {n} splits"),
+        };
+        format!("Installed {}{with} on {device}.", apk.display())
+    });
+    Ok(())
+}
+
 /// A `record` command (`media.record`, `physical.record`, `simulator.record`):
 /// starts it, stops it on Ctrl-C and returns the finished job's result, with
 /// the recording on this machine (fetched first when the host is remote).
@@ -1331,13 +1364,13 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
         Cmd::Install {
             device,
             apk,
+            splits,
             no_replace,
             grant,
             downgrade,
         } => {
-            let apk = std::path::absolute(&apk).unwrap_or(apk);
-            let v = exec(c, out, "file.install", json!({ "device": device, "apk": apk, "replace": !no_replace, "grant_permissions": grant, "downgrade": downgrade })).await?;
-            out.ok(&v, |_| format!("Installed {} on {device}.", apk.display()));
+            let flags = json!({ "replace": !no_replace, "grant_permissions": grant, "downgrade": downgrade });
+            install(c, out, "file.install", &device, apk, splits, flags).await?;
         }
         Cmd::Push {
             device,

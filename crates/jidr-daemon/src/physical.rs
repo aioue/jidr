@@ -82,8 +82,11 @@ pub struct RecordParams {
 #[serde(deny_unknown_fields)]
 pub struct InstallParams {
     pub device: String,
-    /// Path of the APK on this machine.
+    /// Path of the APK on this machine (the base APK of a split app).
     pub apk: PathBuf,
+    /// Paths of the app's split APKs, installed together with `apk`.
+    #[serde(default)]
+    pub splits: Vec<PathBuf>,
     /// Replace an installed app (`-r`).
     #[serde(default)]
     pub replace: bool,
@@ -234,7 +237,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stop a phone's screen recording and save it",
         ),
         CommandSpec::new::<InstallParams>("physical.install", "Install an APK on a phone")
-            .path_in("apk"),
+            .path_in("apk")
+            .path_in("splits"),
         CommandSpec::new::<PushParams>(
             "physical.push",
             "Copy a file to a phone (default /sdcard/Download/)",
@@ -341,10 +345,13 @@ impl CommandProvider for PhysicalProvider {
             }
             "physical.install" => {
                 let p: InstallParams = parse_params(params)?;
-                if !p.apk.is_file() {
+                if let Some(missing) = std::iter::once(&p.apk)
+                    .chain(&p.splits)
+                    .find(|f| !f.is_file())
+                {
                     return Err(JidrError::usage(format!(
                         "no such APK: {}",
-                        p.apk.display()
+                        missing.display()
                     )));
                 }
                 let (adb, _) = self.ready(ctx, &p.device).await?;
@@ -353,7 +360,9 @@ impl CommandProvider for PhysicalProvider {
                     grant_permissions: p.grant_permissions,
                     downgrade: p.downgrade,
                 };
-                adb.with_timeout(SLOW).install(&p.apk, opts).await?;
+                adb.with_timeout(SLOW)
+                    .install_with_splits(&p.apk, &p.splits, opts)
+                    .await?;
                 Ok(json!({ "installed": p.apk }))
             }
             "physical.push" => {

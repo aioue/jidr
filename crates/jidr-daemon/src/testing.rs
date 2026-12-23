@@ -33,6 +33,7 @@ pub fn fake_studio(root: &Path) -> std::io::Result<PathBuf> {
         "adb",
         &json!([
             { "args": ["install"], "skip_serial": true, "stdout": "Success\n" },
+            { "args": ["install-multiple"], "skip_serial": true, "stdout": "Success\n" },
             { "args": ["uninstall"], "skip_serial": true, "stdout": "Success\n" },
             { "args": ["logcat"], "skip_serial": true, "stdout": "I/fake: hello\n" },
             { "args": ["shell"], "skip_serial": true, "stdout": "fake shell\n" },

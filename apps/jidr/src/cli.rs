@@ -48,7 +48,10 @@ pub enum Cmd {
     /// Install an APK on a running device.
     Install {
         device: String,
+        /// The APK, or the base APK of a split app.
         apk: PathBuf,
+        /// The app's split APKs, installed together with the base.
+        splits: Vec<PathBuf>,
         /// Fail if the app is already installed (default: replace it).
         #[arg(long)]
         no_replace: bool,
@@ -627,7 +630,10 @@ pub enum PhoneCmd {
     /// Install an APK.
     Install {
         phone: String,
+        /// The APK, or the base APK of a split app.
         apk: PathBuf,
+        /// The app's split APKs, installed together with the base.
+        splits: Vec<PathBuf>,
         /// Fail if the app is already installed (default: replace it).
         #[arg(long)]
         no_replace: bool,

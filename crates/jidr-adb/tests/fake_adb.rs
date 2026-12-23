@@ -40,11 +40,15 @@ fn answer(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
             }
             cmd => reply.out(format!("ran: {cmd}\n")),
         },
-        "install" => {
+        "install" | "install-multiple" => {
             let apk = call.rest().last().map(String::as_str).unwrap_or_default();
             reply.out("Performing Streamed Install\n");
             if apk.contains("bad-sig") {
                 reply.err(format!("adb: failed to install {apk}: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package signatures do not match]\n"));
+                return 1;
+            }
+            if a1.contains("needs-splits") {
+                reply.err(format!("adb: failed to install {apk}: Failure [INSTALL_FAILED_MISSING_SPLIT: Missing split for com.example]\n"));
                 return 1;
             }
             reply.out("Success\n");
@@ -163,6 +167,43 @@ async fn install_success_and_signature_mismatch() {
     assert_eq!(data["reason"], "INSTALL_FAILED_UPDATE_INCOMPATIBLE");
     assert_eq!(data["signature_mismatch"], true);
     dev.uninstall("com.example").await.unwrap();
+}
+
+#[tokio::test]
+async fn splits_install_in_one_session_after_the_base() {
+    let (dir, adb) = fake();
+    let dev = adb.device("emulator-5554");
+    let opts = InstallOptions {
+        replace: true,
+        ..Default::default()
+    };
+    let splits = ["/tmp/config.arm64_v8a.apk", "/tmp/config.en.apk"].map(PathBuf::from);
+    dev.install_with_splits(Path::new("/tmp/base.apk"), &splits, opts)
+        .await
+        .unwrap();
+    assert!(calls(dir.path()).iter().any(|c| c.ends_with(
+        "install-multiple -r /tmp/base.apk /tmp/config.arm64_v8a.apk /tmp/config.en.apk"
+    )));
+}
+
+#[tokio::test]
+async fn a_base_without_its_splits_says_what_is_missing() {
+    let (_dir, adb) = fake();
+    let err = adb
+        .device("emulator-5554")
+        .install(
+            Path::new("/tmp/needs-splits.apk"),
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Sdk);
+    assert!(
+        err.message.contains("INSTALL_FAILED_MISSING_SPLIT")
+            && err.message.contains("together with its splits"),
+        "{err}"
+    );
+    assert_eq!(err.data.unwrap()["reason"], "INSTALL_FAILED_MISSING_SPLIT");
 }
 
 #[tokio::test]

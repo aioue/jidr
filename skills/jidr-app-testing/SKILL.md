@@ -13,6 +13,7 @@ An APK:
 
 ```bash
 jidr install Phone build/app-release.apk --grant     # --grant: all runtime permissions
+jidr install Phone base.apk split_config.arm64_v8a.apk split_config.en.apk   # split APKs: the base first, all in one command
 jidr call app.launch '{"device":"Phone","package":"com.example.app"}'
 ```
 

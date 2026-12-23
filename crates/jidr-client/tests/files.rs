@@ -145,6 +145,46 @@ async fn an_in_file_is_uploaded_to_the_transfers_folder_and_deleted_after() {
 }
 
 #[tokio::test]
+async fn split_apks_are_uploaded_with_their_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, adb) = daemon(tmp.path(), Vec::new()).await;
+    let c = remote(tmp.path(), &d).await;
+    let [base, arm, en] = ["base.apk", "split_arm64.apk", "split_en.apk"].map(|name| {
+        let p = tmp.path().join(name);
+        std::fs::write(&p, name).unwrap();
+        p
+    });
+
+    c.run_with_files(
+        "file.install",
+        json!({ "device": "P", "apk": base, "splits": [arm, en] }),
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    let log = adb.log();
+    let line = log
+        .lines()
+        .find(|l| l.contains("install-multiple"))
+        .expect(&log);
+    let inside = d.paths.transfers_dir();
+    assert_eq!(
+        line.matches(&*inside.to_string_lossy()).count(),
+        3,
+        "{line}"
+    );
+    let at = |name: &str| line.find(name).unwrap();
+    assert!(
+        at("base.apk") < at("split_arm64.apk") && at("split_arm64.apk") < at("split_en.apk"),
+        "{line}"
+    );
+    assert_eq!(stored(&c).await, 0, "every upload is deleted afterwards");
+    drop(c);
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn a_file_the_server_already_holds_is_not_sent_again() {
     let tmp = tempfile::tempdir().unwrap();
     let (d, _adb) = daemon(tmp.path(), Vec::new()).await;

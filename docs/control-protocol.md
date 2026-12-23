@@ -652,12 +652,13 @@ Install an APK on a running device · locks the device
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `device` | string | yes |  |
-| `apk` | string | yes | Path of the APK on this machine. |
+| `apk` | string | yes | Path of the APK on this machine (the base APK of a split app). |
+| `splits` | string[] |  | Paths of the app's split APKs, installed together with `apk`. |
 | `replace` | boolean |  | Replace an installed app (`-r`). |
 | `grant_permissions` | boolean |  | Grant runtime permissions (`-g`). |
 | `downgrade` | boolean |  | Allow a version downgrade (`-d`). |
 
-Paths: `apk` (in)
+Paths: `apk` (in), `splits` (in)
 
 #### `file.pull`
 
@@ -1145,12 +1146,13 @@ Install an APK on a phone
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `device` | string | yes |  |
-| `apk` | string | yes | Path of the APK on this machine. |
+| `apk` | string | yes | Path of the APK on this machine (the base APK of a split app). |
+| `splits` | string[] |  | Paths of the app's split APKs, installed together with `apk`. |
 | `replace` | boolean |  | Replace an installed app (`-r`). |
 | `grant_permissions` | boolean |  | Grant runtime permissions (`-g`). |
 | `downgrade` | boolean |  | Allow a version downgrade (`-d`). |
 
-Paths: `apk` (in)
+Paths: `apk` (in), `splits` (in)
 
 #### `physical.key`
 
@@ -2247,3 +2249,4 @@ The UI hierarchy as uiautomator XML
 | 0.1 (additive) | #180 (D53): several `transfer.write`s of one upload in flight at once. The result gains `window` (4), how many may be. A chunk that starts past the bytes stored, by at most 3 MiB, is held for up to 5 s until the chunks before it are stored and then appended; before, it was refused at once with `offset_mismatch`, as it still is when they don't come or one of them fails, when it starts further ahead, or when 3 chunks of the upload are held already. A chunk that starts before the bytes stored is refused as before. A client that waits for each answer sees no difference; one that doesn't must have seen `window` first, since an older server holds nothing. No param or error code changes. |
 | 0.1 (additive) | #188 (D53, D54): on a Windows host, `transfer.finish`, `transfer.delete` and a `transfer.put` that is placed at once are `busy` when another process has open the file they replace or delete (before, `unexpected`); the upload or file stays, and the same call can be tried again. Where the file system ignores letter case (Windows, macOS by default), a `path` whose start differs from the transfers folder's only in case is inside it: `transfer.read`, `transfer.delete` and the path params of a confined connection take it (before, `usage`). Where case matters nothing changes. |
 | 0.1 (additive) | #203 (D42, D53): `stream.open` with `kind: "screen"` gains the optional `watch_only` (default `false`). With `true` the stream isn't activity for auto-hibernate, neither while it is open nor when it opens or ends, and a `touch`, `key`, `text` or `wheel` event closes it with `error` "this stream is watch-only". It is accepted for every screen target (a phone or a simulator doesn't auto-hibernate, so only the input rule applies there) and is `usage` on a pipe. Streams without it are unchanged. A daemon that predates it refuses the unknown field with `usage`; `jidr-client` sends it only when it is set and doesn't retry without it. The app's Library preview uses it. |
+| 0.1 (additive) | `file.install` and `physical.install` gain the optional `splits` (default `[]`): paths of the split APKs of the app whose base APK is `apk`, installed together in one session (`adb install-multiple`). A remote client uploads them like `apk`, and `remote_paths: confined` applies to each. A path that isn't a file is `usage`. An install refused with `INSTALL_FAILED_MISSING_SPLIT` now says in its message that the splits are missing; `data` is unchanged. Without `splits` nothing else changes. |

@@ -23,6 +23,15 @@ fn device_lifecycle_json() {
     std::fs::create_dir_all(&e.home).unwrap();
     std::fs::write(&apk, b"apk").unwrap();
     e.ok(&["install", "Phone", apk.to_str().unwrap()]);
+    let split = e.home.join("split_en.apk");
+    std::fs::write(&split, b"apk").unwrap();
+    e.ok(&[
+        "install",
+        "Phone",
+        apk.to_str().unwrap(),
+        split.to_str().unwrap(),
+        "--grant",
+    ]);
     let log = e.ok(&["logcat", "Phone", "-n", "5"]);
     assert!(log["text"].as_str().unwrap().contains("hello"));
     e.ok(&["logcat", "Phone", "--clear"]);

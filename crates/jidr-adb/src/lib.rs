@@ -364,8 +364,27 @@ impl Adb {
     /// Installs an APK. A rejected install returns `sdk` with an
     /// [`InstallFailure`] in `data`.
     pub async fn install(&self, apk: &Path, opts: InstallOptions) -> JidrResult<()> {
-        let apk_s = apk.to_string_lossy();
-        let mut args = vec!["install"];
+        self.install_with_splits(apk, &[], opts).await
+    }
+
+    /// Installs an app made of a base APK and its split APKs in one session
+    /// (`install-multiple`): Android refuses a base that needs splits when it
+    /// comes alone. Without splits this is a plain `install`.
+    pub async fn install_with_splits(
+        &self,
+        apk: &Path,
+        splits: &[PathBuf],
+        opts: InstallOptions,
+    ) -> JidrResult<()> {
+        let files: Vec<_> = std::iter::once(apk)
+            .chain(splits.iter().map(PathBuf::as_path))
+            .map(Path::to_string_lossy)
+            .collect();
+        let mut args = vec![if splits.is_empty() {
+            "install"
+        } else {
+            "install-multiple"
+        }];
         if opts.replace {
             args.push("-r");
         }
@@ -375,15 +394,24 @@ impl Adb {
         if opts.downgrade {
             args.push("-d");
         }
-        args.push(&apk_s);
+        args.extend(files.iter().map(|f| f.as_ref()));
         let out = self.raw(&args).await?;
         let text = format!("{}\n{}", out.stdout, out.stderr);
         if out.success() && text.contains("Success") {
             return Ok(());
         }
         match parse_install_failure(&text) {
-            Some(f) => Err(JidrError::sdk(format!("install failed: {}", f.reason))
-                .with_data(serde_json::to_value(&f).unwrap_or_default())),
+            Some(f) => {
+                let help = if f.reason == "INSTALL_FAILED_MISSING_SPLIT" {
+                    " (the app is made of split APKs: install the base APK together with its splits)"
+                } else {
+                    ""
+                };
+                Err(
+                    JidrError::sdk(format!("install failed: {}{help}", f.reason))
+                        .with_data(serde_json::to_value(&f).unwrap_or_default()),
+                )
+            }
             None => Err(self.classify(&args, &out)),
         }
     }
