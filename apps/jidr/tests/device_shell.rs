@@ -6,10 +6,12 @@
 
 mod common;
 
+use std::io::Read;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use common::Env;
-use jidr_testkit::set_rules;
+use jidr_testkit::{install_fake_fn, set_rules};
 use serde_json::json;
 
 /// A running `Pixel` whose `adb shell` prints a line, exits with `exit` and
@@ -65,6 +67,61 @@ fn a_failing_local_device_shell_command_is_exit_one_with_its_code_in_the_details
     let e = env.fail(&["device", "shell", "Pixel", "false"], 1);
     assert_eq!(e["code"], "unexpected", "{e}");
     assert_eq!(e["data"], json!({ "exit_code": 4 }), "{e}");
+}
+
+/// `device shell` and `phone shell` write the command's bytes, UTF-8 or not,
+/// while it still runs.
+#[test]
+fn a_local_shell_copies_raw_bytes_as_they_arrive() {
+    const OUT: &[u8] = b"\x7fELF\xff\xfe\x00\r\n";
+    const ERR: &[u8] = b"\x80oops\n";
+    let (env, _, _) = rig(0);
+    let go = env.home.with_file_name("go");
+    let marker = go.clone();
+    install_fake_fn(
+        &env.studio().join("platform-tools"),
+        "adb",
+        move |call, reply| {
+            if call.arg(0) == "devices" {
+                reply.out("List of devices attached\nPHONE1 device usb:1-1 model:Pixel_8\n\n");
+                return 0;
+            }
+            if call.arg(1) != "cat blob" {
+                return 0;
+            }
+            reply.out(OUT);
+            reply.err(ERR);
+            // The command goes on until the test has read the first bytes.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !marker.exists() {
+                if Instant::now() > deadline || !reply.wait(Duration::from_millis(20)) {
+                    return 9;
+                }
+            }
+            reply.out(b"\xc3");
+            0
+        },
+    )
+    .unwrap();
+
+    for args in [
+        &["device", "shell", "Pixel", "cat", "blob"][..],
+        &["phone", "shell", "PHONE1", "cat", "blob"],
+    ] {
+        let _ = std::fs::remove_file(&go);
+        let mut child = env.spawn(args);
+        let mut stdout = child.stdout.take().unwrap();
+        let mut first = vec![0; OUT.len()];
+        stdout.read_exact(&mut first).unwrap();
+        assert_eq!(first, OUT, "{args:?}");
+        std::fs::write(&go, b"").unwrap();
+        let mut rest = Vec::new();
+        stdout.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"\xc3", "{args:?}");
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {o:?}");
+        assert_eq!(o.stderr, ERR, "{args:?}");
+    }
 }
 
 #[test]

@@ -1,7 +1,9 @@
 //! `jidr phone …`: physical phones over adb (#92), thin calls over the
 //! `physical.*` commands.
 
+use std::io::IsTerminal;
 use std::path::Path;
+use std::process::Stdio;
 
 use jidr_client::Client;
 use jidr_client::stream::StreamOpenParams;
@@ -159,6 +161,14 @@ pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
                 .await?;
             adb_shell(&info.adb_path, &info.serial).await?;
         }
+        PhoneCmd::Shell { phone, command } if !out.json && !c.is_remote() => {
+            // Not `physical.shell`: its result holds text, not bytes, and
+            // only comes once the command ended.
+            let info: PhoneConnectInfo = c
+                .call_as("physical.connect_info", json!({ "device": phone }))
+                .await?;
+            adb_shell_command(&info.adb_path, &info.serial, &command.join(" ")).await?;
+        }
         PhoneCmd::Shell { phone, command } => {
             let v = exec(
                 c,
@@ -281,6 +291,9 @@ pub async fn device_shell(
     if command.is_empty() {
         return adb_shell(&info.adb_path, &info.adb_serial).await;
     }
+    if !out.json {
+        return adb_shell_command(&info.adb_path, &info.adb_serial, &command.join(" ")).await;
+    }
     let mut adb = tokio::process::Command::new(&info.adb_path);
     adb.no_console()
         .args(["-s", &info.adb_serial, "shell"])
@@ -297,6 +310,49 @@ pub async fn device_shell(
         "exit_code": output.status.code().unwrap_or(1),
     });
     print_shell_result(out, &v)
+}
+
+/// `adb -s <serial> shell <command>` without `--json`: its stdout and stderr
+/// are copied byte for byte as they arrive (`cat` of a binary file stays
+/// intact), and a non-zero status is what [`print_shell_result`] makes of it.
+async fn adb_shell_command(adb_path: &Path, serial: &str, command: &str) -> JidrResult<()> {
+    let mut adb = tokio::process::Command::new(adb_path);
+    adb.args(["-s", serial, "shell"])
+        .arg(command)
+        .stdin(Stdio::null())
+        // Ctrl-C inside `jidr shell` drops this call: adb ends with it.
+        .kill_on_drop(true);
+    let cannot_run = |e: std::io::Error| JidrError::sdk(format!("cannot run adb: {e}"));
+    // A Windows console refuses bytes that aren't UTF-8 from Rust, so there
+    // adb writes to it itself.
+    if cfg!(windows) && std::io::stdout().is_terminal() {
+        let status = adb.status().await.map_err(cannot_run)?;
+        return term::shell_exit(status.code().unwrap_or(1));
+    }
+    let mut child = adb
+        .no_console()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(cannot_run)?;
+    let (Some(mut from_out), Some(mut from_err)) = (child.stdout.take(), child.stderr.take())
+    else {
+        return Err(JidrError::unexpected("adb shell has no pipes"));
+    };
+    let (mut stdout, mut stderr) = (tokio::io::stdout(), tokio::io::stderr());
+    let copied = tokio::try_join!(
+        tokio::io::copy(&mut from_out, &mut stdout),
+        tokio::io::copy(&mut from_err, &mut stderr),
+    );
+    match copied {
+        Ok(_) => {}
+        // Nobody reads any more (`| head`): end quietly, and adb with it.
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+        Err(e) => return Err(JidrError::unexpected(format!("copying adb's output: {e}"))),
+    }
+    let status = child.wait().await.map_err(cannot_run)?;
+    // Killed by a signal: no status of its own.
+    term::shell_exit(status.code().unwrap_or(1))
 }
 
 /// `adb -s <serial> shell` on this terminal: an interactive shell is a
