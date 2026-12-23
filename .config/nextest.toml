@@ -9,6 +9,12 @@ emulator = { max-threads = 1 }
 filter = 'binary(~_emulator) | binary(agent_tasks)'
 test-group = 'emulator'
 
+# The shade check drags again when SystemUI ignores a drag: show that in a run
+# that passes too, so it doesn't stay hidden.
+[[profile.default.overrides]]
+filter = 'binary(screen_emulator)'
+success-output = "final"
+
 # On Windows a hung boot could run a CI shard into its 90-minute limit and lose
 # the results after it. The slowest of these tests passed in 9.3 minutes there
 # (December 2026), so one that takes 20 is ended, and tried again where
