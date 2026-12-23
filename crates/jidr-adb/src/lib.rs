@@ -588,9 +588,23 @@ pub fn shell_quote(s: &str) -> String {
 
 /// `input text '<text>'` for the device shell: spaces become `%s` (how
 /// `input text` spells them) and the argument is single-quoted.
+///
+/// `input text` has no escape for a literal `%s`, so the text is cut between
+/// the `%` and the `s` and typed by one `input text` call per piece.
 pub fn input_text_command(text: &str) -> String {
-    let arg = text.replace(' ', "%s").replace('\'', "'\\''");
-    format!("input text '{arg}'")
+    let parts: Vec<&str> = text.split("%s").collect();
+    let last = parts.len() - 1;
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let s = if i == 0 { "" } else { "s" };
+            let percent = if i == last { "" } else { "%" };
+            let arg = format!("{s}{part}{percent}").replace(' ', "%s");
+            format!("input text {}", shell_quote(&arg))
+        })
+        .collect::<Vec<_>>()
+        .join(" && ")
 }
 
 /// `Physical size: 1080x2400` / `Override size: 720x1600` (override wins).
@@ -701,6 +715,24 @@ mod tests {
         assert_eq!(shell_quote("a b"), "'a b'");
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
         assert_eq!(shell_quote("$(rm -rf /)"), "'$(rm -rf /)'");
+    }
+
+    #[test]
+    fn typed_text_keeps_a_literal_percent_s() {
+        for (text, command) in [
+            ("hi there", "input text 'hi%sthere'"),
+            ("", "input text ''"),
+            ("100%", "input text '100%'"),
+            ("%s", "input text '%' && input text 's'"),
+            ("%%s", "input text '%%' && input text 's'"),
+            ("a%sb c", "input text 'a%' && input text 'sb%sc'"),
+            (
+                "it's %s%s",
+                r"input text 'it'\''s%s%' && input text 's%' && input text 's'",
+            ),
+        ] {
+            assert_eq!(input_text_command(text), command, "{text:?}");
+        }
     }
 
     #[test]

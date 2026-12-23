@@ -16,7 +16,8 @@ pub struct KeyParams {
     pub device: String,
     /// `back`, `home`, `recents`, `volume_up`, `volume_down`, `mute`,
     /// `power`, `menu`, `dpad_up|down|left|right|center`, `play_pause`,
-    /// `next`, `previous`, `enter`, `delete`, or any W3C key name.
+    /// `next`, `previous`, `enter`, `delete`, a letter or digit, or a W3C key
+    /// name the emulator knows (`Escape`, `Tab`, `PageDown`, `F1`…).
     pub key: String,
 }
 
@@ -61,6 +62,32 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// The named W3C keys the emulator turns into a key code (AOSP
+/// `KeyEventSender.cpp`, `kNonPrintableCodeMap`). It drops any other name
+/// without an error.
+#[rustfmt::skip]
+const W3C_KEYS: &[&str] = &[
+    "Again", "Alt", "AppSwitch", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowUp",
+    "AudioBassBoostToggle", "AudioVolumeDown", "AudioVolumeMute", "AudioVolumeUp", "Backspace",
+    "BrightnessDown", "BrightnessUp", "BrowserBack", "BrowserFavorites", "BrowserForward",
+    "BrowserHome", "BrowserRefresh", "BrowserSearch", "BrowserStop", "Cancel", "CapsLock",
+    "ChannelDown", "ChannelUp", "Clear", "Close", "ClosedCaptionToggle", "ContextMenu", "Control",
+    "Convert", "Copy", "Cut", "Delete", "Eject", "End", "Enter", "Escape", "Exit", "F1", "F10",
+    "F11", "F12", "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F2", "F20", "F21", "F22",
+    "F23", "F24", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "Find", "Fn", "FnLock", "GoBack",
+    "GoHome", "Guide", "HangulMode", "HanjaMode", "Help", "Hiragana", "Home", "Hyper", "Info",
+    "Insert", "KanaMode", "Katakana", "LaunchApplication1", "LaunchApplication2",
+    "LaunchAssistant", "LaunchCalendar", "LaunchContacts", "LaunchMail", "LaunchMediaPlayer",
+    "LaunchMusicPlayer", "LaunchPhone", "LaunchScreenSaver", "LaunchSpreadsheet",
+    "LaunchWebBrowser", "LogOff", "MailForward", "MailReply", "MailSend", "MediaFastForward",
+    "MediaLast", "MediaPlay", "MediaPlayPause", "MediaRecord", "MediaRewind", "MediaStop",
+    "MediaTrackNext", "MediaTrackPrevious", "Meta", "New", "NonConvert", "NumLock", "Open",
+    "PageDown", "PageUp", "Paste", "Pause", "Power", "Print", "PrintScreen", "Props", "Redo",
+    "Save", "ScrollLock", "Select", "Settings", "Shift", "SpeechInputToggle", "SpellCheck",
+    "Standby", "Super", "Tab", "Undo", "WakeUp", "ZenkakuHankaku", "ZoomIn", "ZoomOut",
+    "ZoomToggle",
+];
+
 /// Our key names → W3C `KeyboardEvent.key` values the emulator accepts.
 pub fn key_name(k: &str) -> JidrResult<String> {
     let w3c = match k {
@@ -81,8 +108,16 @@ pub fn key_name(k: &str) -> JidrResult<String> {
         "play_pause" => "MediaPlayPause",
         "next" => "MediaTrackNext",
         "previous" => "MediaTrackPrevious",
-        other if !other.is_empty() && other.chars().all(|c| c.is_ascii_alphanumeric()) => other,
-        other => return Err(JidrError::usage(format!("unknown key {other:?}"))),
+        // A single character is its own key value.
+        other if other.len() == 1 && other.chars().all(|c| c.is_ascii_alphanumeric()) => other,
+        other if W3C_KEYS.contains(&other) => other,
+        other => {
+            return Err(JidrError::usage(format!(
+                "unknown key {other:?}: use back, home, recents, power, menu, mute, volume_up, \
+                 volume_down, dpad_up|down|left|right|center, play_pause, next, previous, enter, \
+                 delete, a letter or digit, or a W3C key name such as Escape, Tab, PageDown or F1"
+            )));
+        }
     };
     Ok(w3c.to_string())
 }
@@ -244,6 +279,29 @@ mod tests {
         assert_eq!(key_name("home").unwrap(), "GoHome");
         assert_eq!(key_name("dpad_left").unwrap(), "ArrowLeft");
         assert_eq!(key_name("F5").unwrap(), "F5");
+        for k in [
+            "a",
+            "Z",
+            "7",
+            "Enter",
+            "Escape",
+            "Tab",
+            "Backspace",
+            "Delete",
+            "GoBack",
+            "GoHome",
+            "AppSwitch",
+            "PageDown",
+            "AudioVolumeUp",
+            "Power",
+        ] {
+            assert_eq!(key_name(k).unwrap(), k);
+        }
+        // The emulator drops names it doesn't know without saying so.
+        for bad in ["nosuch", "escape", "KEYCODE1", "ab"] {
+            let e = key_name(bad).unwrap_err();
+            assert!(e.message.contains("W3C key name"), "{}", e.message);
+        }
         assert!(key_name("rm -rf").is_err());
         assert!(key_name("").is_err());
     }
