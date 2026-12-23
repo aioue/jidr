@@ -148,6 +148,15 @@ pub enum FakeSsh<'a> {
         first_line: Option<&'a str>,
         stop_file: Option<&'a Path>,
     },
+    /// A [`Bridge`](Self::Bridge) that a network failure ends: when
+    /// `stop_file` appears the fake dies the same way, but its connection to
+    /// `socket` stays open, so the daemon doesn't notice, until the daemon
+    /// closes it. Unix only.
+    HalfOpenBridge {
+        socket: &'a Path,
+        first_line: Option<&'a str>,
+        stop_file: &'a Path,
+    },
     /// Runs `program` with `args` (each `{env:X}` expanded), inherited stdio
     /// and the extra `env`, dropping the arguments `ssh` was called with, and
     /// exits with its status.
@@ -211,6 +220,19 @@ fn ssh_rule(shape: FakeSsh<'_>) -> Value {
             if let Some(stop) = stop_file {
                 rule["stop_file"] = json!(text(stop));
             }
+            rule
+        }
+        FakeSsh::HalfOpenBridge {
+            socket,
+            first_line,
+            stop_file,
+        } => {
+            let mut rule = ssh_rule(FakeSsh::Bridge {
+                socket,
+                first_line,
+                stop_file: Some(stop_file),
+            });
+            rule["half_open"] = json!(true);
             rule
         }
         FakeSsh::Exec { program, args, env } => json!({

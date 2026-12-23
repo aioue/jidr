@@ -2,7 +2,8 @@
 //! for it (CLI, GUI, MCP all go through the daemon) and no player attached
 //! for N minutes is hibernated. Off by default; set globally
 //! (`auto_hibernate_minutes`) or per device. An open `stream.open` stream
-//! counts as activity; adb use that bypasses the daemon isn't seen.
+//! counts as activity, except a `watch_only` screen (#203); adb use that
+//! bypasses the daemon isn't seen.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,7 +19,8 @@ use crate::state::{State, lock};
 pub const CHECK_EVERY: Duration = Duration::from_secs(60);
 
 /// One open `stream.open` stream on a device. While it lives the device
-/// isn't idle; when it drops the idle timer restarts.
+/// isn't idle; when it drops the idle timer restarts. A `watch_only` screen
+/// has none.
 #[derive(Debug)]
 pub(crate) struct OpenStream {
     state: Arc<State>,

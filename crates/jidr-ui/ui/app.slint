@@ -117,6 +117,26 @@ export component AppWindow inherits Window {
     in-out property <WidgetsVm> widgets;
     // Snapshot manager.
     in-out property <bool> snapshots-open;
+    changed snapshots-open => { root.sync-preview(); }
+    // The live preview on the selected device's page (#203; see preview.rs).
+    in-out property <bool> preview-can;
+    in-out property <bool> preview-on;
+    in-out property <image> preview-frame;
+    in-out property <bool> preview-has-frame;
+    in-out property <bool> preview-landscape;
+    callback toggle-preview();
+    /// The page around the picture changed without a callback of its own.
+    callback sync-preview();
+    /// The picture has the keyboard focus. It can go away with it (the
+    /// device stops, another page opens): the window takes the keys back.
+    property <bool> picture-focused;
+    property <bool> picture-there: root.preview-can && root.active-tab < 0 && !root.snapshots-open;
+    changed picture-there => {
+        if (!picture-there && picture-focused) {
+            picture-focused = false;
+            keys.focus();
+        }
+    }
     in-out property <string> snap-banner;
     in-out property <bool> snap-banner-warning;
     in-out property <bool> snap-can-save: true;
@@ -537,6 +557,14 @@ export component AppWindow inherits Window {
                 device: root.devices[root.selected];
                 snapshots: root.snapshots;
                 host-name: root.detail-host;
+                preview-can: root.preview-can;
+                preview-on: root.preview-on;
+                preview-frame: root.preview-frame;
+                preview-has-frame: root.preview-has-frame;
+                preview-landscape: root.preview-landscape;
+                toggle-preview => { root.toggle-preview(); }
+                picture-focused(on) => { root.picture-focused = on; }
+                picture-key(ev) => { return keys.key-pressed(ev); }
                 open => { root.open-device(root.selected); }
                 start => { root.start-device(root.selected); }
                 stop => { root.stop-device(root.selected); }

@@ -4,16 +4,23 @@
 import { Platform } from "platform.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { T, Role, Tone, Tones, Icon, Button, ButtonKind, Panel, Pill, Tag, KV, Kbd, Scroll, InfoTip } from "components/base.slint";
+import { T, Role, Tone, Tones, Icon, Button, ButtonKind, Panel, Pill, Tag, KV, Kbd, Scroll, InfoTip, Tip } from "components/base.slint";
 import { StatusPill, RootBadge } from "components/status.slint";
 import { DeviceVm, SnapshotVm, DevState, DevKind, RootKind, FormFactor } from "types.slint";
 
-/// Neutral device silhouette (`.dd-sil`); no brand shape.
+/// Neutral device silhouette (`.dd-sil`); no brand shape. With a `frame` it
+/// shows the device's screen, and lies on its side for a landscape one.
 export component Silhouette inherits Rectangle {
     in property <bool> on: true;
     in property <FormFactor> form: FormFactor.phone;
-    width: form == FormFactor.tablet ? 96px : 72px;
-    height: form == FormFactor.tablet ? 120px : 120px;
+    in property <image> frame;
+    in property <bool> has-frame: false;
+    in property <bool> landscape: false;
+    // The longer side less the bezel is `LONG_SIDE` in preview.rs.
+    property <length> long: 120px;
+    property <length> short: form == FormFactor.tablet ? 96px : 72px;
+    width: has-frame && landscape ? long : short;
+    height: has-frame && landscape ? short : long;
     border-radius: 14px;
     background: Theme.surface-device-bezel;
     Rectangle {
@@ -22,7 +29,64 @@ export component Silhouette inherits Rectangle {
         width: parent.width - 10px;
         height: parent.height - 10px;
         border-radius: 10px;
-        background: on ? #ebe5d6 : Theme.surface-sunken;
+        background: has-frame ? #000000 : on ? #ebe5d6 : Theme.surface-sunken;
+        clip: true;
+        if has-frame: Image {
+            width: 100%;
+            height: 100%;
+            source: root.frame;
+            image-fit: contain;
+        }
+    }
+}
+
+/// The device's picture on its page. While `can` (a running device of this
+/// machine) it is a button that turns the live preview (#203) on and off.
+component LivePicture inherits Silhouette {
+    in property <bool> can;
+    in property <bool> live;
+    callback toggled();
+    /// The picture got or lost the keyboard focus.
+    callback focused(bool);
+    /// A key the picture doesn't use itself.
+    callback key(KeyEvent) -> EventResult;
+    if can: Rectangle {
+        property <string> label: root.live ? @tr("Turn off the live preview") : @tr("Show a live preview");
+        accessible-role: button;
+        accessible-label: self.label;
+        accessible-action-default => { root.toggled(); }
+        // Focus ring, outside the picture (`border-focus-offset`).
+        Rectangle {
+            visible: scope.has-focus;
+            x: -(Theme.border-width-focus + Theme.border-focus-offset);
+            y: self.x;
+            width: parent.width - 2 * self.x;
+            height: parent.height - 2 * self.x;
+            border-radius: 14px - self.x;
+            border-width: Theme.border-width-focus;
+            border-color: Theme.focus-ring;
+        }
+        scope := FocusScope {
+            // A click leaves the keyboard with the Library.
+            focus-on-click: false;
+            focus-gained => { root.focused(true); }
+            focus-lost => { root.focused(false); }
+            key-pressed(ev) => {
+                // Return stays the page's own action (Open).
+                if (ev.text == " ") {
+                    if (!ev.repeat) { root.toggled(); }
+                    return accept;
+                }
+                return root.key(ev);
+            }
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggled(); }
+        }
+        Tooltip {
+            Tip { text: label; }
+        }
     }
 }
 
@@ -106,6 +170,15 @@ export component DeviceDetail inherits Rectangle {
     /// The saved host the device runs on (#140), "" on this machine: bases
     /// are made there from a terminal, not here.
     in property <string> host-name;
+    /// The live preview in the device's picture (#203; see preview.rs).
+    in property <bool> preview-can;
+    in property <bool> preview-on;
+    in property <image> preview-frame;
+    in property <bool> preview-has-frame;
+    in property <bool> preview-landscape;
+    callback toggle-preview();
+    callback picture-focused(bool);
+    callback picture-key(KeyEvent) -> EventResult;
     callback open();
     callback start();
     callback stop();
@@ -122,11 +195,19 @@ export component DeviceDetail inherits Rectangle {
     Scroll {
         content-height: 760px;
         // Head: silhouette, title block, actions.
-        sil := Silhouette {
+        sil := LivePicture {
             x: Theme.rtl ? px + cw - self.width : px;
             y: 28px;
             on: device.state == DevState.running;
             form: device.form;
+            can: root.preview-can;
+            live: root.preview-on;
+            frame: root.preview-frame;
+            has-frame: root.preview-has-frame;
+            landscape: root.preview-landscape;
+            toggled => { root.toggle-preview(); }
+            focused(on) => { root.picture-focused(on); }
+            key(ev) => { return root.picture-key(ev); }
         }
         acts := HorizontalLayout {
             x: Theme.rtl ? px : px + cw - self.preferred-width;

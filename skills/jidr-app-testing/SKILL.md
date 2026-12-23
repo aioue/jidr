@@ -48,7 +48,7 @@ With the Jidr MCP tools (when connected):
 With the CLI (screen pixels; the screenshot is full size, so its coordinates match):
 
 ```bash
-jidr --json call media.screenshot '{"device":"Phone"}'    # read result.path to see it
+jidr --json screenshot Phone                                # read result.path to see it
 jidr input tree Phone                                       # UI tree
 jidr input tap Phone 540 1200
 jidr input swipe Phone 540 1600 540 600 --ms 300
@@ -63,6 +63,7 @@ Tips:
 - `ui_dump` takes several seconds. Use screenshots to follow progress and the tree only to find what to tap.
 - If the app crashed or the screen didn't change, read the log before trying again: `jidr logcat Phone -n 200` (look for `FATAL EXCEPTION` or `AndroidRuntime`).
 - A rotation check: `jidr call sensor.rotate '{"device":"Phone","angle":90}'`, screenshot, then back to `0`.
+- A maps or delivery flow: `jidr gps set Phone 32.8872 13.1913`, or play a drive with `jidr gps route Phone ~/drive.gpx --speed 2 --no-wait` and end it with `jidr gps stop Phone`. Grant the app location first (`--grant` on install).
 - A voice or speech flow: start it in the app, then play a WAV into the microphone with `jidr audio inject Phone ~/prompt.wav --no-wait` (8–48 kHz, mono or stereo); it plays as the app reads the microphone. End it with `jidr audio stop Phone`. Devices made with the `agent-lean` profile have no audio.
 - A fingerprint login: enroll a finger once. Set a PIN (`adb -s emulator-5556 shell locksettings set-pin 1111`), open `adb -s emulator-5556 shell am start -a android.settings.FINGERPRINT_ENROLL`, enter the PIN, step through the intro, then repeat `jidr finger touch Phone` and `jidr finger remove Phone` until Android says the fingerprint was added. Then open the app's fingerprint prompt and play `jidr finger scenario Phone recognized` (succeeds), `unrecognized` (fails) or `dirty`, `partial`, `insufficient`, `too-fast`, `too-slow` (help messages; API 31 or later). With MCP: `command_run {command: "fingerprint.scenario", params: {device, scenario}}`, with `_` in the names (`too_fast`). "Nothing was authenticating" means the prompt wasn't open.
 - To retry a flow from the same state, save a snapshot before it and load it between tries (`jidr snapshot save Phone start`, `jidr snapshot load Phone start`).

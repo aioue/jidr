@@ -84,6 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             max_width: Some(args.size),
             max_height: Some(args.size),
             fps: None,
+            watch_only: false,
         })
         .await?;
     let info = screen.info().clone();

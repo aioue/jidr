@@ -567,6 +567,33 @@ pub fn audio(v: &Value) -> String {
     )
 }
 
+/// A `gps.route` result: how far the replay got.
+pub fn route(v: &Value) -> String {
+    let km = |k: &str| v[k].as_f64().unwrap_or(0.0) / 1000.0;
+    let (done, total) = (km("distance_m"), km("total_m"));
+    let laps = match v["laps"].as_u64().unwrap_or(0) {
+        0 => String::new(),
+        1 => " after 1 full lap".into(),
+        n => format!(" after {n} full laps"),
+    };
+    if done >= total {
+        format!("The route ended: {total:.1} km{laps}.")
+    } else {
+        format!("The route stopped at {done:.1} of {total:.1} km{laps}.")
+    }
+}
+
+/// A `gps.route_control` result.
+pub fn route_control(v: &Value, device: &str) -> String {
+    // The daemon keeps an f32: 1.1 comes back as 1.100000023841858.
+    let speed = v["speed"].as_f64().unwrap_or(1.0) as f32;
+    if v["paused"] == true {
+        format!("The route on {device} is paused, at {speed}×.")
+    } else {
+        format!("The route on {device} is playing at {speed}×.")
+    }
+}
+
 /// A `file.sync.start` result.
 pub fn sync(v: &Value) -> String {
     let id = s(v, "id");
@@ -753,6 +780,27 @@ mod tests {
         assert_eq!(recording(&v), "Saved /m/a.mp4 (5 s).");
         let v = json!({ "path": "/m/a.mp4", "duration_s": 4.9, "audio": false });
         assert_eq!(recording(&v), "Saved /m/a.mp4 (5 s, no audio).");
+    }
+
+    #[test]
+    fn routes_say_how_far_they_got() {
+        let v = json!({ "distance_m": 10_800.0, "total_m": 10_800.0, "laps": 0 });
+        assert_eq!(route(&v), "The route ended: 10.8 km.");
+        let v = json!({ "distance_m": 4_100.0, "total_m": 10_800.0, "laps": 2 });
+        assert_eq!(
+            route(&v),
+            "The route stopped at 4.1 of 10.8 km after 2 full laps."
+        );
+        let v = json!({ "speed": 1.1f32, "paused": false });
+        assert_eq!(
+            route_control(&v, "Phone"),
+            "The route on Phone is playing at 1.1×."
+        );
+        let v = json!({ "speed": 2.0, "paused": true });
+        assert_eq!(
+            route_control(&v, "Phone"),
+            "The route on Phone is paused, at 2×."
+        );
     }
 
     #[test]

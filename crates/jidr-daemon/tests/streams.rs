@@ -269,6 +269,10 @@ async fn bad_stream_params_are_usage_or_not_found() {
             "usage",
         ),
         (
+            json!({ "kind": "pipe", "target": "adb", "device": "E", "watch_only": true }),
+            "usage",
+        ),
+        (
             json!({ "kind": "tunnel", "target": "adb", "device": "E" }),
             "usage",
         ),
@@ -906,6 +910,112 @@ mod screen {
         );
         drop(s);
         h.stop().await;
+    }
+
+    /// `watch_only` (#203): neither opening, watching nor closing it is
+    /// activity, and hibernation ends it like a stop.
+    #[tokio::test]
+    async fn a_watch_only_screen_stream_lets_its_device_auto_hibernate_on_time() {
+        let h = Harness::start().await;
+        running(&h).await;
+        let mut c = h.client().await;
+        c.ok("settings.set", json!({ "auto_hibernate_minutes": 10 }))
+            .await;
+        let state = h.daemon.state().clone();
+        let small = json!({ "max_width": 90, "max_height": 160, "watch_only": true });
+        let before = h.daemon.client_count();
+        let limit = Duration::from_secs(10 * 60);
+
+        // Were any of the below activity, the device would be idle for less
+        // than the limit at `due`.
+        let due = Instant::now() + limit;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut s = open(&h, small.clone()).await;
+        let (first, _) = s.screen().await;
+        s.ack(first.seq).await;
+        drop(s);
+        wait_for_clients(&h, before).await;
+
+        let mut s = open(&h, small).await;
+        s.screen().await;
+        assert!(
+            state
+                .auto_hibernate(due - Duration::from_secs(60))
+                .await
+                .is_empty(),
+            "not before its time"
+        );
+        assert_eq!(state.auto_hibernate(due).await.len(), 1);
+        loop {
+            let f = s.frame().await.expect("a close frame");
+            if f.ty == FrameType::Close {
+                assert_eq!(
+                    ClosePayload::parse(&f.payload).unwrap(),
+                    ClosePayload::default()
+                );
+                break;
+            }
+        }
+        h.stop().await;
+    }
+
+    /// A normal stream still protects the device a watch-only one is on.
+    #[tokio::test]
+    async fn a_normal_screen_stream_counts_next_to_a_watch_only_one() {
+        let h = Harness::start().await;
+        running(&h).await;
+        let mut c = h.client().await;
+        c.ok("settings.set", json!({ "auto_hibernate_minutes": 10 }))
+            .await;
+        let state = h.daemon.state().clone();
+        let later = Instant::now() + Duration::from_secs(30 * 60);
+        let _watching = open(&h, json!({ "max_width": 90, "watch_only": true })).await;
+        // `false` is the same as leaving it out.
+        let _using = open(&h, json!({ "max_width": 90, "watch_only": false })).await;
+        assert!(state.auto_hibernate(later).await.is_empty());
+        h.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_watch_only_screen_stream_is_closed_by_input_and_takes_the_rest() {
+        let h = Harness::start().await;
+        running(&h).await;
+        let small = json!({ "max_width": 90, "max_height": 160, "watch_only": true });
+        for event in [
+            json!({ "type": "touch", "action": "down", "pointer": 0, "x": 0.5, "y": 0.5 }),
+            json!({ "type": "key", "key": "a", "action": "press" }),
+            json!({ "type": "text", "text": "a" }),
+            json!({ "type": "wheel", "dx": 0, "dy": 40 }),
+        ] {
+            let mut c = open(&h, small.clone()).await;
+            let (first, _) = c.screen().await;
+            c.ack(first.seq).await;
+            c.input(event.clone()).await;
+            assert_eq!(
+                c.closed_with_error().await,
+                "this stream is watch-only",
+                "{event}"
+            );
+        }
+        assert!(h.backend.input_events().is_empty());
+
+        // Acks, a resize, a keyframe request and unknown events are no input.
+        let mut c = open(&h, small).await;
+        let (first, _) = c.screen().await;
+        c.ack(first.seq).await;
+        c.input(json!({ "type": "keyframe" })).await;
+        c.input(json!({ "type": "later" })).await;
+        c.send(FrameType::Resize, br#"{"width":46,"height":80}"#)
+            .await;
+        for _ in 0..20 {
+            let (header, _) = c.screen().await;
+            c.ack(header.seq).await;
+            if header.width <= 46 {
+                h.stop().await;
+                return;
+            }
+        }
+        panic!("the resize had no effect");
     }
 }
 

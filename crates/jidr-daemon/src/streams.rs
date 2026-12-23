@@ -43,7 +43,8 @@ const FRAME_GRACE: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub(crate) struct Prepared {
     run: Run,
-    /// Keeps the device from auto-hibernating while the stream is open.
+    /// Keeps the device from auto-hibernating while the stream is open
+    /// (`None` for a `watch_only` screen).
     _open: Option<OpenStream>,
 }
 
@@ -121,10 +122,14 @@ impl Daemon {
 
     /// Checks a pipe's params and connects its target.
     async fn pipe_prepare(&self, p: &StreamOpenParams) -> JidrResult<(Run, Option<Uuid>)> {
-        if p.codecs.is_some() || p.max_width.is_some() || p.max_height.is_some() || p.fps.is_some()
+        if p.codecs.is_some()
+            || p.max_width.is_some()
+            || p.max_height.is_some()
+            || p.fps.is_some()
+            || p.watch_only.is_some()
         {
             return Err(JidrError::usage(
-                "codecs, max_width, max_height and fps are for screen streams, not pipes",
+                "codecs, max_width, max_height, fps and watch_only are for screen streams, not pipes",
             ));
         }
         Ok(match p.target.as_str() {

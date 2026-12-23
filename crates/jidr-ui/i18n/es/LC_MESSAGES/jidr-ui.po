@@ -1825,6 +1825,14 @@ msgstr "Desplázate hasta el final para aceptar. Si rechazas, el SDK no se insta
 msgid "I accept"
 msgstr "Acepto"
 
+#: ui/launcher.slint
+msgid "Turn off the live preview"
+msgstr "Desactivar la vista previa en vivo"
+
+#: ui/launcher.slint
+msgid "Show a live preview"
+msgstr "Mostrar una vista previa en vivo"
+
 #: ui/launcher.slint ui/snapshots.slint
 msgid "Restore"
 msgstr "Restaurar"

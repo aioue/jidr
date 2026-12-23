@@ -3331,6 +3331,7 @@ dependencies = [
  "jidr-proto",
  "jidr-simctl",
  "jidr-testkit",
+ "jpeg-encoder",
  "open",
  "png",
  "reqwest",
@@ -3348,6 +3349,7 @@ dependencies = [
  "tracing",
  "uuid",
  "winreg",
+ "zune-jpeg",
 ]
 
 [[package]]

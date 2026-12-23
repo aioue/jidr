@@ -255,6 +255,9 @@ mod tests {
             vec!["none", "adb", "magisk"]
         );
         assert_eq!(words("install Phone", ""), vec!["<files>"]);
+        assert_eq!(words("gps route Phone", ""), vec!["<files>"]);
+        assert_eq!(words("root module install", "T"), vec!["Tablet"]);
+        assert_eq!(words("root module install Phone", ""), vec!["<files>"]);
         assert_eq!(words("source", ""), vec!["<files>"]);
         assert!(words("device start", "--").contains(&"--cold-boot".to_string()));
         assert!(words("device start", "--").contains(&"--json".to_string()));

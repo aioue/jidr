@@ -288,6 +288,7 @@ mod screen {
             max_width,
             max_height,
             fps: None,
+            watch_only: false,
         }
     }
 

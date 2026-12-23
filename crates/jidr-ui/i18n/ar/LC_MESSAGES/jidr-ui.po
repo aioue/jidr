@@ -1890,6 +1890,14 @@ msgstr "مرّر إلى النهاية لتتمكن من القبول. الرف�
 msgid "I accept"
 msgstr "أوافق"
 
+#: ui/launcher.slint
+msgid "Turn off the live preview"
+msgstr "إيقاف المعاينة المباشرة"
+
+#: ui/launcher.slint
+msgid "Show a live preview"
+msgstr "إظهار معاينة مباشرة"
+
 #: ui/launcher.slint ui/snapshots.slint
 msgid "Restore"
 msgstr "استعادة"

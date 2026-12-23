@@ -123,6 +123,11 @@ pub struct StreamOpenParams {
     /// A screen stream: the client's frame-rate cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<u32>,
+    /// A screen stream: only watch. It doesn't count as using the device for
+    /// auto-hibernate (D42), and an input event closes it. A daemon that
+    /// predates the field refuses it, so clients leave it out unless set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_only: Option<bool>,
 }
 
 /// Result of `stream.open`; the connection carries frames after its line.
@@ -659,6 +664,11 @@ mod tests {
             (p.max_width, p.max_height, p.fps),
             (Some(720), Some(1280), Some(30))
         );
+        assert_eq!(p.watch_only, None);
+        assert_eq!(serde_json::to_string(&p).unwrap(), json);
+        let json = r#"{"kind":"screen","target":"emulator","device":"d","watch_only":true}"#;
+        let p: StreamOpenParams = serde_json::from_str(json).unwrap();
+        assert_eq!(p.watch_only, Some(true));
         assert_eq!(serde_json::to_string(&p).unwrap(), json);
         assert!(
             serde_json::from_str::<StreamOpenParams>(

@@ -121,6 +121,47 @@ mod bridge {
         std::fs::write(&stop, "").unwrap();
         assert_eq!(second.wait().unwrap().code(), Some(255));
     }
+
+    /// The fake dies and its caller sees that, but the daemon's side of the
+    /// connection stays open until the daemon closes it.
+    #[test]
+    fn fake_ssh_half_open_bridge_leaves_the_daemon_side_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let stop = dir.path().join("stop");
+        let ssh = install_fake_ssh(
+            dir.path(),
+            FakeSsh::HalfOpenBridge {
+                socket: &socket,
+                first_line: Some("hi"),
+                stop_file: &stop,
+            },
+        )
+        .unwrap();
+        let mut child = Command::new(&ssh)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _stdin = child.stdin.take();
+        let (daemon, _) = listener.accept().unwrap();
+        let mut read = BufReader::new(daemon);
+        let mut line = String::new();
+        read.read_line(&mut line).unwrap();
+        assert_eq!(line, "hi\n");
+
+        std::fs::write(&stop, "").unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(255));
+        // The caller's end closed: nothing left behind holds its stdout.
+        let mut out = Vec::new();
+        child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+        assert!(out.is_empty());
+        // The daemon's end didn't: a closed socket would read 0 bytes.
+        read.get_ref().set_nonblocking(true).unwrap();
+        let e = read.read(&mut [0u8; 1]).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+    }
 }
 
 #[test]

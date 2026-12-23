@@ -1805,6 +1805,14 @@ msgstr "滚动到末尾才能接受。拒绝则不会安装 SDK。"
 msgid "I accept"
 msgstr "我接受"
 
+#: ui/launcher.slint
+msgid "Turn off the live preview"
+msgstr "关闭实时预览"
+
+#: ui/launcher.slint
+msgid "Show a live preview"
+msgstr "显示实时预览"
+
 #: ui/launcher.slint ui/snapshots.slint
 msgid "Restore"
 msgstr "恢复"
