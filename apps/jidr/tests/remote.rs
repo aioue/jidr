@@ -323,6 +323,8 @@ fn an_old_jidr_on_the_server_says_to_upgrade_and_exits_8() {
     );
 }
 
+/// Also the regression test for a shell that used a host and never exited on
+/// Windows: `jidr_stdin` gives it 60 s.
 #[test]
 fn the_shell_sends_a_line_to_the_host_it_names() {
     let h = hosted_with_mini();

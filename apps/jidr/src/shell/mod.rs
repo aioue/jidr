@@ -92,7 +92,6 @@ pub fn main(cli: &Cli, script: Option<&Path>, out: Out) -> u8 {
         Err(e) => return out.err(&e),
     };
     let mut s = Session {
-        rt,
         paths,
         out,
         restart_stale: cli.restart_stale,
@@ -103,6 +102,7 @@ pub fn main(cli: &Cli, script: Option<&Path>, out: Out) -> u8 {
         device: None,
         vocab: Arc::new(Mutex::new(Vocab::default())),
         depth: 0,
+        rt,
     };
     match script {
         Some(p) if p != Path::new("-") => s.script_file(p),
@@ -118,7 +118,6 @@ pub fn main(cli: &Cli, script: Option<&Path>, out: Out) -> u8 {
 }
 
 struct Session {
-    rt: tokio::runtime::Runtime,
     paths: JidrPaths,
     /// The shell's own `--json` / `--quiet`, applied to every line.
     out: Out,
@@ -135,6 +134,10 @@ struct Session {
     device: Option<String>,
     vocab: Arc<Mutex<Vocab>>,
     depth: usize,
+    /// Last, so it is dropped after the connections: on Windows it waits for
+    /// the thread that reads a host's `ssh`, which ends when the connection
+    /// drops and kills the `ssh`. The other way round the shell never exits.
+    rt: tokio::runtime::Runtime,
 }
 
 /// Runs `f`, giving up on Ctrl-C (the shell stays up; jobs keep running in
