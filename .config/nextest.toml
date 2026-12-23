@@ -8,3 +8,12 @@ emulator = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = 'binary(~_emulator) | binary(agent_tasks)'
 test-group = 'emulator'
+
+# On Windows a hung boot could run a CI shard into its 90-minute limit and lose
+# the results after it. The slowest of these tests passed in 9.3 minutes there
+# (December 2026), so one that takes 20 is ended, and tried again where
+# `--retries` says so. Twice 20 minutes still leaves the rest of a shard room.
+[[profile.default.overrides]]
+filter = 'binary(~_emulator) | binary(agent_tasks)'
+platform = 'cfg(windows)'
+slow-timeout = { period = "5m", terminate-after = 4 }

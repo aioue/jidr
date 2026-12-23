@@ -521,6 +521,7 @@ fn in_terminal(ctx: &Rc<Ctx>, b: &Bridge, serial: &str, args: &str) {
                 );
                 let ok = crate::desktop::run_in_terminal(&cmd);
                 if !ok {
+                    let cmd = crate::desktop::pasteable(&cmd);
                     toast(&w, tr!("Couldn't open a terminal; run: {}", cmd));
                 }
             }

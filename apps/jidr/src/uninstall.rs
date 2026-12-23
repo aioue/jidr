@@ -139,8 +139,9 @@ pub fn clean_mcp_configs(home: &Path, appdata: Option<&Path>) -> Vec<McpCleanup>
 }
 
 /// Refuses to delete anything that isn't plainly a Jidr directory.
-/// `local_data` is the real `%LOCALAPPDATA%` (Windows), which can sit
-/// outside `home`; it and its `Android` folder are protected too.
+/// `local_data` is the real `%LOCALAPPDATA%` (Windows,
+/// `jidr_sdk::sdk::local_data_dir`), which can sit outside `home`; it and
+/// its `Android` folder are protected too.
 pub fn safe_to_remove(p: &Path, home: &Path, local_data: Option<&Path>) -> bool {
     safe_to_remove_on(p, home, local_data, cfg!(windows))
 }
@@ -320,9 +321,7 @@ pub async fn run(paths: &JidrPaths, home: &Path, purge: bool) -> JidrResult<Repo
     if cfg!(windows) {
         stop_adb_server(paths).await;
     }
-    let local_data = cfg!(windows)
-        .then(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
-        .flatten();
+    let local_data = jidr_sdk::sdk::local_data_dir();
     let local_data = local_data.as_deref();
     remove(&paths.cache, home, local_data, &mut report.removed)?;
     remove(&paths.logs, home, local_data, &mut report.removed)?;
@@ -495,6 +494,23 @@ mod tests {
             Some(&moved),
             true
         ));
+    }
+
+    /// Regression (#188): `uninstall` read the `LOCALAPPDATA` variable while
+    /// `jidr-sdk` asks Windows for the folder, so with the variable unset or
+    /// changed it could have protected another folder than the SDK's.
+    #[test]
+    fn the_sdk_that_jidr_finds_is_never_removed() {
+        use jidr_sdk::sdk::{local_data_dir, studio_default};
+        let home = std::env::temp_dir().join("me");
+        let local = local_data_dir();
+        assert_eq!(local.is_some(), cfg!(windows));
+        let os = jidr_sdk::host::host_os();
+        let sdk = studio_default(os, Some(home.clone()), local.clone()).unwrap();
+        for bad in [sdk.as_path(), sdk.parent().unwrap()] {
+            let safe = safe_to_remove(bad, &home, local.as_deref());
+            assert!(!safe, "{}", bad.display());
+        }
     }
 
     #[test]

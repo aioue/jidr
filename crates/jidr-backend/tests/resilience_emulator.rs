@@ -114,7 +114,9 @@ async fn double_launch_console_adopt_crash() {
     assert_eq!(report.pid, inst.pid);
     let log = report.log.expect("crash log saved");
     let text = std::fs::read_to_string(&log).unwrap();
-    // A Unix signal has no exit code; a terminated Windows process has one.
+    // A Unix signal has no exit code; a terminated Windows process has the
+    // one its killer chose, but the launcher (whose exit is watched) may pass
+    // on another.
     if cfg!(windows) {
         assert!(
             text.contains("reason: emulator was killed")

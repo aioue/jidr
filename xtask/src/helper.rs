@@ -58,7 +58,8 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The toolchain's sysroot; `rust-lld` loads `libLLVM` from `<sysroot>/lib`.
+/// The toolchain's sysroot; `rust-lld` loads `libLLVM` from `<sysroot>/lib`
+/// ([`library_path_var`]).
 fn sysroot() -> Result<PathBuf> {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let out = Command::new(rustc)
@@ -105,7 +106,11 @@ pub fn build(arches: &[&str]) -> Result<Vec<(String, PathBuf)>> {
             target.to_uppercase().replace('-', "_")
         );
         println!("xtask: $ cargo build -p jidr-helper --profile helper --target {target}");
-        let status = Command::new(cargo())
+        let mut build = Command::new(cargo());
+        if let Some(var) = library_path_var(std::env::consts::OS) {
+            build.env(var, &lib);
+        }
+        let status = build
             .args([
                 "build",
                 "--locked",
@@ -119,7 +124,6 @@ pub fn build(arches: &[&str]) -> Result<Vec<(String, PathBuf)>> {
                 target,
             ])
             .env(linker_var, "rust-lld")
-            .env(library_path_var(), &lib)
             .current_dir(&root)
             .status()
             .context("spawning cargo")?;
@@ -146,17 +150,30 @@ pub fn output(target_dir: &Path, arch: &str) -> PathBuf {
         .join("jidr-helper")
 }
 
-fn library_path_var() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "DYLD_FALLBACK_LIBRARY_PATH"
-    } else {
-        "LD_LIBRARY_PATH"
+/// The variable that names more folders to load libraries from on `os`
+/// (`std::env::consts::OS`). Windows has none: it looks next to the program
+/// and on `PATH`.
+fn library_path_var(os: &str) -> Option<&'static str> {
+    match os {
+        "macos" => Some("DYLD_FALLBACK_LIBRARY_PATH"),
+        "windows" => None,
+        _ => Some("LD_LIBRARY_PATH"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_has_no_library_path_variable() {
+        assert_eq!(
+            library_path_var("macos"),
+            Some("DYLD_FALLBACK_LIBRARY_PATH")
+        );
+        assert_eq!(library_path_var("linux"), Some("LD_LIBRARY_PATH"));
+        assert_eq!(library_path_var("windows"), None);
+    }
 
     #[test]
     fn arches_default_to_both_and_are_checked() {

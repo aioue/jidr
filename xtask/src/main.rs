@@ -4,6 +4,7 @@ mod fingerprint_dex;
 mod helper;
 mod i18n;
 mod license_check;
+mod pe;
 mod release;
 mod sim_runner;
 mod skills;
