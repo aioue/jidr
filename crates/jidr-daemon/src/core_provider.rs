@@ -789,6 +789,8 @@ impl CoreProvider {
     async fn edit(&self, p: EditParams) -> JidrResult<Value> {
         let d = self.state.device(&p.device).await?;
         let changes = hw_changes(p.ram_mb, p.cpus, p.width, p.height, p.density);
+        // The measured footprint belongs to the RAM it ran with.
+        let new_ram = p.ram_mb.is_some_and(|mb| mb != self.state.ram_mb(&d));
         if !changes.is_empty() {
             if d.status.is_active() {
                 return Err(JidrError::busy(format!(
@@ -824,6 +826,9 @@ impl CoreProvider {
                     }
                     if let Some(m) = auto {
                         d.auto_hibernate_minutes = m;
+                    }
+                    if new_ram {
+                        d.footprint_mb = None;
                     }
                 }),
             )

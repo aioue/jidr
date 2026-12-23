@@ -183,3 +183,28 @@ async fn budget_percent_setting() {
     }
     h.stop().await;
 }
+
+/// Regression: a measured peak outlived a change of the RAM it was measured
+/// with.
+#[tokio::test]
+async fn editing_the_ram_forgets_the_measured_footprint() {
+    let h = Harness::start_with_memory(16384).await;
+    let mut c = h.client().await;
+    let d = c
+        .ok("device.create", json!({ "name": "Big", "image": "35" }))
+        .await;
+    h.backend.set_footprint(d["avd"].as_str().unwrap(), 7800);
+    c.run("device.start", json!({ "device": "Big" })).await;
+    h.daemon.state().sample_footprints().await;
+    c.ok("device.stop", json!({ "device": "Big" })).await;
+
+    let same = c
+        .ok("device.edit", json!({ "device": "Big", "ram_mb": 4096 }))
+        .await;
+    assert_eq!(same["footprint_mb"], 7800, "unchanged RAM keeps it");
+    let edited = c
+        .ok("device.edit", json!({ "device": "Big", "ram_mb": 2048 }))
+        .await;
+    assert!(edited.get("footprint_mb").is_none(), "{edited}");
+    h.stop().await;
+}

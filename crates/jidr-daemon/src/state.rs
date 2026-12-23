@@ -180,7 +180,7 @@ impl State {
 
     /// Guest RAM of a device: `hw.ramSize` in its `config.ini`, else its
     /// profile's.
-    fn ram_mb(&self, d: &Device) -> u32 {
+    pub(crate) fn ram_mb(&self, d: &Device) -> u32 {
         self.avds()
             .config(&d.avd)
             .ok()
