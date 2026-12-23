@@ -59,9 +59,9 @@ fn answer(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
             "dumpsys battery" => reply.out("  USB powered: true\n  status: 2\n  level: 87\n  scale: 100\n"),
             "wm size" => reply.out("Physical size: 1080x2400\n"),
             "wm density" => reply.out("Physical density: 420\n"),
-            "dumpsys input | grep -m1 SurfaceOrientation" => {
-                reply.out("      SurfaceOrientation: 1\n")
-            }
+            cmd if cmd.starts_with("dumpsys window displays") => reply.out(
+                "  Display: mDisplayId=0 (organized)\n    mCurrentRotation=ROTATION_90\n",
+            ),
             cmd if cmd.contains("uiautomator dump ") => reply.out(
                 "UI hierchary dumped to: /data/local/tmp/jidr_ui.xml\n\
                  <?xml version='1.0'?><hierarchy rotation=\"1\"/>\n",

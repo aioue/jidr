@@ -308,3 +308,38 @@ async fn ui_dump_retries_stay_within_the_timeout() {
     assert!(err.message.contains("null root node"), "{err}");
     assert!(start.elapsed() < Duration::from_secs(30));
 }
+
+/// A 1080x2400 device whose window manager prints `window` and whose input
+/// dispatcher prints `input`; like `grep`, an empty answer exits 1.
+async fn size_of(window: &'static str, input: &'static str) -> (u32, u32) {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = install_fake_fn(dir.path(), "adb", move |call, reply| {
+        let cmd = call.arg(1);
+        let out = if cmd == "wm size" {
+            "Physical size: 1080x2400\n"
+        } else if cmd.starts_with("dumpsys window displays") {
+            window
+        } else {
+            assert!(cmd.starts_with("dumpsys input"), "{cmd}");
+            input
+        };
+        reply.out(out);
+        i32::from(out.is_empty())
+    })
+    .unwrap();
+    Adb::new(bin).screen_size().await.unwrap()
+}
+
+#[tokio::test]
+async fn screen_size_takes_the_rotation_from_the_window_manager() {
+    // API 37: `dumpsys input` has no `SurfaceOrientation`.
+    let turned = "  Display: mDisplayId=0 (organized)\n    mCurrentRotation=ROTATION_90\n";
+    assert_eq!(size_of(turned, "").await, (2400, 1080));
+}
+
+#[tokio::test]
+async fn screen_size_falls_back_to_the_input_dispatcher() {
+    let turned = "      SurfaceOrientation: 1\n";
+    assert_eq!(size_of("", turned).await, (2400, 1080));
+    assert_eq!(size_of("", "").await, (1080, 2400));
+}

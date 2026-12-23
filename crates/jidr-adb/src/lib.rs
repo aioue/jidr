@@ -237,18 +237,30 @@ impl Adb {
     }
 
     /// The screen size in device pixels with the current rotation applied
-    /// (`wm size`, then `SurfaceOrientation` from `dumpsys input`): the space
-    /// `input tap` and screenshots use.
+    /// (`wm size`, then the default display's rotation from the window
+    /// manager): the space `input tap` and screenshots use.
     pub async fn screen_size(&self) -> JidrResult<(u32, u32)> {
         let wm = self.shell("wm size").await?;
         let (w, h) = parse_wm_size(&wm).ok_or_else(|| {
             JidrError::unexpected(format!("can't read the screen size from {:?}", wm.trim()))
         })?;
-        let input = self
-            .shell("dumpsys input | grep -m1 SurfaceOrientation")
+        // grep on the device: the whole dump is long.
+        let window = self
+            .shell("dumpsys window displays | grep -E 'Display: mDisplayId=|mCurrentRotation=|mRotation='")
             .await
             .unwrap_or_default();
-        Ok(if is_rotated(&input) { (h, w) } else { (w, h) })
+        let rotated = match window_rotated(&window) {
+            Some(rotated) => rotated,
+            // A window manager that doesn't say: the input dispatcher's
+            // `SurfaceOrientation` (gone on API 37).
+            None => is_rotated(
+                &self
+                    .shell("dumpsys input | grep -m1 SurfaceOrientation")
+                    .await
+                    .unwrap_or_default(),
+            ),
+        };
+        Ok(if rotated { (h, w) } else { (w, h) })
     }
 
     /// The UI hierarchy as uiautomator XML, dumped to `file` on the device
@@ -615,6 +627,29 @@ pub fn is_rotated(dumpsys_line: &str) -> bool {
         .is_some_and(|o| o % 2 == 1)
 }
 
+/// Whether the default display is a quarter turn, from `dumpsys window
+/// displays`: `mCurrentRotation=ROTATION_90`, else `mRotation=1`. `None` when
+/// display 0 has neither. Other displays have their own rotation.
+pub fn window_rotated(dumpsys: &str) -> Option<bool> {
+    const DISPLAY: &str = "Display: mDisplayId=";
+    let mut lines = dumpsys.lines().map(str::trim);
+    lines.find(|l| {
+        l.strip_prefix(DISPLAY)
+            .is_some_and(|id| id.split_whitespace().next() == Some("0"))
+    })?;
+    let display: Vec<&str> = lines.take_while(|l| !l.starts_with(DISPLAY)).collect();
+    ["mCurrentRotation=", "mRotation="].iter().find_map(|key| {
+        display
+            .iter()
+            .flat_map(|l| l.split_whitespace())
+            .find_map(|word| match word.strip_prefix(key)? {
+                "0" | "2" | "ROTATION_0" | "ROTATION_180" => Some(false),
+                "1" | "3" | "ROTATION_90" | "ROTATION_270" => Some(true),
+                _ => None,
+            })
+    })
+}
+
 fn is_null_root(e: &JidrError) -> bool {
     e.message.contains(NULL_ROOT)
 }
@@ -680,6 +715,32 @@ mod tests {
         assert!(!is_rotated("    SurfaceOrientation: 2"));
         assert!(is_rotated("    SurfaceOrientation: 3"));
         assert!(!is_rotated(""));
+    }
+
+    #[test]
+    fn window_rotation_is_the_default_displays() {
+        let dump = |zero: &str, other: &str| {
+            format!(
+                "  Display: mDisplayId=2 (organized)\n    {other}\n  Display: mDisplayId=0 (organized)\n    {zero}\n  Display: mDisplayId=3\n    {other}\n"
+            )
+        };
+        let turned = "mCurrentRotation=ROTATION_90";
+        let upright = "mCurrentRotation=ROTATION_0";
+        assert_eq!(window_rotated(&dump(turned, upright)), Some(true));
+        assert_eq!(window_rotated(&dump(upright, turned)), Some(false));
+        assert_eq!(
+            window_rotated(&dump("mCurrentRotation=ROTATION_270", upright)),
+            Some(true)
+        );
+        assert_eq!(
+            window_rotated(&dump("mCurrentRotation=ROTATION_180", turned)),
+            Some(false)
+        );
+        let old = "mRotation=1 mDeferredRotationPauseCount=0";
+        assert_eq!(window_rotated(&dump(old, upright)), Some(true));
+        assert_eq!(window_rotated(&dump("mRotation=0", turned)), Some(false));
+        assert_eq!(window_rotated(&dump("mLastRotation=1", turned)), None);
+        assert_eq!(window_rotated(""), None);
     }
 
     #[test]
