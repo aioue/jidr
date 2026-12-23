@@ -168,6 +168,18 @@ pub enum Cmd {
         #[arg(long)]
         android_id: Option<String>,
     },
+    /// The device's location: set a point, or replay a GPX or KML route.
+    Gps {
+        #[command(subcommand)]
+        cmd: GpsCmd,
+    },
+    /// Save a PNG of a running device's screen (default ~/Pictures/Jidr).
+    Screenshot {
+        device: String,
+        /// Where to save it.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     /// Record a running device's screen and audio until Ctrl-C: MP4 with
     /// H.264 and AAC on macOS (default ~/Movies/Jidr), WebM with VP9 and
     /// Vorbis on Linux (default ~/Videos/Jidr, at most 180 s).
@@ -1138,6 +1150,19 @@ pub enum RootCmd {
         #[arg(value_enum)]
         state: OnOff,
     },
+    /// Magisk modules on a Full-root device.
+    Module {
+        #[command(subcommand)]
+        cmd: ModuleCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModuleCmd {
+    /// Install a Magisk or Zygisk module zip on a running Full-root device,
+    /// reboot it and check that Magisk loaded the module. `jidr flash` takes
+    /// any zip and does the same with a module.
+    Install { device: String, zip: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1294,6 +1319,48 @@ pub enum AudioCmd {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum GpsCmd {
+    /// Put the device at a point, in decimal degrees.
+    Set {
+        device: String,
+        /// Latitude, -90 to 90.
+        #[arg(allow_negative_numbers = true)]
+        lat: f64,
+        /// Longitude, -180 to 180.
+        #[arg(allow_negative_numbers = true)]
+        lon: f64,
+        /// Metres above sea level (default 0).
+        #[arg(long, allow_negative_numbers = true)]
+        altitude: Option<f64>,
+    },
+    /// Move along a GPX or KML route until it ends or Ctrl-C stops it. From
+    /// another terminal, `gps pause`, `resume`, `speed` and `stop` control it.
+    Route {
+        device: String,
+        /// A .gpx or .kml file.
+        file: PathBuf,
+        /// Playback speed as a multiplier, up to 64: 1 is 10 metres per
+        /// second (36 km/h), 2 is twice that.
+        #[arg(long, default_value_t = 1.0)]
+        speed: f64,
+        /// Start again at the end, until `jidr gps stop`.
+        #[arg(long = "loop")]
+        repeat: bool,
+        /// Print the job id and return; stop it with `jidr gps stop`.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Hold the running route where it is.
+    Pause { device: String },
+    /// Go on with a paused route.
+    Resume { device: String },
+    /// Change the running route's speed (a multiplier, as `gps route --speed`).
+    Speed { device: String, speed: f64 },
+    /// Stop the running route; the device stays where it is.
+    Stop { device: String },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum InputCmd {
     /// Tap at screen pixels.
     Tap { device: String, x: u32, y: u32 },
@@ -1411,6 +1478,7 @@ impl Cmd {
             | Cmd::Flash { device, .. }
             | Cmd::Logcat { device, .. }
             | Cmd::Identity { device, .. }
+            | Cmd::Screenshot { device, .. }
             | Cmd::Record { device, .. } => Some(device),
             Cmd::Sync { cmd } => match cmd {
                 SyncCmd::Start { device, .. } => Some(device),
@@ -1428,7 +1496,10 @@ impl Cmd {
                 | RootCmd::Verify { device }
                 | RootCmd::Status { device }
                 | RootCmd::Helper { device }
-                | RootCmd::AutoGrant { device, .. } => Some(device),
+                | RootCmd::AutoGrant { device, .. }
+                | RootCmd::Module {
+                    cmd: ModuleCmd::Install { device, .. },
+                } => Some(device),
             },
             Cmd::Snapshot { cmd } => match cmd {
                 SnapshotCmd::List { device }
@@ -1457,6 +1528,14 @@ impl Cmd {
             },
             Cmd::Audio { cmd } => match cmd {
                 AudioCmd::Inject { device, .. } | AudioCmd::Stop { device } => Some(device),
+            },
+            Cmd::Gps { cmd } => match cmd {
+                GpsCmd::Set { device, .. }
+                | GpsCmd::Route { device, .. }
+                | GpsCmd::Pause { device }
+                | GpsCmd::Resume { device }
+                | GpsCmd::Speed { device, .. }
+                | GpsCmd::Stop { device } => Some(device),
             },
             Cmd::Input { cmd } => match cmd {
                 InputCmd::Tap { device, .. }
@@ -1536,6 +1615,8 @@ impl Cmd {
             | Cmd::Finger { .. }
             | Cmd::Network { .. }
             | Cmd::Identity { .. }
+            | Cmd::Gps { .. }
+            | Cmd::Screenshot { .. }
             | Cmd::Record { .. }
             | Cmd::Audio { .. }
             | Cmd::Input { .. }
@@ -1717,6 +1798,51 @@ mod tests {
                 .is_err()
         );
         assert!(Cli::try_parse_from(["jidr", "audio", "stop", "P"]).is_ok());
+    }
+
+    #[test]
+    fn gps_flags() {
+        let gps = |args: &[&str]| {
+            let all = ["jidr", "gps"].iter().chain(args);
+            match Cli::try_parse_from(all).map(|c| c.cmd) {
+                Ok(Cmd::Gps { cmd }) => Ok(cmd),
+                Ok(other) => panic!("{other:?}"),
+                Err(e) => Err(e),
+            }
+        };
+        // South and west are negative, and options may come in between.
+        let set = ["set", "Phone", "-33.86", "--altitude", "-2.5", "-151.2"];
+        let GpsCmd::Set {
+            lat, lon, altitude, ..
+        } = gps(&set).unwrap()
+        else {
+            panic!("not gps set");
+        };
+        assert_eq!((lat, lon, altitude), (-33.86, -151.2, Some(-2.5)));
+
+        let GpsCmd::Route {
+            speed,
+            repeat,
+            no_wait,
+            ..
+        } = gps(&["route", "Phone", "a.gpx"]).unwrap()
+        else {
+            panic!("not gps route");
+        };
+        assert_eq!((speed, repeat, no_wait), (1.0, false, false));
+        let GpsCmd::Route { speed, repeat, .. } =
+            gps(&["route", "Phone", "a.kml", "--speed", "0.5", "--loop"]).unwrap()
+        else {
+            panic!("not gps route");
+        };
+        assert_eq!((speed, repeat), (0.5, true));
+
+        for ok in [&["pause", "P"][..], &["resume", "P"], &["stop", "P"]] {
+            assert!(gps(ok).is_ok(), "{ok:?}");
+        }
+        for bad in [&["set", "P", "1"][..], &["route", "P"], &["speed", "P"]] {
+            assert!(gps(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

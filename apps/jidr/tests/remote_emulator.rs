@@ -220,11 +220,7 @@ fn remote_emulator() {
 
     // A screenshot with a path is downloaded to this machine.
     let shot = tmp.path().join("shot.png");
-    laptop.on_rig(&[
-        "call",
-        "media.screenshot",
-        &json!({ "device": name, "path": shot }).to_string(),
-    ]);
+    laptop.on_rig(&["screenshot", &name, "-o", shot.to_str().unwrap()]);
     assert!(std::fs::read(&shot).unwrap().starts_with(PNG_MAGIC));
 
     // A pull is downloaded too.

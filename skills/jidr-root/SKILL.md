@@ -72,12 +72,13 @@ On a running `magisk` device, flash a module zip from this machine; the device r
 
 ```bash
 jidr --json flash Phone /Users/me/Downloads/module.zip
+jidr --json root module install Phone /Users/me/Downloads/module.zip   # the same, but only for a module on a magisk device
 ```
 
 - Use an absolute path. Zygisk modules (LSPosed and similar) install the same way; Magisk has Zygisk on by default on emulators. If the result has a `note`, tell the user.
 - Recovery (TWRP, GApps), Riru and OTA/factory image zips are refused with exit 2 and the reason in `error.message` (`error.data.kind` says which). Don't try to work around it: the emulator has no recovery or fastboot. Explain it to the user.
-- On a device without Full root, a module zip is only copied to `/sdcard/Download` (`"action": "pushed"`). Switch to `magisk` first if the user wants it installed.
-- Install only modules the user gave you or named: a module runs as root at every boot. `file.flash` is flagged destructive, so through MCP it needs an agent-owned device or `--allow-destructive`.
+- On a device without Full root, `flash` only copies a module zip to `/sdcard/Download` (`"action": "pushed"`) and `root module install` exits 2. Switch to `magisk` first if the user wants it installed.
+- Install only modules the user gave you or named: a module runs as root at every boot. `file.flash` and `root.module.install` are flagged destructive, so through MCP they need an agent-owned device or `--allow-destructive`.
 
 ## Intercept HTTPS: CA certificate and proxy
 

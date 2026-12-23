@@ -1,6 +1,7 @@
-//! Commands that follow a job on a remote host through a dropped ssh
-//! connection (#170): `phone record`, `audio inject` and `device start
-//! --timeout`. The laptop's `jidr` reaches a `TestDaemon` over a fake `ssh`
+//! Commands that move files or follow a job on a remote host, also through a
+//! dropped ssh connection (#170): `phone record`, `audio inject`, `device
+//! start --timeout`, `gps route`, `screenshot` and `root module install`
+//! (#168). The laptop's `jidr` reaches a `TestDaemon` over a fake `ssh`
 //! that dies when a test creates its stop file.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
@@ -15,10 +16,11 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use common::Env;
-use jidr_core::provider::{CallCtx, CommandProvider, CommandSpec};
+use jidr_core::provider::{CallCtx, CommandProvider, CommandSpec, DeviceParams, parse_params};
 use jidr_core::{Endpoint, JidrError, JidrResult};
 use jidr_daemon::testing::TestDaemon;
 use jidr_testkit::{Call, FakeSsh, Reply, install_fake_fn, install_fake_ssh, set_rules};
+use jidr_widgets::gps;
 use serde_json::{Value, json};
 
 const JIDR: &str = env!("CARGO_BIN_EXE_jidr");
@@ -57,6 +59,89 @@ impl CommandProvider for FakeAudio {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(json!({ "played": played }))
+    }
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake";
+
+/// Stand-ins for the commands of #168, which need an emulator, with the real
+/// ones' specs and param types. A route plays until `gps.route_stop` or
+/// `route.done`; every call is logged as `<method> <params>` in `calls`.
+struct FakeDevice {
+    dir: PathBuf,
+}
+
+#[async_trait::async_trait]
+impl CommandProvider for FakeDevice {
+    fn name(&self) -> &str {
+        "fake-device"
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        let root = jidr_root::provider().commands();
+        jidr_widgets::gps::specs()
+            .into_iter()
+            .chain(jidr_widgets::media::specs())
+            .chain(root)
+            .filter(|s| {
+                s.id.starts_with("gps.")
+                    || ["media.screenshot", "root.module.install"].contains(&s.id.as_str())
+            })
+            .collect()
+    }
+
+    async fn call(&self, ctx: &CallCtx, method: &str, params: Value) -> JidrResult<Value> {
+        use std::io::Write as _;
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("calls"))
+            .unwrap();
+        writeln!(log, "{method} {params}").unwrap();
+        let read = |p: &Path| {
+            std::fs::read_to_string(p).map_err(|e| JidrError::usage(format!("{p:?}: {e}")))
+        };
+        match method {
+            "gps.set" => {
+                let p: gps::SetParams = parse_params(params)?;
+                Ok(json!({ "latitude": p.latitude, "longitude": p.longitude }))
+            }
+            "gps.route" => {
+                let p: gps::RouteParams = parse_params(params)?;
+                let track = read(&p.path)?;
+                ctx.report(None, "Playing");
+                let stop = self.dir.join("route.stop");
+                while !stop.exists() && !self.dir.join("route.done").exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let done = if stop.exists() { 4_100.0 } else { 10_800.0 };
+                Ok(json!({ "distance_m": done, "total_m": 10_800.0, "laps": 0, "track": track }))
+            }
+            "gps.route_control" => {
+                let p: gps::ControlParams = parse_params(params)?;
+                Ok(json!({ "speed": p.speed.unwrap_or(1.0), "paused": p.paused == Some(true) }))
+            }
+            "gps.route_stop" => {
+                let _: DeviceParams = parse_params(params)?;
+                std::fs::write(self.dir.join("route.stop"), b"").unwrap();
+                Ok(json!({ "stopped": true }))
+            }
+            "media.screenshot" => {
+                let p: jidr_widgets::media::ShotParams = parse_params(params)?;
+                let path = p.path.ok_or_else(|| JidrError::usage("no path"))?;
+                std::fs::write(&path, PNG).unwrap();
+                Ok(json!({ "path": path, "width": 1080, "height": 2400 }))
+            }
+            "root.module.install" => {
+                let p: jidr_root::ModuleInstallParams = parse_params(params)?;
+                ctx.report(None, "Rebooting");
+                let id = read(&p.path)?;
+                Ok(
+                    json!({ "installed": true, "module": { "id": id, "version": "v2" }, "note": null }),
+                )
+            }
+            _ => Err(JidrError::usage(format!("unknown method {method}"))),
+        }
     }
 }
 
@@ -99,6 +184,7 @@ impl Drop for Rig {
         // Let the fakes' jobs end, also after a failed assertion.
         let _ = std::fs::write(self.path("rec.stop"), b"");
         let _ = std::fs::write(self.path("audio.done"), b"");
+        let _ = std::fs::write(self.path("route.done"), b"");
         if let Some(d) = self.server.take() {
             self.rt.block_on(d.stop());
         }
@@ -119,10 +205,13 @@ fn rig() -> Rig {
     let audio = FakeAudio {
         done: tmp.path().join("audio.done"),
     };
+    let device = FakeDevice {
+        dir: tmp.path().to_owned(),
+    };
     let server = rt
         .block_on(TestDaemon::start_with_providers(
             tmp.path(),
-            vec![Arc::new(audio)],
+            vec![Arc::new(audio), Arc::new(device)],
         ))
         .unwrap();
     let dir = tmp.path().to_owned();
@@ -161,6 +250,30 @@ fn rig() -> Rig {
 impl Rig {
     fn path(&self, name: &str) -> PathBuf {
         self.tmp.path().join(name)
+    }
+
+    /// Runs `jidr <args>` on the server itself, with no host involved.
+    fn on_server(&self, args: &[&str]) -> std::process::Output {
+        Command::new(JIDR)
+            .args(args)
+            .env("JIDR_HOME", self.path("j"))
+            .env("JIDR_DAEMON_BIN", "/nonexistent/jidr")
+            .env_remove("JIDR_HOST")
+            .env_remove("JIDR_RESTART_STALE")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// The params of the last call of `method` that reached the server.
+    fn last_call(&self, method: &str) -> Value {
+        let calls = std::fs::read_to_string(self.path("calls")).unwrap_or_default();
+        let line = calls
+            .lines()
+            .rev()
+            .find_map(|l| l.strip_prefix(&format!("{method} ")))
+            .unwrap_or_else(|| panic!("no {method} in {calls}"));
+        serde_json::from_str(line).unwrap()
     }
 
     /// Starts `jidr --host mini <args>` in its own process group, which its
@@ -392,4 +505,167 @@ fn a_boot_timeout_ends_while_the_host_is_away() {
     let message = v["error"]["message"].as_str().unwrap();
     assert!(message.contains("could not be cancelled"), "{message}");
     gate.add_permits(1);
+}
+
+/// Runs `args` on the server itself: exit 0, and stdout.
+fn local_text(rig: &Rig, args: &[&str]) -> String {
+    let out = rig.on_server(args);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_screenshot_is_saved_here_and_downloaded_from_a_host() {
+    let rig = rig();
+    let local = rig.path("local.png");
+    let text = local_text(
+        &rig,
+        &["screenshot", "Pixel", "-o", local.to_str().unwrap()],
+    );
+    assert_eq!(text.trim(), format!("Saved {}.", local.display()));
+    assert_eq!(std::fs::read(&local).unwrap(), PNG);
+
+    // `host/device` and `--host` both download the server's file.
+    let shot = rig.path("shot.png");
+    let shot_arg = shot.to_str().unwrap();
+    for args in [
+        &["screenshot", "mini/Pixel", "--output", shot_arg][..],
+        &["--host", "mini", "screenshot", "Pixel", "-o", shot_arg],
+    ] {
+        let v = rig.client.ok(args);
+        assert_eq!(v["path"], shot_arg, "{v}");
+        assert_eq!(std::fs::read(&shot).unwrap(), PNG);
+        std::fs::remove_file(&shot).unwrap();
+        let sent = rig.last_call("media.screenshot");
+        assert_eq!(sent["device"], "Pixel", "{sent}");
+        assert_ne!(sent["path"], shot_arg, "a path in the transfers folder");
+    }
+    assert_eq!(rig.left_on_server(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_root_module_is_installed_here_and_uploaded_to_a_host() {
+    let rig = rig();
+    // The command locks its device, so the daemon has to know it.
+    local_text(&rig, &["device", "create", "Pixel", "--image", "35"]);
+    let zip = rig.path("module.zip");
+    std::fs::write(&zip, "zygisk_lsposed").unwrap();
+    let zip_arg = zip.to_str().unwrap();
+
+    let text = local_text(&rig, &["root", "module", "install", "Pixel", zip_arg]);
+    assert!(
+        text.starts_with("Installed the Magisk module zygisk_lsposed v2 on Pixel;"),
+        "{text}"
+    );
+    assert_eq!(rig.last_call("root.module.install")["path"], zip_arg);
+
+    let v = rig
+        .client
+        .ok(&["root", "module", "install", "mini/Pixel", zip_arg]);
+    assert_eq!(v["module"]["id"], "zygisk_lsposed", "{v}");
+    let sent = rig.last_call("root.module.install");
+    assert_eq!(sent["device"], "Pixel", "{sent}");
+    assert_ne!(sent["path"], zip_arg, "a path in the transfers folder");
+    assert_eq!(rig.left_on_server(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_location_is_set_and_a_route_is_controlled() {
+    let rig = rig();
+    let text = local_text(&rig, &["gps", "set", "Pixel", "-33.86", "151.2"]);
+    assert_eq!(text.trim(), "Location set to -33.86, 151.2.");
+
+    rig.client.ok(&[
+        "gps",
+        "set",
+        "mini/Pixel",
+        "32.9",
+        "13.1",
+        "--altitude",
+        "80",
+    ]);
+    assert_eq!(
+        rig.last_call("gps.set"),
+        json!({ "device": "Pixel", "latitude": 32.9, "longitude": 13.1, "altitude": 80.0 })
+    );
+
+    for (args, sent) in [
+        (
+            &["gps", "pause", "mini/Pixel"][..],
+            json!({ "paused": true }),
+        ),
+        (&["gps", "resume", "mini/Pixel"], json!({ "paused": false })),
+        (
+            &["gps", "speed", "mini/Pixel", "4"],
+            json!({ "speed": 4.0 }),
+        ),
+    ] {
+        rig.client.ok(args);
+        let mut want = sent;
+        want["device"] = json!("Pixel");
+        assert_eq!(rig.last_call("gps.route_control"), want, "{args:?}");
+    }
+    assert_eq!(
+        rig.client.ok(&["gps", "stop", "mini/Pixel"])["stopped"],
+        true
+    );
+}
+
+#[test]
+fn a_route_outlives_a_dropped_connection() {
+    let rig = rig();
+    let gpx = rig.path("run.gpx");
+    std::fs::write(&gpx, "<gpx/>").unwrap();
+    let gpx_arg = gpx.to_str().unwrap();
+    let running = rig.spawn(&["--json", "gps", "route", "Pixel", gpx_arg, "--speed", "2"]);
+    wait_for("the route", || rig.path("calls").exists());
+
+    rig.drop_link();
+    std::fs::write(rig.path("route.done"), b"").unwrap();
+
+    let (code, v) = running.end_json();
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["result"]["track"], "<gpx/>", "{v}");
+    let sent = rig.last_call("gps.route");
+    assert_eq!(
+        (&sent["speed"], &sent["loop"]),
+        (&json!(2.0), &json!(false))
+    );
+    assert_eq!(rig.left_on_server(), Vec::<PathBuf>::new());
+}
+
+/// The Ctrl-C ends `ssh` too, so the stop meets a lost connection.
+#[test]
+fn ctrl_c_stops_the_route_on_the_host() {
+    let rig = rig();
+    let kml = rig.path("run.kml");
+    std::fs::write(&kml, "<kml/>").unwrap();
+    let running = rig.spawn(&["gps", "route", "Pixel", kml.to_str().unwrap(), "--loop"]);
+    // Printed while following the job, so Ctrl-C is handled from here on.
+    running.says("gps.route Playing");
+
+    running.interrupt();
+
+    let (code, stdout) = running.end();
+    assert_eq!(code, Some(0), "{stdout}");
+    assert_eq!(stdout.trim(), "The route stopped at 4.1 of 10.8 km.");
+    assert!(
+        rig.path("route.stop").exists(),
+        "the route was told to stop"
+    );
+    assert_eq!(rig.left_on_server(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_route_without_waiting_prints_its_job() {
+    let rig = rig();
+    let gpx = rig.path("run.gpx");
+    std::fs::write(&gpx, "<gpx/>").unwrap();
+    let args = ["gps", "route", "Pixel", gpx.to_str().unwrap(), "--no-wait"];
+    let text = local_text(&rig, &args);
+    assert!(
+        text.starts_with("Route job ") && text.contains("`jidr gps stop Pixel`"),
+        "{text}"
+    );
 }
