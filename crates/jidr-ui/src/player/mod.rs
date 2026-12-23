@@ -316,6 +316,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
     {
         use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
         app.window().on_winit_window_event(move |_, ev| {
+            crate::preview::window_event(&c, ev);
             match ev {
                 // An open USB phone screen takes the file instead (#92).
                 WindowEvent::HoveredFile(p) if crate::phones::takes_drop(&c) => {

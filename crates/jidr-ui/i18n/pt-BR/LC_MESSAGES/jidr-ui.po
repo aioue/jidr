@@ -1826,6 +1826,14 @@ msgstr "Role até o fim para aceitar. Recusar deixa o SDK sem instalar."
 msgid "I accept"
 msgstr "Aceito"
 
+#: ui/launcher.slint
+msgid "Turn off the live preview"
+msgstr "Desativar a prévia ao vivo"
+
+#: ui/launcher.slint
+msgid "Show a live preview"
+msgstr "Mostrar uma prévia ao vivo"
+
 #: ui/launcher.slint ui/snapshots.slint
 msgid "Restore"
 msgstr "Restaurar"

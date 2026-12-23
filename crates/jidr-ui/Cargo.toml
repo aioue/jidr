@@ -26,6 +26,8 @@ serde_json.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 png.workspace = true
+# The screen stream's frames (#140, D53), behind the live preview (#203).
+zune-jpeg.workspace = true
 tracing.workspace = true
 dirs.workspace = true
 sys-locale.workspace = true
@@ -52,6 +54,7 @@ jidr-daemon = { workspace = true, features = ["testing"] }
 jidr-backend.workspace = true
 # The fake `ssh` behind which a second test daemon stands for a saved host.
 jidr-testkit.workspace = true
+jpeg-encoder.workspace = true
 tempfile.workspace = true
 
 [lints]

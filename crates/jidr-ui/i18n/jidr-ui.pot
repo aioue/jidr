@@ -1811,6 +1811,14 @@ msgstr ""
 msgid "I accept"
 msgstr ""
 
+#: ui/launcher.slint
+msgid "Turn off the live preview"
+msgstr ""
+
+#: ui/launcher.slint
+msgid "Show a live preview"
+msgstr ""
+
 #: ui/launcher.slint ui/snapshots.slint
 msgid "Restore"
 msgstr ""

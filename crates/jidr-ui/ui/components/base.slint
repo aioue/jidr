@@ -205,7 +205,7 @@ export component Kbd inherits Rectangle {
 
 /// Tooltip content (`.tip`): a short label, then the shortcut if there is
 /// one. Shown by `Tooltip` after its 500 ms hover delay (Tooltip spec).
-component Tip inherits Rectangle {
+export component Tip inherits Rectangle {
     in property <string> text;
     in property <string> kbd;
     property <length> pad: 8px;

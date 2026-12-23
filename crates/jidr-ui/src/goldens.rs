@@ -335,6 +335,22 @@ fn with_phones(v: Variant, selected: i32) -> Result<AppWindow, String> {
     Ok(app)
 }
 
+/// A device's screen as the live preview shows it: a status bar, a coloured
+/// header and rows, so a wrong size, crop or turn shows.
+fn preview_frame() -> SharedPixelBuffer<Rgba8Pixel> {
+    let mut frame = SharedPixelBuffer::<Rgba8Pixel>::new(100, 220);
+    for (i, p) in frame.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (i % 100, i / 100);
+        *p = match y {
+            0..10 => Rgba8Pixel::new(24, 32, 48, 255),
+            10..60 => Rgba8Pixel::new(47, 91, 211, 255),
+            _ if (y - 60) % 32 >= 8 && (10..90).contains(&x) => Rgba8Pixel::new(255, 255, 255, 255),
+            _ => Rgba8Pixel::new(226, 230, 240, 255),
+        };
+    }
+    frame
+}
+
 /// Launcher with the four sample devices, Pixel-ish 6.1 selected.
 pub fn populated(v: Variant) -> Result<AppWindow, String> {
     let app = app(v)?;
@@ -365,6 +381,18 @@ pub fn cases() -> Vec<Case> {
         Case {
             name: "launcher-populated-1280",
             render: |v| shot(&populated(v)?, 1280, 800),
+        },
+        Case {
+            // The live preview on in the device's picture (#203).
+            name: "launcher-preview",
+            render: |v| {
+                let app = populated(v)?;
+                app.set_preview_can(true);
+                app.set_preview_on(true);
+                app.set_preview_frame(slint::Image::from_rgba8(preview_frame()));
+                app.set_preview_has_frame(true);
+                shot(&app, 1440, 900)
+            },
         },
         Case {
             name: "launcher-empty",
