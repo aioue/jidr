@@ -102,12 +102,16 @@ impl DeviceInfo {
         }
     }
 
-    /// What the budget expects it to cost: its last measured peak, or its
-    /// guest RAM plus the emulator's own ~2 GB (the daemon's cost model).
+    /// What the budget expects it to cost: its last measured peak, up to the
+    /// daemon's limit, or its guest RAM plus the emulator's own ~2 GB (the
+    /// daemon's cost model).
     pub fn expected_mb(&self) -> u64 {
+        let ram = u64::from(self.ram_mb);
         match self.device.footprint_mb {
-            Some(mb) if mb > 0 => u64::from(mb),
-            _ => u64::from(self.ram_mb) + EMULATOR_OVERHEAD_MB,
+            // Without a known guest RAM there is no limit to apply.
+            Some(mb) if mb > 0 && ram == 0 => u64::from(mb),
+            Some(mb) if mb > 0 => u64::from(mb).min(ram + 2 * EMULATOR_OVERHEAD_MB),
+            _ => ram + EMULATOR_OVERHEAD_MB,
         }
     }
 }
@@ -941,6 +945,19 @@ mod tests {
             pool_base: None,
             network_shaping: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_remembered_peak_counts_up_to_the_daemons_limit() {
+        let mut d = DeviceInfo::new(device(DeviceStatus::Stopped));
+        d.ram_mb = 2048;
+        assert_eq!(d.expected_mb(), 4096);
+        d.device.footprint_mb = Some(5000);
+        assert_eq!(d.expected_mb(), 5000);
+        d.device.footprint_mb = Some(7912);
+        assert_eq!(d.expected_mb(), 6144);
+        d.ram_mb = 0;
+        assert_eq!(d.expected_mb(), 7912, "no known RAM, no limit");
     }
 
     #[test]
