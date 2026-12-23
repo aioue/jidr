@@ -61,14 +61,20 @@ pub enum Cmd {
     },
     /// Copy a file to a device (default destination /sdcard/Download/).
     Push {
+        /// Device name or id.
         device: String,
+        /// File on this machine.
         local: PathBuf,
+        /// Destination on the device.
         remote: Option<String>,
     },
     /// Copy a file from a device.
     Pull {
+        /// Device name or id.
         device: String,
+        /// Path on the device.
         remote: String,
+        /// Where to save it on this machine.
         local: PathBuf,
     },
     /// Keep a folder on this machine copied to a running device, one way:
@@ -82,9 +88,14 @@ pub enum Cmd {
     /// reboots a Full-root device; recovery (TWRP), Riru and OTA/factory
     /// image zips are refused (exit 2); anything else, or a module on a device
     /// without Full root, is copied to /sdcard/Download.
-    Flash { device: String, zip: PathBuf },
+    Flash {
+        /// Device name or id.
+        device: String,
+        zip: PathBuf,
+    },
     /// Show, follow or clear the device log.
     Logcat {
+        /// Device name or id.
         device: String,
         /// Only the last N lines.
         #[arg(long, short = 'n')]
@@ -162,6 +173,7 @@ pub enum Cmd {
     /// A device's Android ID and IMEI (Identifiers); `--android-id`
     /// changes the Android ID (needs Shell or Full root).
     Identity {
+        /// Device name or id.
         device: String,
         /// New Android ID, 16 hex digits, as every installed app reads it.
         /// Restarts the Android framework.
@@ -175,6 +187,7 @@ pub enum Cmd {
     },
     /// Save a PNG of a running device's screen (default ~/Pictures/Jidr).
     Screenshot {
+        /// Device name or id.
         device: String,
         /// Where to save it.
         #[arg(long, short)]
@@ -184,6 +197,7 @@ pub enum Cmd {
     /// H.264 and AAC on macOS (default ~/Movies/Jidr), WebM with VP9 and
     /// Vorbis on Linux (default ~/Videos/Jidr, at most 180 s).
     Record {
+        /// Device name or id.
         device: String,
         /// Where to save it (`.webm` on Linux).
         #[arg(long, short)]
@@ -361,7 +375,10 @@ pub enum ServerCmd {
 #[derive(Debug, Subcommand)]
 pub enum ClientsCmd {
     /// Unpair a client and close its open connections at once.
-    Rm { name: String },
+    Rm {
+        /// Client name (`jidr server clients`).
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -386,9 +403,15 @@ pub enum RemoteCmd {
     #[command(alias = "list")]
     Ls,
     /// Forget a host (nothing changes on the host itself).
-    Rm { name: String },
+    Rm {
+        /// Saved host name (`jidr remote ls`).
+        name: String,
+    },
     /// Connect to a host and report its version, devices and RAM budget.
-    Test { name: String },
+    Test {
+        /// Saved host name (`jidr remote ls`).
+        name: String,
+    },
     /// Reach an emulator on a host with the adb on this computer: listens on
     /// 127.0.0.1, runs `adb connect` to it and stops (`adb disconnect`) on
     /// Ctrl-C.
@@ -477,6 +500,7 @@ pub struct Selection {
 pub enum DeviceCmd {
     /// Create a device.
     Create {
+        /// Name of the new device.
         name: String,
         /// System image: `35`, `35:google_apis`, `35:google_apis_playstore` or a full package.
         #[arg(long, short)]
@@ -536,10 +560,15 @@ pub enum DeviceCmd {
         all_hosts: bool,
     },
     /// Settings, status and disk usage of a device.
-    Details { device: String },
+    Details {
+        /// Device name or id.
+        device: String,
+    },
     /// Copy a stopped device.
     Clone {
+        /// Device name or id.
         device: String,
+        /// Name of the copy.
         name: String,
         /// Keep this snapshot: an instant copy-on-write clone whose first
         /// start resumes it (otherwise the copy cold-boots).
@@ -548,6 +577,7 @@ pub enum DeviceCmd {
     },
     /// Factory reset: wipe all user data.
     Reset {
+        /// Device name or id.
         device: String,
         /// Don't ask for confirmation.
         #[arg(long, short)]
@@ -563,6 +593,7 @@ pub enum DeviceCmd {
     },
     /// Rename a device or change its hardware (while stopped).
     Edit {
+        /// Device name or id.
         device: String,
         /// New name.
         #[arg(long)]
@@ -580,10 +611,14 @@ pub enum DeviceCmd {
         auto_hibernate_default: bool,
     },
     /// gRPC endpoint, token and adb serial of a running device.
-    ConnectInfo { device: String },
+    ConnectInfo {
+        /// Device name or id.
+        device: String,
+    },
     /// Run a shell command on a running device, or open an interactive shell
     /// without one.
     Shell {
+        /// Device name or id.
         device: String,
         /// The command line to run.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -591,6 +626,7 @@ pub enum DeviceCmd {
     },
     /// Zip a device's settings, emulator and crash logs and logcat (for bug reports).
     Logs {
+        /// Device name or id.
         device: String,
         /// Where to write the zip (default: Jidr's logs folder).
         #[arg(long)]
@@ -641,13 +677,17 @@ pub enum PhoneCmd {
     /// Copy a file to the phone (default destination /sdcard/Download/).
     Push {
         phone: String,
+        /// File on this machine.
         local: PathBuf,
+        /// Destination on the phone.
         remote: Option<String>,
     },
     /// Copy a file from the phone.
     Pull {
         phone: String,
+        /// Path on the phone.
         remote: String,
+        /// Where to save it on this machine.
         local: PathBuf,
     },
     /// Show or follow the phone's log.
@@ -720,6 +760,7 @@ pub enum SimCmd {
     },
     /// Create a simulator (unless named: the newest iPhone Pro on the newest iOS runtime that has one).
     Create {
+        /// Name of the new simulator.
         name: String,
         /// Device type name or id, e.g. "iPhone 17 Pro".
         #[arg(long = "type")]
@@ -765,6 +806,7 @@ pub enum SimCmd {
     /// Copy a shut-down simulator.
     Clone {
         sim: String,
+        /// Name of the copy.
         name: String,
         /// Slim the copy (it's booted for that, then shut down).
         #[arg(long)]
@@ -787,7 +829,11 @@ pub enum SimCmd {
         force: bool,
     },
     /// Rename a simulator.
-    Rename { sim: String, name: String },
+    Rename {
+        sim: String,
+        /// New name.
+        name: String,
+    },
     /// Boot a simulator and wait until it's ready.
     Boot {
         sim: String,
@@ -853,14 +899,18 @@ pub enum SimCmd {
     Push {
         sim: String,
         bundle: String,
+        /// File on this machine.
         local: PathBuf,
+        /// Path in the app's data container.
         remote: Option<String>,
     },
     /// Copy a file out of an app's data container.
     Pull {
         sim: String,
         bundle: String,
+        /// Path in the app's data container.
         remote: String,
+        /// Where to save it on this machine.
         local: PathBuf,
     },
     /// Recent lines of the simulator's log.
@@ -1002,7 +1052,12 @@ pub enum PoolCmd {
 pub enum BaseCmd {
     /// Save a running device (any root mode) as a base: snapshot
     /// `jidr-base` with animations off. The device is stopped.
-    Create { device: String, name: String },
+    Create {
+        /// Device name or id.
+        device: String,
+        /// Name of the new base.
+        name: String,
+    },
     /// Bases and their leased clones.
     Ls,
     /// Delete a base (no clone of it may be leased).
@@ -1121,6 +1176,7 @@ pub enum SdkCmd {
 pub enum RootCmd {
     /// Switch root mode (cold boots the device).
     Set {
+        /// Device name or id.
         device: String,
         #[arg(value_enum)]
         mode: RootModeArg,
@@ -1132,19 +1188,30 @@ pub enum RootCmd {
     /// `-writable-system` and runs `adb remount`; `off` goes back to the
     /// read-only stock system image. Cold boots a running device.
     WritableSystem {
+        /// Device name or id.
         device: String,
         #[arg(value_enum)]
         state: OnOff,
     },
     /// Check that root works.
-    Verify { device: String },
+    Verify {
+        /// Device name or id.
+        device: String,
+    },
     /// Root mode and health.
-    Status { device: String },
+    Status {
+        /// Device name or id.
+        device: String,
+    },
     /// Start the rooted on-device helper if needed and show its version, uid
     /// and SELinux context (ADR-0003).
-    Helper { device: String },
+    Helper {
+        /// Device name or id.
+        device: String,
+    },
     /// Grant every app root without a prompt on a Full-root device (D22, off by default).
     AutoGrant {
+        /// Device name or id.
         device: String,
         /// `on` grants every app root; `off` restores Magisk's prompt.
         #[arg(value_enum)]
@@ -1162,27 +1229,64 @@ pub enum ModuleCmd {
     /// Install a Magisk or Zygisk module zip on a running Full-root device,
     /// reboot it and check that Magisk loaded the module. `jidr flash` takes
     /// any zip and does the same with a module.
-    Install { device: String, zip: PathBuf },
+    Install {
+        /// Device name or id.
+        device: String,
+        zip: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum SnapshotCmd {
-    List { device: String },
-    Save { device: String, name: String },
-    Load { device: String, name: String },
-    Delete { device: String, name: String },
+    /// List a device's snapshots.
+    List {
+        /// Device name or id.
+        device: String,
+    },
+    /// Save a snapshot of a running device.
+    Save {
+        /// Device name or id.
+        device: String,
+        /// Name for the snapshot.
+        name: String,
+    },
+    /// Restore a snapshot (refused if taken under another root mode).
+    Load {
+        /// Device name or id.
+        device: String,
+        /// Snapshot name (`jidr snapshot list`).
+        name: String,
+    },
+    /// Delete a snapshot.
+    Delete {
+        /// Device name or id.
+        device: String,
+        /// Snapshot name (`jidr snapshot list`).
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum CertCmd {
     /// Trust a CA certificate (PEM or DER) as a system cert; restarts the device.
-    Install { device: String, file: PathBuf },
+    Install {
+        /// Device name or id.
+        device: String,
+        file: PathBuf,
+    },
     /// The CA certificates Jidr added and whether each is trusted.
-    List { device: String },
+    List {
+        /// Device name or id.
+        device: String,
+    },
     /// Check that every one of them is in the system store apps read.
-    Verify { device: String },
+    Verify {
+        /// Device name or id.
+        device: String,
+    },
     /// Remove one (by file name, subject hash or SHA-256) or `--all`; restarts the device.
     Remove {
+        /// Device name or id.
         device: String,
         #[arg(required_unless_present = "all", conflicts_with = "all")]
         cert: Option<String>,
@@ -1195,11 +1299,22 @@ pub enum CertCmd {
 pub enum ProxyCmd {
     /// Send the device's HTTP(S) traffic through `[host:]port`; the host
     /// defaults to 10.0.2.2, this Mac as the emulator sees it.
-    Set { device: String, proxy: String },
+    Set {
+        /// Device name or id.
+        device: String,
+        /// Proxy as `[host:]port`.
+        proxy: String,
+    },
     /// Remove the proxy.
-    Clear { device: String },
+    Clear {
+        /// Device name or id.
+        device: String,
+    },
     /// The current proxy.
-    Show { device: String },
+    Show {
+        /// Device name or id.
+        device: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1207,17 +1322,22 @@ pub enum FingerCmd {
     /// Rest a finger on the sensor until `finger remove`: an enrolled one
     /// is recognised, any other isn't.
     Touch {
+        /// Device name or id.
         device: String,
         /// The finger, 1–10 (Settings enrolls 1 first).
         #[arg(long, default_value_t = 1)]
         finger: u8,
     },
     /// Lift the finger off the sensor.
-    Remove { device: String },
+    Remove {
+        /// Device name or id.
+        device: String,
+    },
     /// Play a scenario to the app that is authenticating (lock screen,
     /// BiometricPrompt). Recognized and unrecognized touch the sensor; the
     /// others need Android 12 (API 31) or later and an enrolled fingerprint.
     Scenario {
+        /// Device name or id.
         device: String,
         scenario: FingerScenario,
         /// The finger for recognized (default 1) and unrecognized (default 10).
@@ -1261,6 +1381,7 @@ pub enum NetworkCmd {
     /// data (0 removes it); without PERCENT, show the current loss. Needs
     /// Shell or Full root; kept across cold boots.
     Loss {
+        /// Device name or id.
         device: String,
         percent: Option<f64>,
     },
@@ -1269,6 +1390,7 @@ pub enum NetworkCmd {
     /// time out, `normal` undoes it; without MODE, show it. Needs Shell or
     /// Full root; kept across cold boots.
     Dns {
+        /// Device name or id.
         device: String,
         mode: Option<DnsArg>,
         /// The delay of each DNS query in ms (1–30000); implies `slow`.
@@ -1299,6 +1421,7 @@ pub enum AudioCmd {
     /// Play a WAV file (8–48 kHz, mono or stereo) as the microphone of a
     /// running device; waits until it ends.
     Inject {
+        /// Device name or id.
         device: String,
         file: PathBuf,
         /// Start again at the end, until `jidr audio stop`.
@@ -1315,13 +1438,17 @@ pub enum AudioCmd {
         no_wait: bool,
     },
     /// Stop the audio playing into the microphone.
-    Stop { device: String },
+    Stop {
+        /// Device name or id.
+        device: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum GpsCmd {
     /// Put the device at a point, in decimal degrees.
     Set {
+        /// Device name or id.
         device: String,
         /// Latitude, -90 to 90.
         #[arg(allow_negative_numbers = true)]
@@ -1336,6 +1463,7 @@ pub enum GpsCmd {
     /// Move along a GPX or KML route until it ends or Ctrl-C stops it. From
     /// another terminal, `gps pause`, `resume`, `speed` and `stop` control it.
     Route {
+        /// Device name or id.
         device: String,
         /// A .gpx or .kml file.
         file: PathBuf,
@@ -1351,21 +1479,40 @@ pub enum GpsCmd {
         no_wait: bool,
     },
     /// Hold the running route where it is.
-    Pause { device: String },
+    Pause {
+        /// Device name or id.
+        device: String,
+    },
     /// Go on with a paused route.
-    Resume { device: String },
+    Resume {
+        /// Device name or id.
+        device: String,
+    },
     /// Change the running route's speed (a multiplier, as `gps route --speed`).
-    Speed { device: String, speed: f64 },
+    Speed {
+        /// Device name or id.
+        device: String,
+        speed: f64,
+    },
     /// Stop the running route; the device stays where it is.
-    Stop { device: String },
+    Stop {
+        /// Device name or id.
+        device: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum InputCmd {
     /// Tap at screen pixels.
-    Tap { device: String, x: u32, y: u32 },
+    Tap {
+        /// Device name or id.
+        device: String,
+        x: u32,
+        y: u32,
+    },
     /// Swipe between two points (screen pixels).
     Swipe {
+        /// Device name or id.
         device: String,
         x1: u32,
         y1: u32,
@@ -1376,13 +1523,27 @@ pub enum InputCmd {
         ms: Option<u32>,
     },
     /// Type text into the focused field (printable ASCII).
-    Text { device: String, text: String },
+    Text {
+        /// Device name or id.
+        device: String,
+        text: String,
+    },
     /// Press a key: back, home, recents, power, volume_up, enter, …
-    Key { device: String, key: String },
+    Key {
+        /// Device name or id.
+        device: String,
+        key: String,
+    },
     /// The screen size in pixels, rotation applied.
-    Screen { device: String },
+    Screen {
+        /// Device name or id.
+        device: String,
+    },
     /// The UI hierarchy as uiautomator XML.
-    Tree { device: String },
+    Tree {
+        /// Device name or id.
+        device: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1392,6 +1553,7 @@ pub enum GamepadCmd {
     /// Forward a controller to a running device, which sees an Xbox 360
     /// controller; runs until Ctrl-C or `jidr gamepad disconnect`.
     Connect {
+        /// Device name or id.
         device: String,
         /// The controller's id from `jidr gamepad list` (default: the first).
         #[arg(long)]
@@ -1401,7 +1563,10 @@ pub enum GamepadCmd {
         no_wait: bool,
     },
     /// Stop forwarding the controller.
-    Disconnect { device: String },
+    Disconnect {
+        /// Device name or id.
+        device: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1411,8 +1576,11 @@ pub enum SyncCmd {
     /// on this machine deletes on the device. On a remote host it keeps
     /// running, sending each change, until Ctrl-C stops the sync.
     Start {
+        /// Device name or id.
         device: String,
+        /// Folder on this machine.
         local: PathBuf,
+        /// Destination folder on the device.
         remote: Option<String>,
         /// Also skip this file or folder name at any depth (repeatable).
         #[arg(long = "ignore", value_name = "NAME")]
@@ -1431,7 +1599,10 @@ pub enum SyncCmd {
     /// Stop a sync, by its id or the first characters of it.
     Stop { id: String },
     /// Running syncs, of every device or one.
-    List { device: Option<String> },
+    List {
+        /// Device name or id (default: every device).
+        device: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1443,9 +1614,15 @@ pub enum JobsCmd {
         all: bool,
     },
     /// Wait for a job and print its result.
-    Wait { job: String },
+    Wait {
+        /// Job id (`jidr jobs list`).
+        job: String,
+    },
     /// Cancel a job.
-    Cancel { job: String },
+    Cancel {
+        /// Job id (`jidr jobs list`).
+        job: String,
+    },
 }
 
 /// Where a command names a device. `remote.rs` reads these to pick the host

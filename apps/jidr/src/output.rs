@@ -104,7 +104,7 @@ fn hint(e: &JidrError) -> Option<&'static str> {
         DaemonStale => Some("run again with --restart-stale to replace the running daemon"),
         Busy => Some("wait for the running operation, or cancel it with `jidr jobs cancel <job>`"),
         BootTimeout => Some(
-            "try `jidr device start <name> --cold-boot`, or see the emulator log with `jidr device details <name>`",
+            "try `jidr device start <name> --cold-boot`, or get the emulator log with `jidr device logs <name>`",
         ),
         ResourceExhausted => Some(
             "see `jidr budget`; stop a device, use `--profile agent-lean`, or start with `--force`",
@@ -773,6 +773,13 @@ pub fn recording(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boot_timeout_points_at_the_command_that_has_the_emulator_log() {
+        let e = JidrError::new(jidr_core::ErrorCode::BootTimeout, "timed out");
+        let h = hint(&e).unwrap();
+        assert!(h.contains("`jidr device logs <name>`"), "{h}");
+    }
 
     #[test]
     fn recording_says_when_audio_is_missing() {
