@@ -1,8 +1,10 @@
 //! Async wrapper around the `adb` binary: devices, shell, install, push/pull,
 //! logcat, root/unroot, connect. Errors map to Jidr error codes.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use jidr_core::process::NoConsole;
@@ -23,6 +25,13 @@ const NULL_ROOT: &str = "null root node returned by UiTestAutomationBridge";
 const NULL_ROOT_RETRIES: usize = 4;
 /// The pause before each of those retries.
 const NULL_ROOT_PAUSE: Duration = Duration::from_millis(500);
+
+/// One lock per serial for [`Adb::ui_dump`]: a device runs one `uiautomator`
+/// at a time and kills the other, and dumps share a file on the device.
+/// Process-wide, because every caller builds its own [`Adb`].
+static UI_DUMPS: LazyLock<Mutex<HashMap<Option<String>, Turn>>> = LazyLock::new(Mutex::default);
+/// Held by the dump whose turn it is.
+type Turn = Arc<tokio::sync::Mutex<()>>;
 
 #[derive(Debug, Clone)]
 pub struct Adb {
@@ -254,8 +263,23 @@ impl Adb {
     /// The UI hierarchy as uiautomator XML, dumped to `file` on the device
     /// and read back. While no window has an accessibility root yet it tries
     /// again a few times, all within this adb's timeout; any other failure is
-    /// returned at once.
+    /// returned at once. Dumps of one device take turns: one that waits longer
+    /// than the timeout for its turn is `busy`.
     pub async fn ui_dump(&self, file: &str) -> JidrResult<String> {
+        let lock = UI_DUMPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(self.serial.clone())
+            .or_default()
+            .clone();
+        let _turn = tokio::time::timeout(self.timeout, lock.lock())
+            .await
+            .map_err(|_| {
+                JidrError::busy(format!(
+                    "another UI dump of this device didn't finish within {} s",
+                    self.timeout.as_secs()
+                ))
+            })?;
         let start = tokio::time::Instant::now();
         let null_root = match self.ui_dump_once(file).await {
             Err(e) if is_null_root(&e) => e,

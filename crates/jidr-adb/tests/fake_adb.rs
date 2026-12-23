@@ -308,3 +308,49 @@ async fn ui_dump_retries_stay_within_the_timeout() {
     assert!(err.message.contains("null root node"), "{err}");
     assert!(start.elapsed() < Duration::from_secs(30));
 }
+
+/// A device that, like Android, kills a `uiautomator` started while another
+/// one runs. A dump takes `takes`.
+fn fake_slow_ui(takes: Duration) -> (tempfile::TempDir, Adb) {
+    let dir = tempfile::tempdir().unwrap();
+    let running = std::sync::Mutex::new(std::collections::HashSet::new());
+    let bin = install_fake_fn(dir.path(), "adb", move |call, reply| {
+        let serial = call.serial().unwrap_or_default().to_string();
+        if !running.lock().unwrap().insert(serial.clone()) {
+            reply.err("Killed\n");
+            return 137;
+        }
+        reply.wait(takes);
+        running.lock().unwrap().remove(&serial);
+        reply.out(TREE);
+        0
+    })
+    .unwrap();
+    (dir, Adb::new(bin))
+}
+
+#[tokio::test]
+async fn ui_dumps_of_one_device_take_turns() {
+    let (_d, adb) = fake_slow_ui(Duration::from_millis(500));
+    let adb = adb.device("emulator-5554");
+    let other = adb.clone();
+    let (a, b) = tokio::join!(
+        adb.ui_dump("/sdcard/ui.xml"),
+        other.ui_dump("/sdcard/ui.xml")
+    );
+    assert_eq!((a.unwrap().as_str(), b.unwrap().as_str()), (TREE, TREE));
+}
+
+#[tokio::test]
+async fn ui_dump_stops_waiting_for_its_turn_at_the_timeout() {
+    let (_d, adb) = fake_slow_ui(Duration::from_secs(8));
+    let first = adb.device("emulator-5556");
+    let second = first.clone().with_timeout(Duration::from_secs(1));
+    let (a, b) = tokio::join!(first.ui_dump("/sdcard/ui.xml"), async {
+        // Let the first take its turn.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        second.ui_dump("/sdcard/ui.xml").await
+    });
+    assert_eq!(a.unwrap(), TREE);
+    assert_eq!(b.unwrap_err().code, ErrorCode::Busy);
+}
