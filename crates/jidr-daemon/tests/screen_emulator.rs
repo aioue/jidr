@@ -1,17 +1,21 @@
 //! Screen streams (D53) on a real emulator: 20 decodable JPEG frames at about
 //! 400 px with the device's aspect ratio while Settings scrolls (a still
 //! screen sends no new frames), the emulator turned through gRPC (as
-//! `sensor.rotate` does) showing in the frames' `quarter`, a swipe down from the top through the stream pulling the
-//! notification shade (seen with `dumpsys window`: SystemUI's NotificationShade
-//! window turns visible; not widgets commands: the emulator harness registers
-//! core providers only), and the device stopping closing the stream with `{}`.
+//! `sensor.rotate` does) showing in the frames' `quarter`, a drag down from the
+//! top through the stream reaching the guest whole, in order and in the right
+//! place (seen with `getevent`) and pulling the notification shade (seen with
+//! `dumpsys window`: SystemUI's NotificationShade window turns visible; not
+//! widgets commands: the emulator harness registers core providers only), and
+//! the device stopping closing the stream with `{}`.
 #![cfg(feature = "emulator")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 
+use std::collections::HashMap;
+use std::io::BufRead;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -31,6 +35,15 @@ use zune_jpeg::zune_core::bytestream::ZCursor;
 
 /// The box the frames are fitted into.
 const BOX: u32 = 400;
+
+/// The shade drag: from the very top centre down, in small steps a few frames
+/// apart. Fractions of the frame.
+const DRAG_X: f64 = 0.5;
+const DRAG_FROM: f64 = 0.005;
+const DRAG_TO: f64 = 0.8;
+const DRAG_STEPS: u32 = 20;
+/// How many drags SystemUI gets to open the shade.
+const DRAGS: u32 = 4;
 
 /// `adb -s <serial> ...` of the SDK the daemon uses.
 #[derive(Clone)]
@@ -118,6 +131,24 @@ impl Adb {
             .collect()
     }
 
+    /// What SystemUI says it did with a drag, for a failure message: the end
+    /// of its shade log buffers (Android 15 logs each down and up there, and
+    /// whether the panel opens or closes after it) and of its logcat.
+    fn systemui_log(&self) -> String {
+        let shade = self.shell(
+            "dumpsys activity service com.android.systemui/.SystemUIService \
+             ShadeLog ShadeWindowLog --tail 40",
+        );
+        let logcat =
+            self.shell("logcat -d -v threadtime -t 60 --pid=$(pidof -s com.android.systemui)");
+        [shade, logcat]
+            .iter()
+            .flat_map(|log| log.lines().take(120))
+            .map(|line| line.chars().take(300).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// The package of the home screen (`com.google.android.apps.nexuslauncher`
     /// on the google_apis images); empty when it can't be resolved.
     fn home_package(&self) -> String {
@@ -130,6 +161,197 @@ impl Adb {
             .find_map(|l| l.trim().split_once('/').map(|(pkg, _)| pkg.to_string()))
             .unwrap_or_default()
     }
+}
+
+/// One finger's touch as the guest's kernel got it, in panel pixels.
+#[derive(Debug, Default)]
+struct Contact {
+    /// Where the finger was, each time it moved: seconds, x, y. The first is
+    /// where it went down.
+    points: Vec<(f64, f64, f64)>,
+    lifted: bool,
+}
+
+/// Puts `getevent -lt` lines together into [`Contact`]s.
+struct TouchParser {
+    /// The panel's size in pixels.
+    panel: (f64, f64),
+    /// The largest raw x and y of each touch device, by its path.
+    max: HashMap<String, (f64, f64)>,
+    /// The finger's raw position over the largest one. Kept from one contact
+    /// to the next: the kernel leaves out a value that did not change.
+    at: (f64, f64),
+    moved: bool,
+    contact: Option<Contact>,
+}
+
+impl TouchParser {
+    /// `devices` is what `getevent -lp` prints.
+    fn new(devices: &str, panel: (f64, f64)) -> Self {
+        let mut max: HashMap<String, (f64, f64)> = HashMap::new();
+        let mut device = String::new();
+        for line in devices.lines() {
+            if line.starts_with("add device") {
+                device = line.rsplit(' ').next().unwrap_or_default().to_string();
+            }
+            let largest = line
+                .split_once(" max ")
+                .and_then(|(_, rest)| rest.split(',').next()?.trim().parse::<f64>().ok());
+            if let Some(largest) = largest {
+                if line.contains("ABS_MT_POSITION_X") {
+                    max.entry(device.clone()).or_default().0 = largest;
+                } else if line.contains("ABS_MT_POSITION_Y") {
+                    max.entry(device.clone()).or_default().1 = largest;
+                }
+            }
+        }
+        Self {
+            panel,
+            max,
+            at: (f64::NAN, f64::NAN),
+            moved: false,
+            contact: None,
+        }
+    }
+
+    /// Takes one line; the contact it ends, if it does.
+    fn feed(&mut self, line: &str) -> Option<Contact> {
+        let (time, event) = line.split_once("] ")?;
+        let (device, event) = event.split_once(": ")?;
+        let max = *self.max.get(device.trim())?;
+        let mut words = event.split_whitespace().skip(1);
+        let (code, value) = (words.next()?, words.next()?);
+        let raw = u32::from_str_radix(value, 16);
+        match code {
+            "ABS_MT_TRACKING_ID" if raw == Ok(u32::MAX) => {
+                if let Some(contact) = &mut self.contact {
+                    contact.lifted = true;
+                }
+            }
+            "ABS_MT_TRACKING_ID" => {
+                self.contact = Some(Contact::default());
+                self.moved = true;
+            }
+            "ABS_MT_POSITION_X" => {
+                self.at.0 = f64::from(raw.ok()?) / max.0;
+                self.moved = true;
+            }
+            "ABS_MT_POSITION_Y" => {
+                self.at.1 = f64::from(raw.ok()?) / max.1;
+                self.moved = true;
+            }
+            "SYN_REPORT" => {
+                let contact = self.contact.as_mut()?;
+                if self.moved && !contact.lifted {
+                    let seconds = time.trim_start_matches('[').trim().parse().ok()?;
+                    let (x, y) = (self.at.0 * self.panel.0, self.at.1 * self.panel.1);
+                    contact.points.push((seconds, x, y));
+                }
+                self.moved = false;
+                if contact.lifted {
+                    return self.contact.take();
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+/// The touches the guest's kernel gets from the emulator, read with
+/// `getevent` until dropped: all of a drag, where `dumpsys input` keeps ten
+/// events.
+struct Touches {
+    getevent: Child,
+    lines: mpsc::UnboundedReceiver<String>,
+    parser: TouchParser,
+}
+
+impl Touches {
+    /// Returns once `getevent` listens to every input device.
+    async fn listen(adb: &Adb, panel: (f64, f64)) -> Self {
+        let devices = adb.shell("getevent -lp 2>/dev/null");
+        let parser = TouchParser::new(&devices, panel);
+        assert!(!parser.max.is_empty(), "no touch device in:\n{devices}");
+        let mut getevent = Command::new(&adb.adb)
+            .args(["-s", &adb.serial, "shell", "getevent -lt 2>/dev/null"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = std::io::BufReader::new(getevent.stdout.take().unwrap());
+        let (tx, mut lines) = mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        // It names each device after opening it, and misses nothing after.
+        let is_device = |l: &str| l.starts_with("add device");
+        let mut closed = devices.lines().filter(|l| is_device(l)).count();
+        while closed > 0 {
+            let line = tokio::time::timeout(Duration::from_secs(30), lines.recv())
+                .await
+                .expect("getevent did not open the input devices within 30 s")
+                .expect("getevent ended");
+            closed -= usize::from(is_device(&line));
+        }
+        Self {
+            getevent,
+            lines,
+            parser,
+        }
+    }
+
+    /// The next contact, once its finger is lifted, while `screen` goes on
+    /// acknowledging frames; after `wait` what there is of it (nothing when
+    /// no touch arrived).
+    async fn contact(&mut self, screen: &mut Screen, wait: Duration) -> Contact {
+        let end = Instant::now() + wait;
+        loop {
+            while let Ok(line) = self.lines.try_recv() {
+                if let Some(contact) = self.parser.feed(&line) {
+                    return contact;
+                }
+            }
+            if Instant::now() >= end {
+                return self.parser.contact.take().unwrap_or_default();
+            }
+            screen.pump(50).await;
+        }
+    }
+}
+
+impl Drop for Touches {
+    fn drop(&mut self) {
+        let _ = self.getevent.kill();
+        let _ = self.getevent.wait();
+    }
+}
+
+/// Asserts that `got` is the drag `sent` (panel pixels, the down first): down
+/// at its start, only through its points and in their order, up at its end. A
+/// few steps may be missing, since a full input queue drops moves (D53).
+fn assert_drag(sent: &[(f64, f64)], got: &Contact, quarter: Option<u8>) {
+    let near =
+        |s: &(f64, f64), p: &(f64, f64, f64)| (s.0 - p.1).abs() <= 1.5 && (s.1 - p.2).abs() <= 1.5;
+    let ends = |s: Option<&(f64, f64)>, p: Option<&(f64, f64, f64)>| {
+        s.zip(p).is_some_and(|(s, p)| near(s, p))
+    };
+    let mut left = sent.iter();
+    let in_order = got.points.iter().all(|p| left.any(|s| near(s, p)));
+    assert!(
+        got.lifted
+            && in_order
+            && ends(sent.first(), got.points.first())
+            && ends(sent.last(), got.points.last())
+            && got.points.len() * 2 >= sent.len(),
+        "the guest did not get the drag that was sent\n\
+         the frame's quarter at the drag: {quarter:?}\nsent (x, y): {sent:?}\n\
+         got (seconds, x, y): {got:?}"
+    );
 }
 
 /// Swipes the screen up and down from another thread until dropped, so it
@@ -464,6 +686,60 @@ impl Screen {
         self.input(json!({ "type": "touch", "action": action, "pointer": 0, "x": x, "y": y }))
             .await;
     }
+
+    /// The shade drag: down, [`DRAG_STEPS`] moves, up, acknowledging frames
+    /// throughout. With `rest` the finger lies still before it is lifted;
+    /// without, it is lifted while it moves. The points sent, as fractions.
+    async fn drag(&mut self, rest: bool) -> Vec<(f64, f64)> {
+        let mut sent = vec![(DRAG_X, DRAG_FROM)];
+        self.touch("down", DRAG_X, DRAG_FROM).await;
+        for step in 1..=DRAG_STEPS {
+            self.pump(25).await;
+            let y = DRAG_FROM + (DRAG_TO - DRAG_FROM) * f64::from(step) / f64::from(DRAG_STEPS);
+            self.touch("move", DRAG_X, y).await;
+            sent.push((DRAG_X, y));
+        }
+        if rest {
+            self.pump(100).await;
+        }
+        self.touch("up", DRAG_X, DRAG_TO).await;
+        sent
+    }
+}
+
+/// `getevent`'s output as toolbox prints it: the second contact leaves out the
+/// x that did not change, and another device's events don't count.
+#[test]
+fn getevent_lines_become_contacts() {
+    let devices = "add device 1: /dev/input/event2\n  name:     \"virtio_input_multi_touch_1\"\n\
+        \x20   ABS (0003): ABS_MT_SLOT           : value 0, min 0, max 10, fuzz 0, flat 0, resolution 0\n\
+        \x20               ABS_MT_POSITION_X     : value 0, min 0, max 32767, fuzz 0, flat 0, resolution 0\n\
+        \x20               ABS_MT_POSITION_Y     : value 0, min 0, max 32767, fuzz 0, flat 0, resolution 0\n\
+        add device 2: /dev/input/event0\n  name:     \"Power Button\"\n";
+    let mut parser = TouchParser::new(devices, (720.0, 1280.0));
+    let mut contacts = Vec::new();
+    for (device, code, value) in [
+        ("event2", "EV_ABS       ABS_MT_TRACKING_ID  ", "00000000"),
+        ("event2", "EV_ABS       ABS_MT_POSITION_X   ", "00004000"),
+        ("event2", "EV_ABS       ABS_MT_POSITION_Y   ", "00000099"),
+        ("event2", "EV_SYN       SYN_REPORT          ", "00000000"),
+        ("event0", "EV_SYN       SYN_REPORT          ", "00000000"),
+        ("event2", "EV_ABS       ABS_MT_POSITION_Y   ", "00006666"),
+        ("event2", "EV_SYN       SYN_REPORT          ", "00000000"),
+        ("event2", "EV_ABS       ABS_MT_TRACKING_ID  ", "ffffffff"),
+        ("event2", "EV_SYN       SYN_REPORT          ", "00000000"),
+        ("event2", "EV_ABS       ABS_MT_TRACKING_ID  ", "00000001"),
+        ("event2", "EV_ABS       ABS_MT_POSITION_Y   ", "00000099"),
+        ("event2", "EV_SYN       SYN_REPORT          ", "00000000"),
+        ("event2", "EV_ABS       ABS_MT_TRACKING_ID  ", "ffffffff"),
+        ("event2", "EV_SYN       SYN_REPORT          ", "00000000"),
+    ] {
+        let line = format!("[      37.426847] /dev/input/{device}: {code} {value}            ");
+        contacts.extend(parser.feed(&line));
+    }
+    assert_eq!(contacts.len(), 2);
+    assert_drag(&[(360.0, 6.0), (360.0, 1024.0)], &contacts[0], Some(0));
+    assert_drag(&[(360.0, 6.0)], &contacts[1], Some(0));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -558,71 +834,93 @@ async fn a_screen_stream_follows_rotation_and_a_swipe_pulls_the_shade() {
     drop(scroller);
     drop(restore);
 
-    // The shade is closed and the home screen has the focus before the swipe:
-    // the shade collapsed and HOME pressed, then up to 15 s for the window
-    // manager to show both (its focus follows a few seconds behind).
-    adb.shell("cmd statusbar collapse");
-    adb.shell("input keyevent KEYCODE_HOME");
+    // Two things are checked here, and only the first is Jidr's work alone.
+    // Every drag must reach the guest as it was sent. Whether a drag that did
+    // opens the shade is SystemUI's decision, and on Android 15 it sometimes
+    // leaves the shade closed (about half of the CI tries in December 2026,
+    // though the late moves and the up were in the right place), so it gets up
+    // to `DRAGS` of them. They take turns in how they end: after a rest
+    // SystemUI goes by how far the shade is open, and when the finger is
+    // lifted moving, by its speed. What it did with an ignored one is printed,
+    // also when the test passes (`.config/nextest.toml`).
+    let panel = (
+        open["width"].as_f64().unwrap(),
+        open["height"].as_f64().unwrap(),
+    );
+    let mut touches = Touches::listen(&adb, panel).await;
     let home = adb.home_package();
-    let start = Instant::now();
-    let mut before = ShadeState::read(&adb);
-    while !(before.signals().is_empty() && before.focused_on(&home))
-        && start.elapsed() < Duration::from_secs(15)
-    {
-        screen.pump(500).await;
-        before = ShadeState::read(&adb);
+    let mut opened = Vec::new();
+    for drag in 1..=DRAGS {
+        // The shade is closed and the home screen has the focus before the
+        // drag: the shade collapsed and HOME pressed, then up to 15 s for the
+        // window manager to show both (its focus follows a few seconds
+        // behind). An ignored drag leaves both so; pressing them again would
+        // only give SystemUI more to do.
+        let mut before = ShadeState::read(&adb);
+        if drag == 1 || !before.signals().is_empty() {
+            adb.shell("cmd statusbar collapse");
+            adb.shell("input keyevent KEYCODE_HOME");
+            before = ShadeState::read(&adb);
+        }
+        let start = Instant::now();
+        while !(before.signals().is_empty() && before.focused_on(&home))
+            && start.elapsed() < Duration::from_secs(15)
+        {
+            screen.pump(500).await;
+            before = ShadeState::read(&adb);
+        }
+        assert!(
+            before.signals().is_empty(),
+            "the shade is still open 15 s after collapsing it and pressing HOME: {:?}\n{}",
+            before.signals(),
+            before.report()
+        );
+        screen.pump(1000).await;
+
+        let rest = drag % 2 == 1;
+        let sent: Vec<(f64, f64)> = screen
+            .drag(rest)
+            .await
+            .into_iter()
+            .map(|(x, y)| ((x * panel.0).floor(), (y * panel.1).floor()))
+            .collect();
+        let quarter = screen.quarter;
+        let got = touches.contact(&mut screen, Duration::from_secs(20)).await;
+        assert_drag(&sent, &got, quarter);
+        let input = adb.recent_input();
+
+        let start = Instant::now();
+        let mut after = ShadeState::read(&adb);
+        while after.signals().is_empty() && start.elapsed() < Duration::from_secs(10) {
+            screen.pump(500).await;
+            after = ShadeState::read(&adb);
+        }
+        opened = after.signals();
+        if !opened.is_empty() {
+            println!("the shade opened at drag {drag}: {opened:?}");
+            break;
+        }
+        println!(
+            "drag {drag} (rested before the up: {rest}) reached the guest, and 10 s later there \
+             is no sign of an open shade (NotificationShade window visible or focused)\n\
+             before:\n{}\nafter:\n{}\nthe frame's quarter at the drag: {quarter:?}\n\
+             the kernel's touches (seconds, x, y): {:?}\n\
+             the guest's last input events:\n{}\nSystemUI's log:\n{}\n",
+            before.report(),
+            after.report(),
+            got.points,
+            input.join("\n"),
+            adb.systemui_log()
+        );
     }
     assert!(
-        before.signals().is_empty(),
-        "the shade is still open 15 s after collapsing it and pressing HOME: {:?}\n{}",
-        before.signals(),
-        before.report()
-    );
-    screen.pump(1000).await;
-
-    // Drag down from the very top centre through the stream, in small steps
-    // a few frames apart (a drag the status bar follows, not a fling),
-    // acknowledging frames throughout.
-    const STEPS: u32 = 20;
-    const FROM: f64 = 0.005;
-    const TO: f64 = 0.8;
-    screen.touch("down", 0.5, FROM).await;
-    for step in 1..=STEPS {
-        screen.pump(25).await;
-        let y = FROM + (TO - FROM) * f64::from(step) / f64::from(STEPS);
-        screen.touch("move", 0.5, y).await;
-    }
-    screen.pump(100).await;
-    screen.touch("up", 0.5, TO).await;
-    // For the failure message: with these, a shade that stays closed says
-    // whether the drag got lost, landed elsewhere, or was ignored by SystemUI.
-    let quarter = screen.quarter;
-    screen.pump(500).await;
-    let input = adb.recent_input();
-
-    let start = Instant::now();
-    let mut after = ShadeState::read(&adb);
-    while after.signals().is_empty() && start.elapsed() < Duration::from_secs(10) {
-        screen.pump(500).await;
-        after = ShadeState::read(&adb);
-    }
-    // What the screen shows, for the failure message.
-    let shown = if after.signals().is_empty() {
+        !opened.is_empty(),
+        "SystemUI ignored {DRAGS} correct drags (each one is described in the output); \
+         on the screen:\n{}",
         excerpt(&adb.dump())
-    } else {
-        String::new()
-    };
-    adb.shell("cmd statusbar collapse");
-    assert!(
-        !after.signals().is_empty(),
-        "no sign of an open shade (NotificationShade window visible or focused) 10 s after \
-         the swipe\nbefore:\n{}\nafter:\n{}\nthe frame's quarter at the swipe: {quarter:?}\n\
-         the guest's last input events:\n{}\n{shown}",
-        before.report(),
-        after.report(),
-        input.join("\n")
     );
-    println!("the shade opened: {:?}", after.signals());
+    adb.shell("cmd statusbar collapse");
+    drop(touches);
 
     // The device stopping ends the stream with `{}`, not a capture error,
     // though its gRPC stream usually ends with an error status.
