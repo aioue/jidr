@@ -198,6 +198,26 @@ async fn logcat_dump_clear_follow() {
     s.stop().await;
 }
 
+/// Regression: the first line that wasn't UTF-8 ended the follow.
+#[tokio::test]
+async fn logcat_follow_goes_on_after_a_line_that_is_not_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = install_fake_fn(dir.path(), "adb", |_, reply| {
+        reply.out(b"I/a: one\nI/a: \xff\xfe\r\n\nI/a: last");
+        0
+    })
+    .unwrap();
+    let mut s = Adb::new(bin).logcat_follow(&[]).unwrap();
+    let mut lines = Vec::new();
+    while let Some(l) = s.lines.recv().await {
+        lines.push(l);
+    }
+    assert_eq!(
+        lines,
+        ["I/a: one", "I/a: \u{fffd}\u{fffd}", "", "I/a: last"]
+    );
+}
+
 #[tokio::test]
 async fn connect_and_wait_for_device() {
     let (_d, adb) = fake();

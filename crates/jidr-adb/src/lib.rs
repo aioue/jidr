@@ -462,11 +462,18 @@ impl Adb {
             .ok_or_else(|| JidrError::unexpected("adb logcat has no stdout"))?;
         let (tx, rx) = tokio::sync::mpsc::channel(1024);
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx.send(line).await.is_err() {
+            // Not `lines()`: it ends at a line that isn't UTF-8, and Android
+            // logs whatever bytes an app writes.
+            let mut stdout = BufReader::new(stdout);
+            let mut line = Vec::new();
+            while matches!(stdout.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
+                let end = line.strip_suffix(b"\n").unwrap_or(&line);
+                let end = end.strip_suffix(b"\r").unwrap_or(end);
+                let text = String::from_utf8_lossy(end).into_owned();
+                if tx.send(text).await.is_err() {
                     break;
                 }
+                line.clear();
             }
         });
         Ok(LogcatStream { child, lines: rx })
