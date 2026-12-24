@@ -505,20 +505,33 @@ fn refresh_log(ctx: &Rc<Ctx>) {
     ctx.app.set_log_lines(ModelRc::new(VecModel::from(shown)));
 }
 
+/// What the log follower sends the window.
+enum LogMsg {
+    /// A follow started. It replays the device's log, so what is shown goes.
+    Following,
+    Lines(Vec<LogLine>),
+}
+
+/// The first wait before following again, doubled up to [`REFOLLOW_MAX`]
+/// while it keeps failing (each try on a lost saved host runs `ssh`).
+const REFOLLOW_FIRST: Duration = Duration::from_secs(1);
+const REFOLLOW_MAX: Duration = Duration::from_secs(30);
+/// How often this machine's daemon is asked whether it is still there: a
+/// local client's events don't end with its connection.
+const LOG_HEALTH: Duration = Duration::from_secs(2);
+
 /// Follows the device log on a connection of its own to the device's host
 /// (`logcat.follow` pushes until the connection closes): this machine's
-/// daemon, or a saved host's (D53), where the follow is asked for again
-/// after the client reconnects.
+/// daemon, or a saved host's (D53).
 fn follow_logcat(ctx: &Rc<Ctx>, key: (HostKey, Uuid)) -> JoinHandle<()> {
     let endpoint = ctx.paths.endpoint();
     let paths = ctx.paths.clone();
     let (host, device) = key.clone();
-    let c = ctx.clone();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<LogLine>>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<LogMsg>();
     // UI side: drain batches on the event loop.
     let weak = ctx.app.as_weak();
     let ui = ctx.bridges.handle().spawn(async move {
-        while let Some(batch) = rx.recv().await {
+        while let Some(msg) = rx.recv().await {
             let weak = weak.clone();
             let key = key.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -530,7 +543,10 @@ fn follow_logcat(ctx: &Rc<Ctx>, key: (HostKey, Uuid)) -> JoinHandle<()> {
                     if p.log_device.as_ref() != Some(&key) {
                         return;
                     }
-                    p.log_lines.extend(batch);
+                    match msg {
+                        LogMsg::Following => p.log_lines.clear(),
+                        LogMsg::Lines(batch) => p.log_lines.extend(batch),
+                    }
                     let n = p.log_lines.len();
                     if n > logcat::KEEP {
                         p.log_lines.drain(..n - logcat::KEEP);
@@ -540,56 +556,109 @@ fn follow_logcat(ctx: &Rc<Ctx>, key: (HostKey, Uuid)) -> JoinHandle<()> {
             });
         }
     });
-    let _ = c;
     ctx.bridges.handle().spawn(async move {
         let _ui = AbortOnDrop(ui);
+        follow_log(endpoint, paths, host, device, tx).await;
+    })
+}
+
+/// Whether `ev` says the followed log of `device` ended.
+fn ends_log(ev: &jidr_core::rpc::Event, device: Uuid) -> bool {
+    ev.topic == "logcat.end"
+        && ev.data.get("device").and_then(|d| d.as_str()) == Some(device.to_string().as_str())
+}
+
+/// Follows `device`'s log until the window stops listening, again whenever
+/// it ends: the daemon restarted, or `logcat.end`.
+async fn follow_log(
+    endpoint: jidr_core::Endpoint,
+    paths: jidr_core::JidrPaths,
+    host: HostKey,
+    device: Uuid,
+    tx: tokio::sync::mpsc::UnboundedSender<LogMsg>,
+) {
+    let mut delay = REFOLLOW_FIRST;
+    while !tx.is_closed() {
         let client = match &host {
             HostKey::Local => jidr_client::Client::connect(&endpoint, "gui-logcat").await,
             HostKey::Remote(name) => {
                 jidr_client::Client::connect_host(&paths, name, "gui-logcat").await
             }
         };
-        let Ok(client) = client else {
-            return;
-        };
-        let remote = client.is_remote();
-        let mut reconnects = client.subscribe_reconnects();
-        reconnects.borrow_and_update();
-        let mut events = client.events();
-        let follow = json!({ "device": device });
-        if client.call("logcat.follow", follow.clone()).await.is_err() {
-            return;
+        if let Ok(client) = client {
+            stream_log(&client, device, &tx, &mut delay).await;
         }
-        let mut batch = Vec::new();
-        let mut tick = tokio::time::interval(Duration::from_millis(150));
-        loop {
-            tokio::select! {
-                // A saved host's client redialled: the old connection's
-                // follow ended with it.
-                changed = reconnects.changed(), if remote => {
-                    if changed.is_err() {
-                        break;
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(REFOLLOW_MAX);
+    }
+}
+
+/// Follows on one connection. Returns when the connection is no use any
+/// more; `delay` starts over once a follow is up.
+async fn stream_log(
+    client: &jidr_client::Client,
+    device: Uuid,
+    tx: &tokio::sync::mpsc::UnboundedSender<LogMsg>,
+    delay: &mut Duration,
+) {
+    let remote = client.is_remote();
+    let mut reconnects = client.subscribe_reconnects();
+    reconnects.borrow_and_update();
+    let mut events = client.events();
+    let follow = json!({ "device": device });
+    let mut batch = Vec::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(150));
+    let mut health = tokio::time::interval(LOG_HEALTH);
+    // When to ask for the log; `None` while it is followed.
+    let mut due = Some(tokio::time::Instant::now());
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                if client.call("logcat.follow", follow.clone()).await.is_ok() {
+                    due = None;
+                    *delay = REFOLLOW_FIRST;
+                    if tx.send(LogMsg::Following).is_err() {
+                        return;
                     }
-                    let _ = client.call("logcat.follow", follow.clone()).await;
+                } else {
+                    due = Some(tokio::time::Instant::now() + *delay);
+                    *delay = (*delay * 2).min(REFOLLOW_MAX);
                 }
-                ev = events.recv() => match ev {
-                    Ok(ev) if ev.topic == "logcat" => {
-                        if let Some(l) = ev.data.get("line").and_then(|l| l.as_str()).and_then(logcat::parse) {
-                            batch.push(l);
-                        }
+            }
+            // A saved host's client redialled: the old connection's
+            // follow ended with it.
+            changed = reconnects.changed(), if remote => {
+                if changed.is_err() {
+                    return;
+                }
+                due = Some(tokio::time::Instant::now());
+            }
+            _ = health.tick(), if !remote => {
+                if client.call("daemon.status", json!({})).await.is_err() {
+                    return;
+                }
+            }
+            ev = events.recv() => match ev {
+                Ok(ev) if ev.topic == "logcat" => {
+                    if let Some(l) = ev.data.get("line").and_then(|l| l.as_str()).and_then(logcat::parse) {
+                        batch.push(l);
                     }
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(_) => break,
-                },
-                _ = tick.tick() => {
-                    if !batch.is_empty() && tx.send(std::mem::take(&mut batch)).is_err() {
-                        break;
-                    }
+                }
+                Ok(ev) if ends_log(&ev, device) => {
+                    due = Some(tokio::time::Instant::now() + *delay);
+                    *delay = (*delay * 2).min(REFOLLOW_MAX);
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => return,
+            },
+            _ = tick.tick() => {
+                if !batch.is_empty() && tx.send(LogMsg::Lines(std::mem::take(&mut batch))).is_err() {
+                    return;
                 }
             }
         }
-    })
+    }
 }
 
 struct AbortOnDrop(JoinHandle<()>);
@@ -837,6 +906,79 @@ mod tests {
             }
         }
         render(&ctx.app, &st);
+    }
+
+    /// Regression: after a daemon restart the follower stayed on the dead
+    /// connection, and the panel stayed silent.
+    #[test]
+    fn the_log_is_followed_again_after_the_daemon_restarts() {
+        use jidr_daemon::testing::TestDaemon;
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let running = |paths: jidr_core::JidrPaths| async move {
+                let c = jidr_client::Client::connect(&paths.endpoint(), "test")
+                    .await
+                    .unwrap();
+                let job = c
+                    .call("device.start", json!({"device": "P"}))
+                    .await
+                    .unwrap();
+                let job = jidr_client::pending_job(&job).unwrap();
+                c.wait_job(job, Some(Duration::from_secs(20)))
+                    .await
+                    .unwrap();
+            };
+            let td = TestDaemon::start(tmp.path()).await.unwrap();
+            let c = jidr_client::Client::connect(&td.paths.endpoint(), "test")
+                .await
+                .unwrap();
+            let dev = c
+                .call("device.create", json!({"name": "P", "image": "35"}))
+                .await
+                .unwrap();
+            drop(c);
+            let device: Uuid = dev["id"].as_str().unwrap().parse().unwrap();
+            running(td.paths.clone()).await;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let task = tokio::spawn(follow_log(
+                td.paths.endpoint(),
+                td.paths.clone(),
+                HostKey::Local,
+                device,
+                tx,
+            ));
+            let mut following = async || {
+                let wait = async {
+                    while let Some(msg) = rx.recv().await {
+                        if matches!(msg, LogMsg::Following) {
+                            return true;
+                        }
+                    }
+                    false
+                };
+                tokio::time::timeout(Duration::from_secs(60), wait).await
+            };
+            assert_eq!(following().await, Ok(true));
+            td.stop().await;
+            let td = TestDaemon::start(tmp.path()).await.unwrap();
+            running(td.paths.clone()).await;
+            assert_eq!(following().await, Ok(true), "followed again");
+            task.abort();
+            td.stop().await;
+        });
+    }
+
+    #[test]
+    fn logcat_end_ends_this_devices_log_only() {
+        let device = Uuid::from_u128(1);
+        let ev = |topic: &str, of: Uuid| jidr_core::rpc::Event {
+            topic: topic.into(),
+            data: json!({ "device": of }),
+        };
+        assert!(ends_log(&ev("logcat.end", device), device));
+        assert!(!ends_log(&ev("logcat.end", Uuid::from_u128(2)), device));
+        assert!(!ends_log(&ev("logcat", device), device));
     }
 
     /// RB6 (#140): a saved host's running device opens its tab with the
