@@ -321,6 +321,12 @@ impl Client {
                     params[param.as_str()] = self.send_value(value, folders, prepared).await?;
                 }
                 (PathDir::Out, Some((_, Value::String(local)))) => {
+                    // The daemon refuses to record over an existing path, but
+                    // here it gets a new one on its own disk, so this machine's
+                    // path is checked the same way, before anything runs.
+                    if method == "media.record" && Path::new(&local).exists() {
+                        return Err(JidrError::usage(format!("{local} already exists")));
+                    }
                     let dir = self.transfers_dir().await?;
                     // Into a folder: as locally, `<folder>/<the device file's name>`.
                     let mut local = PathBuf::from(local);

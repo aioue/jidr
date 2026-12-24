@@ -199,6 +199,31 @@ fn wait_for(what: &str, check: impl Fn() -> bool) {
     }
 }
 
+/// A stand-in for `media.record`, which needs an emulator: it writes the
+/// recording at once.
+struct FakeMovie;
+
+#[async_trait::async_trait]
+impl CommandProvider for FakeMovie {
+    fn name(&self) -> &str {
+        "movie"
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        vec![
+            CommandSpec::new::<Value>("media.record", "Records")
+                .long_running()
+                .path_out("path"),
+        ]
+    }
+
+    async fn call(&self, _: &CallCtx, _: &str, params: Value) -> JidrResult<Value> {
+        let path = params["path"].as_str().unwrap_or_default();
+        std::fs::write(path, "new mp4").map_err(|e| JidrError::usage(e.to_string()))?;
+        Ok(json!({ "path": path, "seconds": 1.0 }))
+    }
+}
+
 fn rig() -> Rig {
     let tmp = tempfile::tempdir().unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -211,7 +236,7 @@ fn rig() -> Rig {
     let server = rt
         .block_on(TestDaemon::start_with_providers(
             tmp.path(),
-            vec![Arc::new(audio), Arc::new(device)],
+            vec![Arc::new(audio), Arc::new(device), Arc::new(FakeMovie)],
         ))
         .unwrap();
     let dir = tmp.path().to_owned();
@@ -388,6 +413,21 @@ impl Drop for Running {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// As on this machine, `record -o` doesn't replace an existing file.
+#[test]
+fn a_recording_on_a_host_does_not_overwrite_a_local_file() {
+    let rig = rig();
+    let local = rig.path("demo.mp4");
+    std::fs::write(&local, "old").unwrap();
+    let running = rig.spawn(&["--json", "record", "Pixel", "-o", local.to_str().unwrap()]);
+
+    let (code, v) = running.end_json();
+    assert_eq!(code, Some(2), "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.ends_with("demo.mp4 already exists"), "{message}");
+    assert_eq!(std::fs::read(&local).unwrap(), b"old");
 }
 
 #[test]
