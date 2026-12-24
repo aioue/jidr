@@ -43,7 +43,14 @@ impl State {
         }
         self.finish_footprint(id);
         lock(&self.activity).remove(&id);
-        self.with_store(|s| s.update(id, |d| d.launch.resume_snapshot = Some(SNAPSHOT.into())))?;
+        // The status goes in the same write: `set_status` doesn't reach the
+        // disk, and a restarted daemon would list the device as stopped.
+        self.with_store(|s| {
+            s.update(id, |d| {
+                d.launch.resume_snapshot = Some(SNAPSHOT.into());
+                d.status = DeviceStatus::Hibernated;
+            })
+        })?;
         self.set_status(id, DeviceStatus::Hibernated, Some(None));
         self.emit("device.hibernated", json!({ "device": id, "name": d.name }));
         self.with_store(|s| s.get(id).cloned())

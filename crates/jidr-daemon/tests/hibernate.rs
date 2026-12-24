@@ -241,3 +241,19 @@ async fn hibernate_resume_still_saves_after_a_restart_or_a_failed_stop() {
     assert_eq!(h.backend.saves().len(), n + 1);
     h.stop().await;
 }
+
+/// Regression: the saved record said `stopped`.
+#[tokio::test]
+async fn hibernate_status_survives_a_daemon_restart() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "P", "image": "35" }))
+        .await;
+    c.run("device.start", json!({ "device": "P" })).await;
+    c.run("device.hibernate", json!({ "device": "P" })).await;
+    let h = h.restart().await;
+    let mut c = h.client().await;
+    let list = c.ok("device.list", json!({})).await;
+    assert_eq!(list[0]["status"]["state"], "hibernated", "{list}");
+    h.stop().await;
+}
