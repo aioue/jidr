@@ -183,6 +183,21 @@ impl TestDaemon {
             builder = builder.provider(p);
         }
         let daemon = builder.build()?;
+        // The budget lists simulators; on a Mac that must not reach the real
+        // `simctl`. A test that sets `$JIDR_SIMCTL` keeps its own.
+        if cfg!(target_os = "macos") && std::env::var_os(jidr_simctl::SIMCTL_ENV).is_none() {
+            let fake = install_fake(
+                &root.join("simctl"),
+                "simctl",
+                &json!([{ "stdout": "{\"devices\":{}}" }]),
+            )
+            .map_err(|e| jidr_core::JidrError::unexpected(format!("fake simctl: {e}")))?;
+            daemon
+                .state()
+                .sims
+                .preset_simctl(jidr_simctl::Simctl::new(fake))
+                .await;
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         let d = daemon.clone();
         let task = tokio::spawn(async move {

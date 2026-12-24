@@ -157,6 +157,24 @@ impl StatusBar {
     }
 }
 
+/// Whether [`Simctl::detect`] can be tried without macOS offering to install
+/// the developer tools: `$JIDR_SIMCTL` is set, or a developer folder is
+/// selected. False elsewhere than macOS without the variable.
+pub async fn has_developer_tools() -> bool {
+    if std::env::var_os(SIMCTL_ENV).is_some() {
+        return true;
+    }
+    cfg!(target_os = "macos")
+        && Command::new("/usr/bin/xcode-select")
+            .arg("-p")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|s| s.success())
+}
+
 impl Simctl {
     /// A `simctl` at `bin`, which isn't looked for again if it goes (tests,
     /// `$JIDR_SIMCTL`).

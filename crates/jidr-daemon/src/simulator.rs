@@ -58,6 +58,8 @@ pub const SIM_EXPECTED_MB: u64 = 4096;
 pub const SIM_SLIM_EXPECTED_MB: u64 = 1024;
 /// How often the poller lists simulators.
 const POLL_EVERY: Duration = Duration::from_secs(3);
+/// How long the listing for a budget decision may take.
+const BUDGET_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A TTL lease's default lifetime (the CLI's).
 pub const DEFAULT_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -641,6 +643,11 @@ impl SimHub {
         self.save(&o);
     }
 
+    #[cfg(feature = "testing")]
+    pub(crate) async fn preset_simctl(&self, simctl: Simctl) {
+        *self.simctl.lock().await = Some(simctl);
+    }
+
     pub fn owned(&self, udid: &str) -> Option<Owned> {
         lock(&self.owned)
             .simulators
@@ -708,6 +715,27 @@ impl SimHub {
                 })
             })
             .collect()
+    }
+
+    /// Lists the simulators for a budget decision while no poller keeps the
+    /// listing fresh: a daemon that just started has listed none. Without
+    /// Xcode or developer tools there is nothing to count.
+    pub(crate) async fn refresh_for_budget(&self) {
+        if *lock(&self.watching) {
+            return;
+        }
+        // `xcrun` without any developer tools asks to install them.
+        if self.simctl.lock().await.is_none() && !jidr_simctl::has_developer_tools().await {
+            return;
+        }
+        let Ok(simctl) = self.simctl().await else {
+            return;
+        };
+        // Short: a stuck CoreSimulator mustn't hold up Android devices.
+        let simctl = simctl.with_timeout(BUDGET_LIST_TIMEOUT);
+        if let Ok(devices) = simctl.devices().await {
+            self.set_listing(&devices);
+        }
     }
 
     /// Measures the booted simulators (the daemon samples them with the
@@ -1988,6 +2016,11 @@ pub(crate) async fn booted_udid(state: Arc<State>, selector: &str) -> JidrResult
 }
 
 impl State {
+    /// Refreshes what the RAM budget knows about simulators (D42).
+    pub(crate) async fn list_simulators_for_budget(&self) {
+        self.sims.refresh_for_budget().await;
+    }
+
     /// Ends a simulator lease: the simulator is shut down and deleted.
     pub async fn release_simulator(&self, lease: Uuid) -> JidrResult<Value> {
         let l = self
@@ -3046,6 +3079,40 @@ mod tests {
             .call(&ctx, "simulator.unslim", json!({ "device": PROBE }))
             .await
             .unwrap();
+    }
+
+    /// Regression: after a daemon start `host.budget` and `device.start` left
+    /// out booted simulators until a `simulator.*` call.
+    #[tokio::test]
+    async fn the_budget_counts_simulators_before_any_simulator_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let td = daemon(dir.path(), 8192).await;
+        let fake = install_fake(
+            dir.path(),
+            "simctl",
+            &json!([{ "stdout": r#"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-1":[{"udid":"7883BE7C-9443-46AF-A2AB-40AB0A0D6FE4","name":"Busy","state":"Booted","isAvailable":true,"deviceTypeIdentifier":"x"}]}}"# }]),
+        )
+        .unwrap();
+        *td.daemon.state().sims.simctl.lock().await = Some(Simctl::new(&fake));
+        let client = jidr_client::Client::connect(&td.paths.endpoint(), "test")
+            .await
+            .unwrap();
+        client
+            .call("device.create", json!({ "name": "P", "image": "35" }))
+            .await
+            .unwrap();
+        // The start first: it must not depend on `host.budget`.
+        let id = td.daemon.state().with_store(|s| s.find("P").unwrap().id);
+        let e = td
+            .daemon
+            .state()
+            .start_admitted(id, false, false, &jidr_core::Cancel::new())
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, jidr_core::ErrorCode::ResourceExhausted, "{e}");
+        td.daemon.state().sims.set_listing(&[]);
+        let b = client.call("host.budget", json!({})).await.unwrap();
+        assert_eq!(b["used_mb"], SIM_EXPECTED_MB, "{b}");
     }
 
     #[test]

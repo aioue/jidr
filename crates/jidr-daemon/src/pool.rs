@@ -30,6 +30,8 @@ pub const BASE_SNAPSHOT: &str = "jidr-base";
 pub const DEFAULT_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long `pool.get` waits for room in the budget by default.
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(120);
+/// How often a waiting `pool.get` lists the simulators again.
+const SIMULATOR_RELIST: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -476,8 +478,13 @@ impl PoolProvider {
         let wait = p.timeout_s.map(Duration::from_secs).unwrap_or(DEFAULT_WAIT);
         let deadline = tokio::time::Instant::now() + wait;
         let mut waiting = false;
+        let mut listed: Option<tokio::time::Instant> = None;
         loop {
             ctx.cancel.check()?;
+            if listed.is_none_or(|t| t.elapsed() >= SIMULATOR_RELIST) {
+                st.list_simulators_for_budget().await;
+                listed = Some(tokio::time::Instant::now());
+            }
             match st.admit(d.id, false) {
                 Ok(()) => break,
                 Err(e) if e.code == ErrorCode::ResourceExhausted => {

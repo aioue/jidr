@@ -260,6 +260,9 @@ impl State {
                 d.name
             )));
         }
+        if !force {
+            self.list_simulators_for_budget().await;
+        }
         self.admit(id, force)?;
         let r = self.start_device(id, cold_boot, cancel).await;
         if r.is_err() && self.instance(id).is_none() {
