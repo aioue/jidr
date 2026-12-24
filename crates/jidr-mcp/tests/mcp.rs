@@ -447,6 +447,56 @@ async fn device_tools_call_commands_the_daemon_has() {
     d.stop().await;
 }
 
+/// Regression: the screen size was read once per end of a swipe, so a screen
+/// that turned in between gave the two ends different scales.
+#[tokio::test]
+async fn both_ends_of_a_swipe_use_one_screen_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = TestDaemon::start_with_providers(tmp.path(), vec![jidr_widgets::provider()])
+        .await
+        .unwrap();
+    let (tx, swipes) = std::sync::mpsc::channel();
+    let sizes = std::sync::atomic::AtomicU32::new(0);
+    jidr_testkit::install_fake_fn(
+        &d.studio.join("platform-tools"),
+        "adb",
+        move |call, reply| {
+            let line = call.line();
+            if line.starts_with("devices") {
+                reply.out("List of devices attached\nPHONE1 device usb:1-1 model:Pixel_8\n\n");
+            } else if line.starts_with("track-devices") {
+                reply.wait(std::time::Duration::from_secs(30));
+            } else if line.contains("wm size") {
+                // Another size at every read after the first.
+                let n = sizes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                reply.out(if n == 0 {
+                    "Physical size: 1080x2400\n"
+                } else {
+                    "Physical size: 540x1200\n"
+                });
+            } else if line.contains("input swipe") {
+                let _ = tx.send(line);
+            }
+            0
+        },
+    )
+    .unwrap();
+    let agent = jidr_client::Client::connect(&d.paths.endpoint(), "mcp")
+        .await
+        .unwrap();
+    let mcp = Mcp::connect(agent, McpOptions::default()).await;
+    let r = mcp
+        .call(
+            "swipe",
+            json!({ "device": "PHONE1", "x1": 100, "y1": 100, "x2": 100, "y2": 800 }),
+        )
+        .await;
+    assert_ne!(r.is_error, Some(true), "{r:?}");
+    let line = swipes.try_recv().unwrap();
+    assert!(line.contains("input swipe 234 234 234 1875"), "{line}");
+    d.stop().await;
+}
+
 /// `jidr mcp --host` (D53): the MCP server over a remote connection, whose
 /// fake `ssh` bridges to a `TestDaemon`'s socket.
 #[cfg(unix)]

@@ -1842,11 +1842,22 @@ impl JidrMcp {
         }
     }
 
-    async fn point(io: &DeviceIo, x: f64, y: f64, coords: Coords) -> JidrResult<(u32, u32)> {
-        match coords {
-            Coords::Device => Ok((x.max(0.0).round() as u32, y.max(0.0).round() as u32)),
-            Coords::Screenshot => Ok(device::to_device((x, y), io.screen_size().await?)),
-        }
+    /// `at` in device pixels. The screen size is read once for all of them,
+    /// so the ends of a swipe can't fall in two rotations.
+    async fn points<const N: usize>(
+        io: &DeviceIo,
+        at: [(f64, f64); N],
+        coords: Coords,
+    ) -> JidrResult<[(u32, u32); N]> {
+        Ok(match coords {
+            Coords::Device => {
+                at.map(|(x, y)| (x.max(0.0).round() as u32, y.max(0.0).round() as u32))
+            }
+            Coords::Screenshot => {
+                let screen = io.screen_size().await?;
+                at.map(|p| device::to_device(p, screen))
+            }
+        })
     }
 
     async fn dispatch(&self, name: &str, args: Option<JsonObject>) -> JidrResult<CallToolResult> {
@@ -2017,15 +2028,15 @@ impl JidrMcp {
             "tap" => {
                 let a: TapArgs = parse(args)?;
                 let io = Self::io(on, &a.device).await?;
-                let (x, y) = Self::point(&io, a.x, a.y, a.coords).await?;
+                let [(x, y)] = Self::points(&io, [(a.x, a.y)], a.coords).await?;
                 io.tap(x, y).await?;
                 Ok(ok_json(json!({ "tapped": { "x": x, "y": y } })))
             }
             "swipe" => {
                 let a: SwipeArgs = parse(args)?;
                 let io = Self::io(on, &a.device).await?;
-                let from = Self::point(&io, a.x1, a.y1, a.coords).await?;
-                let to = Self::point(&io, a.x2, a.y2, a.coords).await?;
+                let ends = [(a.x1, a.y1), (a.x2, a.y2)];
+                let [from, to] = Self::points(&io, ends, a.coords).await?;
                 io.swipe(from, to, a.duration_ms.unwrap_or(300).clamp(10, 10_000))
                     .await?;
                 Ok(ok_json(
