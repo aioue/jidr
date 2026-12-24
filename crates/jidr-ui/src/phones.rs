@@ -11,6 +11,7 @@
 //! `physical.*` command.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -38,8 +39,8 @@ struct Screen {
     press: Option<(f32, f32, Instant)>,
     /// The phone's screen in pixels, from the last frame.
     size: (u32, u32),
-    /// The phone being recorded.
-    recording: Option<String>,
+    /// The phones being recorded, by serial.
+    recording: HashSet<String>,
 }
 
 thread_local! {
@@ -124,8 +125,10 @@ pub fn sync(ctx: &Rc<Ctx>) {
     };
     let recording = SCREEN.with(|s| {
         let s = s.borrow();
-        s.recording.is_some()
-            && s.recording.as_ref() == ctx.state.borrow().selected_phone.as_ref().map(|(_, s)| s)
+        let st = ctx.state.borrow();
+        st.selected_phone
+            .as_ref()
+            .is_some_and(|(_, serial)| s.recording.contains(serial))
     });
     ctx.app.set_phone_recording(recording);
     let same = SCREEN.with(|s| s.borrow().serial == want);
@@ -386,7 +389,7 @@ fn action(ctx: &Rc<Ctx>, a: &str) {
 
 fn record(ctx: &Rc<Ctx>, b: &Bridge, serial: &str) {
     let w = ctx.app.as_weak();
-    let busy = SCREEN.with(|s| s.borrow().recording.is_some());
+    let busy = SCREEN.with(|s| s.borrow().recording.contains(serial));
     if busy {
         b.call(
             "physical.record_stop",
@@ -395,9 +398,10 @@ fn record(ctx: &Rc<Ctx>, b: &Bridge, serial: &str) {
         );
         return;
     }
-    SCREEN.with(|s| s.borrow_mut().recording = Some(serial.to_string()));
+    SCREEN.with(|s| s.borrow_mut().recording.insert(serial.to_string()));
     ctx.app.set_phone_recording(true);
     let w2 = w.clone();
+    let done = serial.to_string();
     b.run(
         "physical.record",
         json!({ "device": serial }),
@@ -408,7 +412,7 @@ fn record(ctx: &Rc<Ctx>, b: &Bridge, serial: &str) {
                 Err(e) => e.message,
             };
             let _ = slint::invoke_from_event_loop(move || {
-                SCREEN.with(|s| s.borrow_mut().recording = None);
+                SCREEN.with(|s| s.borrow_mut().recording.remove(&done));
                 if let Some(c) = crate::app::ctx() {
                     sync(&c);
                 }
@@ -652,6 +656,25 @@ mod tests {
         );
         assert_eq!(pull_target(""), None);
         assert_eq!(pull_target(" \t "), None);
+    }
+
+    /// Regression: with one phone recording, Record on a second sent it a
+    /// stop instead of starting.
+    #[test]
+    fn each_phone_records_on_its_own() {
+        crate::offscreen::init().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let app = AppWindow::new().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        let b = ctx.bridges.local().clone();
+        SCREEN.with(|s| s.borrow_mut().recording.insert("first".into()));
+        record(&ctx, &b, "second");
+        let now = SCREEN.with(|s| s.borrow().recording.clone());
+        assert_eq!(
+            now,
+            HashSet::from(["first".to_string(), "second".to_string()])
+        );
+        assert!(app.get_phone_recording());
     }
 
     #[test]
