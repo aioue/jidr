@@ -3,10 +3,51 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use common::Harness;
-use serde_json::json;
+use jidr_core::provider::{CallCtx, CommandProvider, CommandSpec, DeviceParams};
+use jidr_core::{JidrError, JidrResult};
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+
+/// A long-running command on a device, like a recording: it runs until
+/// `end` gets a permit (`test.fail` then fails) or the job is cancelled.
+struct LongJob {
+    end: Arc<Semaphore>,
+}
+
+#[async_trait]
+impl CommandProvider for LongJob {
+    fn name(&self) -> &str {
+        "test"
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        vec![
+            CommandSpec::new::<DeviceParams>("test.record", "Run until told").long_running(),
+            CommandSpec::new::<DeviceParams>("test.fail", "Fail when told").long_running(),
+        ]
+    }
+
+    async fn call(&self, ctx: &CallCtx, method: &str, _: Value) -> JidrResult<Value> {
+        loop {
+            ctx.cancel.check()?;
+            if let Ok(Ok(permit)) =
+                tokio::time::timeout(Duration::from_millis(10), self.end.acquire()).await
+            {
+                permit.forget();
+                break;
+            }
+        }
+        match method {
+            "test.fail" => Err(JidrError::unexpected("failed")),
+            _ => Ok(Value::Null),
+        }
+    }
+}
 
 #[tokio::test]
 async fn hibernate_saves_stops_and_resumes() {
@@ -255,5 +296,80 @@ async fn hibernate_status_survives_a_daemon_restart() {
     let mut c = h.client().await;
     let list = c.ok("device.list", json!({})).await;
     assert_eq!(list[0]["status"]["state"], "hibernated", "{list}");
+    h.stop().await;
+}
+
+/// Regression: a job outlived the idle limit and its device was hibernated
+/// under it. The guard is released however the job ends.
+#[tokio::test]
+async fn hibernate_auto_waits_for_running_jobs() {
+    let end = Arc::new(Semaphore::new(0));
+    let h = Harness::start_with_providers(vec![Arc::new(LongJob { end: end.clone() })]).await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "J", "image": "35" }))
+        .await;
+    c.ok("settings.set", json!({ "auto_hibernate_minutes": 10 }))
+        .await;
+    let state = h.daemon.state().clone();
+    let later = || Instant::now() + Duration::from_secs(11 * 60);
+
+    for (method, outcome) in [
+        ("test.record", "succeeded"),
+        ("test.fail", "failed"),
+        ("test.record", "cancelled"),
+    ] {
+        c.run("device.start", json!({ "device": "J" })).await;
+        let job = c.ok(method, json!({ "device": "J" })).await["job"].clone();
+        assert!(state.auto_hibernate(later()).await.is_empty(), "{outcome}");
+        if outcome == "cancelled" {
+            c.ok("jobs.cancel", json!({ "job": job })).await;
+        } else {
+            end.add_permits(1);
+        }
+        assert_eq!(c.wait_job(&job).await["state"], outcome);
+        assert_eq!(state.auto_hibernate(later()).await.len(), 1, "{outcome}");
+    }
+    h.stop().await;
+}
+
+/// Regression: a followed logcat didn't count as use either.
+#[tokio::test]
+async fn hibernate_auto_waits_for_a_followed_logcat() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "L", "image": "35" }))
+        .await;
+    c.ok("settings.set", json!({ "auto_hibernate_minutes": 10 }))
+        .await;
+    c.run("device.start", json!({ "device": "L" })).await;
+    jidr_testkit::set_rules(
+        &h.tmp
+            .path()
+            .join("studio/platform-tools/adb")
+            .with_extension(std::env::consts::EXE_EXTENSION),
+        &json!([
+            { "args": ["logcat"], "skip_serial": true, "sleep_ms": 60_000 },
+            { "stdout": "ok\n" }
+        ]),
+    )
+    .unwrap();
+    let state = h.daemon.state().clone();
+    let later = || Instant::now() + Duration::from_secs(11 * 60);
+
+    let mut follower = h.client().await;
+    follower.ok("logcat.follow", json!({ "device": "L" })).await;
+    assert!(state.auto_hibernate(later()).await.is_empty());
+
+    drop(follower);
+    // The daemon sees the closed connection a moment later.
+    let mut done = Vec::new();
+    for _ in 0..500 {
+        done = state.auto_hibernate(later()).await;
+        if !done.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(done.len(), 1);
     h.stop().await;
 }

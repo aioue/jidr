@@ -77,9 +77,9 @@ pub struct State {
     budget_gate: Mutex<()>,
     /// When each running device last saw activity (auto-hibernate).
     pub(crate) activity: Mutex<HashMap<Uuid, std::time::Instant>>,
-    /// Open `stream.open` streams per device: auto-hibernate treats one as
-    /// an attached client.
-    pub(crate) open_streams: Mutex<HashMap<Uuid, usize>>,
+    /// Streams, jobs and followed logcats per device ([`crate::idle::Busy`]):
+    /// auto-hibernate treats one as an attached client.
+    pub(crate) busy: Mutex<HashMap<Uuid, usize>>,
     /// Pool leases (D42, Phase 13d).
     pub(crate) leases: Mutex<crate::leases::Leases>,
     /// iOS simulators Jidr created or leased (D50).
@@ -160,7 +160,7 @@ impl State {
             footprints: Mutex::new(HashMap::new()),
             budget_gate: Mutex::new(()),
             activity: Mutex::new(HashMap::new()),
-            open_streams: Mutex::new(HashMap::new()),
+            busy: Mutex::new(HashMap::new()),
             leases: Mutex::new(crate::leases::Leases::default()),
             sims,
         }))

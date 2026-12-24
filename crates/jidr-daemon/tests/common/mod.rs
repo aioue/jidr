@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use jidr_backend::fake::FakeBackend;
 use jidr_client::transport::{Reader, Writer};
+use jidr_core::provider::CommandProvider;
 use jidr_core::{Endpoint, JidrPaths};
 use jidr_daemon::Daemon;
 use jidr_daemon::testing::TestDaemon;
@@ -27,6 +28,15 @@ impl Harness {
     pub async fn start() -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let inner = TestDaemon::start(tmp.path()).await.unwrap();
+        Self::wrap(tmp, inner)
+    }
+
+    /// A daemon with extra command providers.
+    pub async fn start_with_providers(providers: Vec<Arc<dyn CommandProvider>>) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let inner = TestDaemon::start_with_providers(tmp.path(), providers)
+            .await
+            .unwrap();
         Self::wrap(tmp, inner)
     }
 

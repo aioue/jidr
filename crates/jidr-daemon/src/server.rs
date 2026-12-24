@@ -23,6 +23,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::Daemon;
 use crate::audit::{Origin, RemoteConn};
+use crate::idle::Busy;
 use crate::pairing;
 use crate::rpc::{
     self, HelloParams, HelloResult, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR, Request,
@@ -570,10 +571,12 @@ impl Daemon {
             let _ = crate::transfers::create_dir(dir);
         }
         // Any command naming a device is activity on it (auto-hibernate).
+        let mut named = None;
         if let Some(sel) = params.get("device").and_then(Value::as_str)
             && let Ok(d) = self.state.device(sel).await
         {
             self.state.touch(d.id);
+            named = Some(d.id);
         }
         let result: JidrResult<Value> = async {
             crate::validate::validate(&spec.params, &params)?;
@@ -644,6 +647,9 @@ impl Daemon {
                 client,
                 capture_folder: capture,
             };
+            // A job still running (a recording, a GPS route) keeps its device
+            // from auto-hibernating, however long ago the command arrived.
+            let busy = named.map(|id| Busy::new(self.state.clone(), id));
             let jobs = self.jobs.clone();
             daemon.emit(
                 "job.started",
@@ -651,7 +657,12 @@ impl Daemon {
             );
             tokio::spawn(async move {
                 let _guard = guard;
-                crate::jobs::run_job(jobs, daemon, job, provider.call(&ctx, &method, params)).await;
+                let call = async {
+                    // Released before the job is reported as ended.
+                    let _busy = busy;
+                    provider.call(&ctx, &method, params).await
+                };
+                crate::jobs::run_job(jobs, daemon, job, call).await;
             });
             Ok(json!({ "job": job, "pending": true }))
         }
@@ -743,18 +754,19 @@ impl Daemon {
     ) -> JidrResult<(Value, JoinHandle<()>)> {
         let p: LogcatFollowParams = parse_params(params)?;
         // A Jidr device by name or id, else a ready phone by serial (#92).
-        let (adb, id) = match self.state.device(&p.device).await {
+        let (adb, id, busy) = match self.state.device(&p.device).await {
             Ok(device) => {
                 let info = self.state.connect_info(device.id).await?;
                 (
                     Adb::new(info.adb_path).device(info.adb_serial),
                     json!(device.id),
+                    Some(Busy::new(self.state.clone(), device.id)),
                 )
             }
             Err(e) if e.code == jidr_core::ErrorCode::NotFound => {
                 let adb = Adb::new(self.state.adb_path()?);
                 let serial = crate::physical::ready_serial(self.state.clone(), &p.device).await?;
-                (adb.device(serial.clone()), json!(serial))
+                (adb.device(serial.clone()), json!(serial), None)
             }
             Err(e) => return Err(e),
         };
@@ -763,6 +775,8 @@ impl Daemon {
         let mut stream = adb.logcat_follow(&args)?;
         let following = id.clone();
         let task = tokio::spawn(async move {
+            // Dropped when the follow ends or its connection closes.
+            let _busy = busy;
             while let Some(l) = stream.lines.recv().await {
                 let ev = json!({ "topic": "logcat", "data": { "device": id, "line": l } });
                 if tx
