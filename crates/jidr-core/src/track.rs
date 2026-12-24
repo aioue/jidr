@@ -67,49 +67,48 @@ fn parse_gpx(text: &str) -> Vec<Point> {
     out
 }
 
+/// The text of every `<name>` element, in order.
+fn elements<'a>(s: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    let close = format!("</{name}>");
+    let mut rest = s;
+    std::iter::from_fn(move || {
+        let body = child_text(rest, name)?;
+        rest = rest.find(&close).map_or("", |i| &rest[i + close.len()..]);
+        Some(body)
+    })
+}
+
+/// A KML point from its numbers: longitude, latitude, altitude.
+fn kml_point<'a>(parts: impl Iterator<Item = &'a str>) -> Option<Point> {
+    let v: Vec<f64> = parts.filter_map(|x| x.trim().parse().ok()).collect();
+    (v.len() >= 2).then(|| Point {
+        lat: v[1],
+        lon: v[0],
+        alt: v.get(2).copied().unwrap_or(0.0),
+    })
+}
+
+/// <coordinates>lon,lat[,alt] lon,lat[,alt] …</coordinates>
+fn kml_coordinates(text: &str) -> impl Iterator<Item = Point> {
+    elements(text, "coordinates")
+        .flat_map(str::split_whitespace)
+        .filter_map(|tuple| kml_point(tuple.split(',')))
+}
+
+/// Like [`parse_gpx`], one kind of point: a route's pins are not part of it.
 fn parse_kml(text: &str) -> Vec<Point> {
-    let mut out = Vec::new();
-    // <coordinates>lon,lat[,alt] lon,lat[,alt] …</coordinates>
-    let mut rest = text;
-    while let Some(c) = child_text(rest, "coordinates") {
-        for tuple in c.split_whitespace() {
-            let v: Vec<f64> = tuple
-                .split(',')
-                .filter_map(|x| x.trim().parse().ok())
-                .collect();
-            if v.len() >= 2 {
-                out.push(Point {
-                    lat: v[1],
-                    lon: v[0],
-                    alt: v.get(2).copied().unwrap_or(0.0),
-                });
-            }
-        }
-        let Some(i) = rest.find("</coordinates>") else {
-            break;
-        };
-        rest = &rest[i + 14..];
-    }
+    // Lines, then gx:Track: <gx:coord>lon lat alt</gx:coord>
+    let mut out: Vec<Point> = elements(text, "LineString")
+        .flat_map(kml_coordinates)
+        .collect();
+    out.extend(elements(text, "gx:coord").filter_map(|c| kml_point(c.split_whitespace())));
+    // Else the single points.
     if out.is_empty() {
-        // gx:Track: <gx:coord>lon lat alt</gx:coord>
-        let mut rest = text;
-        while let Some(c) = child_text(rest, "gx:coord") {
-            let v: Vec<f64> = c
-                .split_whitespace()
-                .filter_map(|x| x.parse().ok())
-                .collect();
-            if v.len() >= 2 {
-                out.push(Point {
-                    lat: v[1],
-                    lon: v[0],
-                    alt: v.get(2).copied().unwrap_or(0.0),
-                });
-            }
-            let Some(i) = rest.find("</gx:coord>") else {
-                break;
-            };
-            rest = &rest[i + 11..];
-        }
+        out = elements(text, "Point").flat_map(kml_coordinates).collect();
+    }
+    // Else whatever has coordinates (a polygon's outline).
+    if out.is_empty() {
+        out = kml_coordinates(text).collect();
     }
     out
 }
@@ -228,6 +227,31 @@ mod tests {
         assert_eq!(parse(gx).unwrap().len(), 2);
         assert!(parse("<gpx></gpx>").is_err());
         assert!(parse("<gpx><wpt lat=\"999\" lon=\"0\"/></gpx>").is_err());
+    }
+
+    #[test]
+    fn kml_pins_and_areas_are_not_part_of_a_line_or_track() {
+        let lons = |kml: &str| {
+            parse(kml)
+                .unwrap()
+                .iter()
+                .map(|p| p.lon)
+                .collect::<Vec<_>>()
+        };
+        let pin = "<Placemark><Point><coordinates>1,1</coordinates></Point></Placemark>";
+        let pin2 = "<Placemark><Point><coordinates>2,2</coordinates></Point></Placemark>";
+        let line =
+            "<Placemark><LineString><coordinates>3,3 4,4</coordinates></LineString></Placemark>";
+        let track = "<gx:Track><gx:coord>5 5 0</gx:coord><gx:coord>6 6 0</gx:coord></gx:Track>";
+        let area =
+            "<Polygon><LinearRing><coordinates>7,7 8,8 7,7</coordinates></LinearRing></Polygon>";
+        assert_eq!(
+            lons(&format!("<kml>{pin}{line}{area}{pin2}</kml>")),
+            [3.0, 4.0]
+        );
+        assert_eq!(lons(&format!("<kml>{pin}{track}{pin2}</kml>")), [5.0, 6.0]);
+        assert_eq!(lons(&format!("<kml>{pin}{area}{pin2}</kml>")), [1.0, 2.0]);
+        assert_eq!(lons(&format!("<kml>{area}</kml>")), [7.0, 8.0, 7.0]);
     }
 
     #[test]
