@@ -17,7 +17,9 @@ name: Release
 # Homebrew cask in AbdurahmanAlmehdi/homebrew-tap and publishes
 # server.json to the MCP Registry (GitHub OIDC, no secret). Called by release-please.yml when a release
 # PR is merged; run it by hand (Actions › Release › Run workflow) to rebuild
-# the DMG for an existing tag (a manual run opens no winget pull request).
+# the DMG for an existing tag (a manual run opens no winget pull request,
+# updates the cask only for the latest release, and keeps a .mcpb or MSI the
+# release already has).
 #
 # With the Developer ID secrets the app gets a hardened-runtime signature and
 # the DMG is signed, notarized and stapled (Phase 12b). Without them the DMG
@@ -125,6 +127,26 @@ jobs:
           NOTARY_ISSUER_ID: ${{ secrets.MAC_NOTARY_ISSUER_ID }}
         run: cargo xtask release --scan --out dist
 
+      # A re-run rebuilds the .mcpb with a new SHA-256, but the MCP Registry
+      # refuses a version it already has and keeps the first one's: a bundle
+      # already on the release is kept, and its hash replaces the new one's in
+      # SHA256SUMS.txt and in the job's outputs.
+      - name: Keep a .mcpb already on the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mcpb="jidr-mcp-$(cat dist/VERSION)-darwin-arm64.mcpb"
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          if grep -qxF "$mcpb" <<<"$assets"; then
+            echo "::notice::$mcpb is already on $TAG and is kept"
+            gh release download "$TAG" --pattern "$mcpb" --dir dist --clobber
+            grep -v '\.mcpb$' dist/SHA256SUMS.txt > dist/SHA256SUMS.tmp
+            (cd dist && shasum -a 256 "$mcpb") >> dist/SHA256SUMS.tmp
+            mv dist/SHA256SUMS.tmp dist/SHA256SUMS.txt
+            echo "KEPT_MCPB=true" >> "$GITHUB_ENV"
+          fi
+
       - name: Check the version matches the tag
         id: sums
         run: |
@@ -143,7 +165,10 @@ jobs:
       - name: Upload to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ inputs.tag }}" dist/Jidr-*-arm64.dmg dist/jidr-mcp-*.mcpb dist/SHA256SUMS.txt --clobber
+        run: |
+          files=(dist/Jidr-*-arm64.dmg dist/SHA256SUMS.txt)
+          [ "${KEPT_MCPB:-}" = true ] || files+=(dist/jidr-mcp-*.mcpb)
+          gh release upload "${{ inputs.tag }}" "${files[@]}" --clobber
 
       - name: Remove the signing keychain and the API key
         if: always() && env.HAVE_SIGNING == 'true'
@@ -347,10 +372,22 @@ jobs:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ needs.macos-arm64.outputs.version }}
           SHA256: ${{ needs.macos-arm64.outputs.dmg_sha256 }}
+          TAG: ${{ inputs.tag }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$TAP_TOKEN" ]; then
             echo "::warning::HOMEBREW_TAP_TOKEN is not set; the cask was not updated"
             exit 0
+          fi
+          # A manual run can rebuild any tag; an older one must not downgrade
+          # the cask. "Latest" is what the cask's livecheck (github_latest) reads.
+          if [ "$EVENT" = workflow_dispatch ]; then
+            latest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+            if [ "$TAG" != "$latest" ]; then
+              echo "::notice::$TAG is not the latest release ($latest); the cask is left as it is"
+              exit 0
+            fi
           fi
           [ -n "$SHA256" ] || { echo "::error::no DMG checksum"; exit 1; }
           git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/AbdurahmanAlmehdi/homebrew-tap.git" tap
