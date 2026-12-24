@@ -769,10 +769,13 @@ impl Daemon {
                     .send(line(&Notification::new(rpc::EVENT_METHOD, ev)))
                     .is_err()
                 {
-                    break;
+                    return stream.stop().await;
                 }
             }
-            stream.stop().await;
+            // adb ended by itself: the device stopped, or the phone is gone.
+            let (exit_code, stderr) = stream.end().await;
+            let ev = json!({ "topic": "logcat.end", "data": { "device": id, "exit_code": exit_code, "stderr": stderr } });
+            let _ = tx.send(line(&Notification::new(rpc::EVENT_METHOD, ev)));
         });
         Ok((json!({ "following": following }), task))
     }

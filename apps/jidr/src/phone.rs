@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cli::PhoneCmd;
 use crate::output::{self, Out};
-use crate::{exec, log_events, record, term};
+use crate::{exec, log_ended, log_events, record, term};
 
 pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
     match cmd {
@@ -109,11 +109,8 @@ pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
         } => {
             let _ = lines;
             let mut rx = log_events(c);
-            c.call(
-                "logcat.follow",
-                json!({ "device": phone, "filter": filter }),
-            )
-            .await?;
+            let follow = json!({ "device": phone, "filter": filter });
+            let id = c.call("logcat.follow", follow).await?["following"].clone();
             loop {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => break,
@@ -124,6 +121,9 @@ pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
                             } else {
                                 println!("{}", ev.data["line"].as_str().unwrap_or_default());
                             }
+                        }
+                        Some(ev) if ev.topic == "logcat.end" && ev.data["device"] == id => {
+                            return log_ended(&phone, &ev.data);
                         }
                         Some(_) => {}
                         None => break,

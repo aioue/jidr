@@ -8,7 +8,7 @@ use std::time::Duration;
 use jidr_core::process::NoConsole;
 use jidr_core::{ErrorCode, JidrError, JidrResult};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 
 pub mod physical;
@@ -23,6 +23,9 @@ const NULL_ROOT: &str = "null root node returned by UiTestAutomationBridge";
 const NULL_ROOT_RETRIES: usize = 4;
 /// The pause before each of those retries.
 const NULL_ROOT_PAUSE: Duration = Duration::from_millis(500);
+
+/// How much of a followed `adb logcat`'s stderr is kept, in bytes.
+const STDERR_KEPT: u64 = 4096;
 
 #[derive(Debug, Clone)]
 pub struct Adb {
@@ -460,6 +463,17 @@ impl Adb {
             .stdout
             .take()
             .ok_or_else(|| JidrError::unexpected("adb logcat has no stdout"))?;
+        let stderr = child.stderr.take();
+        let said = tokio::spawn(async move {
+            let mut said = Vec::new();
+            if let Some(mut e) = stderr {
+                // Read to the end, or adb would wait on a full pipe; the
+                // start says why it failed.
+                let _ = (&mut e).take(STDERR_KEPT).read_to_end(&mut said).await;
+                let _ = tokio::io::copy(&mut e, &mut tokio::io::sink()).await;
+            }
+            String::from_utf8_lossy(&said).trim().to_string()
+        });
         let (tx, rx) = tokio::sync::mpsc::channel(1024);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -469,7 +483,11 @@ impl Adb {
                 }
             }
         });
-        Ok(LogcatStream { child, lines: rx })
+        Ok(LogcatStream {
+            child,
+            lines: rx,
+            said,
+        })
     }
 
     /// Flushes the guest's page cache to its disks (`sync`). Run it before
@@ -573,11 +591,19 @@ pub struct TrackStream {
 pub struct LogcatStream {
     child: Child,
     pub lines: tokio::sync::mpsc::Receiver<String>,
+    said: tokio::task::JoinHandle<String>,
 }
 
 impl LogcatStream {
     pub async fn stop(mut self) {
         let _ = self.child.kill().await;
+    }
+
+    /// Once [`lines`](Self::lines) has ended: adb's exit code (`None` when a
+    /// signal killed it) and what it printed on stderr.
+    pub async fn end(mut self) -> (Option<i32>, String) {
+        let code = self.child.wait().await.ok().and_then(|s| s.code());
+        (code, self.said.await.unwrap_or_default())
     }
 }
 

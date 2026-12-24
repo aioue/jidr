@@ -397,6 +397,19 @@ fn log_events(c: &Client) -> tokio::sync::mpsc::UnboundedReceiver<jidr_core::rpc
     rx
 }
 
+/// The end of a followed log (`logcat.end`): an error unless adb exited 0,
+/// because `logcat -f` runs until Ctrl-C.
+fn log_ended(device: &str, end: &Value) -> JidrResult<()> {
+    if end["exit_code"] == 0 {
+        return Ok(());
+    }
+    let mut msg = format!("the log of {device} ended: the device stopped or was disconnected");
+    if let Some(e) = end["stderr"].as_str().filter(|e| !e.is_empty()) {
+        msg = format!("the log of {device} ended: {e}");
+    }
+    Err(JidrError::unexpected(msg).with_data(json!({ "exit_code": end["exit_code"] })))
+}
+
 /// A `record` command (`media.record`, `physical.record`, `simulator.record`):
 /// starts it, stops it on Ctrl-C and returns the finished job's result, with
 /// the recording on this machine (fetched first when the host is remote).
@@ -1416,11 +1429,8 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                 out.ok(&v, |_| String::new());
             } else if follow {
                 let mut rx = log_events(c);
-                c.call(
-                    "logcat.follow",
-                    json!({ "device": device, "filter": filter }),
-                )
-                .await?;
+                let follow = json!({ "device": device, "filter": filter });
+                let id = c.call("logcat.follow", follow).await?["following"].clone();
                 loop {
                     tokio::select! {
                         _ = tokio::signal::ctrl_c() => break,
@@ -1431,6 +1441,9 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                                 } else {
                                     println!("{}", ev.data["line"].as_str().unwrap_or_default());
                                 }
+                            }
+                            Some(ev) if ev.topic == "logcat.end" && ev.data["device"] == id => {
+                                return log_ended(&device, &ev.data);
                             }
                             Some(_) => {}
                             None => break,

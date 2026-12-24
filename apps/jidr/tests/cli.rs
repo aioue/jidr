@@ -39,6 +39,26 @@ fn logcat_follow_loses_no_line_to_a_slow_reader() {
     assert_eq!(seen, LINES);
 }
 
+/// Regression: `logcat -f` hung for good when adb's logcat ended.
+#[test]
+fn logcat_follow_ends_when_the_device_goes() {
+    let e = Env::new();
+    e.ok(&["device", "create", "P", "--image", "35"]);
+    e.ok(&["device", "start", "P"]);
+    jidr_testkit::set_rules(
+        &e.studio().join("platform-tools/adb"),
+        &serde_json::json!([
+            { "args": ["logcat"], "skip_serial": true, "stdout": "I/fake: hello\n", "stderr": "gone\n", "exit": 1 }
+        ]),
+    )
+    .unwrap();
+    let o = e.jidr(&["logcat", "P", "-f"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert_eq!(o.stdout, b"I/fake: hello\n");
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("the log of P ended: gone"), "{stderr}");
+}
+
 #[test]
 fn device_lifecycle_json() {
     let e = Env::new();
