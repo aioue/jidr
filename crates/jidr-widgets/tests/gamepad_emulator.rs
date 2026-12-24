@@ -57,7 +57,8 @@ async fn a_virtual_controller_reaches_android() {
         tx.send(ev).await.unwrap();
     }
     drop(tx);
-    let (ended, sent) = forward(&mut rx, &mut stdin, &AtomicBool::new(false), &Cancel::new())
+    let stop = AtomicBool::new(false);
+    let (ended, sent) = forward(&mut rx, &mut stdin, &stop, &Cancel::new(), || false)
         .await
         .unwrap();
     assert_eq!((ended, sent), (Ended::Unplugged, 4));

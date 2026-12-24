@@ -134,6 +134,12 @@ pub async fn record(
         if stop.load(Ordering::Relaxed) || elapsed >= limit {
             break;
         }
+        // The recorder goes away with its device: end here, so the job and
+        // the reported length don't run on to the time limit.
+        let running = ctx.daemon.connect_info(t.device.id).await;
+        if running.is_err_and(|e| e.code == jidr_core::ErrorCode::NotFound) {
+            break;
+        }
         if last_report.elapsed() >= Duration::from_secs(1) {
             last_report = Instant::now();
             let s = elapsed.as_secs();
