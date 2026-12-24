@@ -499,7 +499,25 @@ pub fn save_as_base(c: &Rc<Ctx>, id: Uuid) {
 pub fn stop(c: &Rc<Ctx>, id: Uuid) {
     let Some(b) = c.bridge_of(id) else { return };
     let w = c.app.as_weak();
-    b.call("device.stop", json!({ "device": id }), report(&w, ""));
+    b.call("device.stop", json!({ "device": id }), move |r| match r {
+        Ok(v) => {
+            if let Some(text) = state_not_saved(&v) {
+                toast(&w, text);
+            }
+        }
+        Err(e) => toast(&w, e.message),
+    });
+}
+
+/// What to say when a `device.stop` ended the emulator before it had saved.
+fn state_not_saved(stopped: &serde_json::Value) -> Option<String> {
+    let name = stopped["name"].as_str().unwrap_or_default();
+    (stopped["state_saved"] == false).then(|| {
+        tr!(
+            "{}'s state was not saved; the next start is a cold boot",
+            name
+        )
+    })
 }
 
 /// Shows the confirmation dialog; `ok` runs on confirm.
@@ -827,4 +845,21 @@ pub fn create_params_for(
     images: &[SystemImage],
 ) -> Result<Value, String> {
     device_form::create_params(form, profiles, images)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_stop_that_lost_the_state_says_so() {
+        let said = state_not_saved(&json!({ "name": "Pixel", "state_saved": false }));
+        assert!(said.unwrap().contains("Pixel"));
+        for stopped in [
+            json!({ "name": "Pixel", "state_saved": true }),
+            json!({ "name": "Pixel" }),
+        ] {
+            assert_eq!(state_not_saved(&stopped), None);
+        }
+    }
 }

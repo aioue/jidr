@@ -496,6 +496,11 @@ impl State {
         tracing::warn!(device = %d.name, "stop cut off the quick-boot save; removing it");
         if let Err(e) = std::fs::remove_dir_all(dir.join("snapshots").join("default_boot")) {
             tracing::warn!(device = %d.name, "removing the unfinished quick-boot state: {e}");
+            // It is still there (Windows: a file still open): don't load it.
+            let cold = self.with_store(|s| s.update(d.id, |d| d.launch.force_cold_boot = true));
+            if let Err(e) = cold {
+                tracing::warn!(device = %d.name, "forcing a cold boot: {e}");
+            }
         }
         true
     }

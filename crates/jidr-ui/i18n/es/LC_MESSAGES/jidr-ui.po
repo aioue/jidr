@@ -168,6 +168,10 @@ msgstr "Guardar como base"
 msgid "Saved {} as a base"
 msgstr "{} guardado como base"
 
+#: src/launcher/mod.rs
+msgid "{}'s state was not saved; the next start is a cold boot"
+msgstr "No se guardó el estado de {}; el próximo arranque será en frío"
+
 #: src/launcher/mod.rs src/simulators.rs
 msgid "Saved {}"
 msgstr "{} guardado"
