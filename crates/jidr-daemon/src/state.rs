@@ -178,6 +178,16 @@ impl State {
         }
     }
 
+    /// Reads the host's memory off the async workers, so the budget check
+    /// that follows finds it cached: on Windows a reading starts PowerShell
+    /// ([`jidr_sdk::host::memory`]). Elsewhere it is cheap and not cached.
+    pub async fn read_memory_ahead(&self) {
+        if cfg!(windows) && self.host_memory.is_none() {
+            // A failure shows in the check itself.
+            let _ = tokio::task::spawn_blocking(jidr_sdk::host::memory).await;
+        }
+    }
+
     /// Guest RAM of a device: `hw.ramSize` in its `config.ini`, else its
     /// profile's.
     fn ram_mb(&self, d: &Device) -> u32 {
@@ -259,6 +269,9 @@ impl State {
                 "{} is a base (read-only); lease a clone of it with pool.get",
                 d.name
             )));
+        }
+        if !force {
+            self.read_memory_ahead().await;
         }
         self.admit(id, force)?;
         let r = self.start_device(id, cold_boot, cancel).await;

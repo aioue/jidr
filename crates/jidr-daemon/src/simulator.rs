@@ -1612,6 +1612,7 @@ impl SimulatorProvider {
         if let Ok(devices) = simctl.devices().await {
             self.hub().set_listing(&devices);
         }
+        self.state.read_memory_ahead().await;
         if let Ok(b) = self.state.budget()
             && !b.fits(need_mb)
         {

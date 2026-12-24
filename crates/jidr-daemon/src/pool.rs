@@ -478,6 +478,7 @@ impl PoolProvider {
         let mut waiting = false;
         loop {
             ctx.cancel.check()?;
+            st.read_memory_ahead().await;
             match st.admit(d.id, false) {
                 Ok(()) => break,
                 Err(e) if e.code == ErrorCode::ResourceExhausted => {
