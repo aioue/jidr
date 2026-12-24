@@ -111,9 +111,13 @@ async fn ensure_patched(
     let patched = patched_ramdisk_path(ctx, device, version);
     let props = crate::props::load(ctx, device);
 
+    // The APK counts too: another build can declare the same version.
     if patched.is_file()
         && patch::read_provenance(&patched).is_some_and(|p| {
-            p.pristine_sha256 == pristine_sha && p.magisk_version == version && p.props == props
+            p.pristine_sha256 == pristine_sha
+                && p.magisk_version == version
+                && p.props == props
+                && p.apk_sha256.is_none_or(|sha| sha == apk_sha256)
         })
     {
         return Ok(patched);
@@ -394,26 +398,61 @@ pub(crate) async fn clear_patch(
 }
 
 /// The boot hook: for a Magisk device, rebuild the patched ramdisk for the
-/// next boot when the pristine image or the pinned version changed. Best
-/// effort — it never fails the boot, because the current boot already worked.
-pub(crate) async fn on_booted(ctx: &CallCtx, device: &Device) -> JidrResult<()> {
+/// next boot when the pristine image or the pinned version changed. A device
+/// set up from an APK that is none of `pins` (`--magisk`) keeps that APK; the
+/// others move to the first pin. Best effort — it never fails the boot,
+/// because the current boot already worked.
+pub(crate) async fn on_booted(
+    ctx: &CallCtx,
+    device: &Device,
+    pins: &[MagiskPin],
+) -> JidrResult<()> {
     // A pool clone resumes its base's running Magisk (settings included) and
     // is never cold-booted: re-patching it would only make its version lie.
     if device.pool_base.is_some() {
         return Ok(());
     }
-    let Ok(pin) = pins::default_pin() else {
+    let Some(pin) = pins.first() else {
         return Ok(());
     };
-    // Re-patch only when the pinned APK is already cached; never fetch here
+    // Re-patch only from an APK that is already cached; never fetch here
     // (a boot must not block on, or be slowed by, the network).
     let cache = DownloadCache::new(ctx.daemon.paths().downloads());
-    let Ok(Some(apk)) = cache.get_verified(&pin.sha256) else {
-        return Ok(());
+    let chosen = device
+        .root
+        .patched_ramdisk_path
+        .as_deref()
+        .and_then(patch::read_provenance)
+        .and_then(|p| p.apk_sha256)
+        .filter(|sha| pins.iter().all(|p| p.sha256 != *sha));
+    let release = match chosen {
+        // Pruned from the cache: the patch stays as it is.
+        Some(sha) => cache.get_verified(&sha).ok().flatten().and_then(|apk| {
+            let version = patch::version_from_apk(&apk).ok()?;
+            Some((apk, sha, version))
+        }),
+        None => match cache.get_verified(&pin.sha256) {
+            Ok(Some(apk)) => Some((apk, pin.sha256.clone(), pin.version.clone())),
+            _ => return Ok(()),
+        },
     };
-    let version = pin.version.clone();
-    let Ok(patched) = ensure_patched(ctx, device, &version, &apk, &pin.sha256).await else {
-        return Ok(());
+    if let Some((apk, sha, version)) = release {
+        update_patch(ctx, device, version, &apk, &sha).await;
+    }
+
+    // Apply the stored "auto-grant all" flag (D22). Best-effort: on the very
+    // first boot of a fresh setup the Magisk app is not installed yet, and a
+    // boot must never fail over a preference write.
+    if let Ok(adb) = verify::device_adb(ctx, device).await {
+        let _ = auto_grant::apply(&adb, device.root.auto_grant_all).await;
+    }
+    Ok(())
+}
+
+/// The boot hook's re-patch from `apk`, for the next start.
+async fn update_patch(ctx: &CallCtx, device: &Device, version: String, apk: &Path, sha: &str) {
+    let Ok(patched) = ensure_patched(ctx, device, &version, apk, sha).await else {
+        return;
     };
     // Force the next start to be a cold boot only when the patch actually
     // changed under us (a new image hash or a Magisk upgrade).
@@ -433,14 +472,6 @@ pub(crate) async fn on_booted(ctx: &CallCtx, device: &Device) -> JidrResult<()> 
             )
             .await;
     }
-
-    // Apply the stored "auto-grant all" flag (D22). Best-effort: on the very
-    // first boot of a fresh setup the Magisk app is not installed yet, and a
-    // boot must never fail over a preference write.
-    if let Ok(adb) = verify::device_adb(ctx, device).await {
-        let _ = auto_grant::apply(&adb, device.root.auto_grant_all).await;
-    }
-    Ok(())
 }
 
 /// `root.module.install` and `file.flash`: push a module zip Jidr has

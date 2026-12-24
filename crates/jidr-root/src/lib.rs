@@ -39,6 +39,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub use magisk::pins::MagiskPin;
 pub use verify::Verification;
 
 /// Shown in `root.status` and `root.set` results so the UI and CLI agree.
@@ -54,12 +55,16 @@ pub struct RootProvider {
     /// How long a Full-root setup waits for the granted shell `su` to answer
     /// before it cold-boots once more.
     su_settle: Duration,
+    /// The releases the boot hook knows as pinned, the one to update to
+    /// first; `None`: `assets/magisk-pins.toml` (tests replace it).
+    pins: Option<Vec<MagiskPin>>,
 }
 
 impl Default for RootProvider {
     fn default() -> Self {
         Self {
             su_settle: magisk::SU_SETTLE,
+            pins: None,
         }
     }
 }
@@ -67,7 +72,19 @@ impl Default for RootProvider {
 impl RootProvider {
     /// A provider that gives the shell `su` `su_settle` to answer (tests).
     pub fn with_su_settle(su_settle: Duration) -> Self {
-        Self { su_settle }
+        Self {
+            su_settle,
+            ..Self::default()
+        }
+    }
+
+    /// A provider whose boot hook takes `pins` as the pinned releases
+    /// (tests: no offline test has the real one).
+    pub fn with_pins(pins: Vec<MagiskPin>) -> Self {
+        Self {
+            pins: Some(pins),
+            ..Self::default()
+        }
     }
 }
 
@@ -242,7 +259,13 @@ impl CommandProvider for RootProvider {
                 adb_mode::apply(ctx, device, RootMode::Adb).await?;
                 writable::on_booted(ctx, device).await
             }
-            RootMode::Magisk => magisk::on_booted(ctx, device).await,
+            RootMode::Magisk => {
+                let pins = match &self.pins {
+                    Some(pins) => pins.clone(),
+                    None => magisk::pins::pins().unwrap_or_default(),
+                };
+                magisk::on_booted(ctx, device, &pins).await
+            }
             RootMode::None => Ok(()),
         }
     }

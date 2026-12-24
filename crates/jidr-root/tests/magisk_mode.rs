@@ -5,12 +5,13 @@
 
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use common::Env;
 use jidr_core::{ErrorCode, RootHealth, RootMode};
-use jidr_root::RootProvider;
+use jidr_root::{MagiskPin, RootProvider};
 use serde_json::json;
 
 async fn to_magisk(env: &Env, name: &str) -> serde_json::Value {
@@ -177,6 +178,78 @@ async fn re_patch_when_the_pristine_image_changes() {
         d.root.magisk_version.as_deref(),
         Some(common::MAGISK_VERSION)
     );
+}
+
+/// Imports `apk` into the cache and returns a pin naming it.
+async fn release(env: &Env, apk: &Path, version: &str) -> MagiskPin {
+    let entry = env
+        .call("cache.import", json!({ "path": apk }))
+        .await
+        .unwrap();
+    MagiskPin {
+        version: version.into(),
+        url: "file:///unused".into(),
+        sha256: entry["sha256"].as_str().unwrap().into(),
+        license: "GPL-3.0-only".into(),
+        source: "test".into(),
+    }
+}
+
+/// An `Env` whose boot hook pins 30.7, then the earlier 30.6, both cached,
+/// and the earlier one. `files` writes the APKs: the pins need their hashes
+/// before the `Env` with those pins exists.
+async fn pinned_env(files: &Env) -> (Env, MagiskPin) {
+    let apks = [
+        ("30.7", files.apk_of("30.7")),
+        ("30.6", files.apk_of("30.6")),
+    ];
+    let mut pins = Vec::new();
+    for (version, apk) in &apks {
+        pins.push(release(files, apk, version).await);
+    }
+    let env = Env::start_with(Arc::new(RootProvider::with_pins(pins.clone()))).await;
+    for (version, apk) in &apks {
+        release(&env, apk, version).await;
+    }
+    (env, pins.remove(1))
+}
+
+async fn set_magisk(env: &Env, sha256: &str) {
+    env.call(
+        "root.set",
+        json!({ "device": "phone", "mode": "magisk", "magisk_sha256": sha256 }),
+    )
+    .await
+    .unwrap();
+}
+
+fn patched_name(d: &jidr_core::Device) -> String {
+    let path = d.launch.ramdisk.as_ref().unwrap();
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+#[tokio::test]
+async fn the_boot_hook_keeps_a_magisk_apk_the_user_chose() {
+    let files = Env::start().await;
+    let (env, _) = pinned_env(&files).await;
+    env.create("phone", "35:google_apis", None).await;
+    let chosen = release(&env, &files.apk_of("28.1"), "28.1").await;
+    set_magisk(&env, &chosen.sha256).await;
+
+    let d = env.device("phone").await;
+    assert_eq!(patched_name(&d), "ramdisk.magisk-28.1.img");
+}
+
+#[tokio::test]
+async fn the_boot_hook_updates_a_device_from_an_earlier_pin() {
+    let files = Env::start().await;
+    let (env, earlier) = pinned_env(&files).await;
+    env.create("phone", "35:google_apis", None).await;
+    set_magisk(&env, &earlier.sha256).await;
+
+    // The first of the setup's boots already patches for the second.
+    let d = env.device("phone").await;
+    assert_eq!(patched_name(&d), "ramdisk.magisk-30.7.img");
 }
 
 #[tokio::test]
