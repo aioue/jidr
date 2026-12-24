@@ -70,6 +70,12 @@ impl Harness {
         c
     }
 
+    /// Restarts the daemon; the fake emulators keep running.
+    pub async fn restart(self) -> Self {
+        let inner = self.inner.restart().await.unwrap();
+        Self::wrap(self.tmp, inner)
+    }
+
     pub async fn stop(self) {
         self.inner.stop().await;
     }

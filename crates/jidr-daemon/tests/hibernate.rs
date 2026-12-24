@@ -208,3 +208,36 @@ async fn hibernate_candidates_in_resource_exhausted() {
     assert_eq!(cands[0]["name"], "Idle", "{done}");
     h.stop().await;
 }
+
+/// Regression: a resumed run has no exit save, and the daemon forgot that it
+/// had to save the quick-boot state after a restart or a failed stop.
+#[tokio::test]
+async fn hibernate_resume_still_saves_after_a_restart_or_a_failed_stop() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    let d = c
+        .ok("device.create", json!({ "name": "S", "image": "35" }))
+        .await;
+    let avd = d["avd"].as_str().unwrap().to_string();
+    c.run("device.start", json!({ "device": "S" })).await;
+    c.run("device.hibernate", json!({ "device": "S" })).await;
+    c.run("device.start", json!({ "device": "S" })).await;
+    let quick_boot = (avd.clone(), "default_boot".to_string());
+
+    let h = h.restart().await;
+    let mut c = h.client().await;
+    h.backend
+        .fail_next_stop(jidr_core::JidrError::unexpected("won't stop"));
+    c.err("device.stop", json!({ "device": "S" })).await;
+    assert_eq!(h.backend.saves().last().unwrap(), &quick_boot);
+    let n = h.backend.saves().len();
+    c.ok("device.stop", json!({ "device": "S" })).await;
+    assert_eq!(h.backend.saves().len(), n + 1, "the retry saves again");
+    assert_eq!(h.backend.saves().last().unwrap(), &quick_boot);
+
+    // A normal boot afterwards leaves the save to the emulator.
+    c.run("device.start", json!({ "device": "S" })).await;
+    c.ok("device.stop", json!({ "device": "S" })).await;
+    assert_eq!(h.backend.saves().len(), n + 1);
+    h.stop().await;
+}

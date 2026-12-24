@@ -33,6 +33,9 @@ struct FakeState {
     launches: Vec<(String, LaunchOptions)>,
     specs: Vec<LaunchSpec>,
     fail_next: Option<JidrError>,
+    fail_next_stop: Option<JidrError>,
+    /// Every instance started, for [`Backend::adopt`].
+    instances: Vec<InstanceInfo>,
     footprints: HashMap<String, u64>,
     /// Snapshots saved: (AVD, name).
     saves: Vec<(String, String)>,
@@ -90,6 +93,11 @@ impl FakeBackend {
     /// The next start fails with `err`.
     pub fn fail_next_start(&self, err: JidrError) {
         self.lock().fail_next = Some(err);
+    }
+
+    /// The next graceful stop fails with `err`, leaving the instance running.
+    pub fn fail_next_stop(&self, err: JidrError) {
+        self.lock().fail_next_stop = Some(err);
     }
 
     /// Simulates the emulator `pid` dying.
@@ -290,7 +298,7 @@ impl Backend for FakeBackend {
         let console = 5554 + 2 * s.next;
         s.running.insert(pid, spec.avd.clone());
         s.crashes.insert(pid, Arc::new(Notify::new()));
-        Ok(InstanceInfo {
+        let info = InstanceInfo {
             avd: spec.avd.clone(),
             pid,
             console_port: console,
@@ -300,11 +308,17 @@ impl Backend for FakeBackend {
             grpc_token: format!("fake-token-{pid}"),
             started_at: Utc::now(),
             log_path: None,
-        })
+        };
+        s.instances.push(info.clone());
+        Ok(info)
     }
 
     async fn stop(&self, instance: &InstanceInfo) -> JidrResult<()> {
-        self.lock().running.remove(&instance.pid);
+        let mut s = self.lock();
+        if let Some(err) = s.fail_next_stop.take() {
+            return Err(err);
+        }
+        s.running.remove(&instance.pid);
         Ok(())
     }
 
@@ -313,7 +327,12 @@ impl Backend for FakeBackend {
     }
 
     async fn adopt(&self, _avd_home: &Path) -> Vec<InstanceInfo> {
-        Vec::new()
+        let s = self.lock();
+        s.instances
+            .iter()
+            .filter(|i| s.running.contains_key(&i.pid))
+            .cloned()
+            .collect()
     }
 
     async fn save_snapshot(
