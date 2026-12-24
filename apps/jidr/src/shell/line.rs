@@ -200,7 +200,10 @@ pub fn is_device_arg(arg: &Arg) -> bool {
 /// wasn't given one. A command was given one when its first positional word
 /// is a known device name or id (`known`) or `device` itself; otherwise that
 /// word is the command's next argument (`snapshot save before-login`,
-/// `proxy set 8080`). Lines that pass `--all` or ask for help are left alone.
+/// `proxy set 8080`). A command that takes only device names (`names`) has no
+/// next argument: any word it was given is a name, even one that matches no
+/// device, so a typo in `device delete` can't delete the current device too.
+/// Lines that pass `--all` or ask for help are left alone.
 pub fn fill_device(
     root: &Command,
     words: Vec<String>,
@@ -215,8 +218,13 @@ pub fn fill_device(
         return words;
     }
     if let Some(&first) = w.positionals.first() {
+        let only_names = w
+            .leaf
+            .get_positionals()
+            .next()
+            .is_some_and(|a| a.get_id() == "names");
         let given = &words[first];
-        if given == device || known.iter().any(|k| k == given) {
+        if only_names || given == device || known.iter().any(|k| k == given) {
             return words;
         }
     }
@@ -357,6 +365,12 @@ mod tests {
             fill(&["device", "start", "--timeout", "300"], &known),
             w(&["device", "start", "Phone", "--timeout", "300"])
         );
+        // Only names follow these: an unknown one is a typo, not an argument
+        // for the current device.
+        for verb in ["start", "stop", "hibernate", "delete"] {
+            let line = ["device", verb, "Tmp1"];
+            assert_eq!(fill(&line, &known), w(&line));
+        }
         assert_eq!(
             fill(&["proxy", "set", "8080"], &known),
             w(&["proxy", "set", "Phone", "8080"])
