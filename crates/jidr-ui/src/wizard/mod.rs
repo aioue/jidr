@@ -9,6 +9,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::app::Ctx;
 use crate::i18n::{tr, trn};
+use crate::launcher::{after_create, run_after_create};
 use crate::licenses::{self, PendingLicense};
 use crate::model;
 use crate::{DetectRow, JobTone, JobVm, PlanRow, RootChoice, SetupWindow, Theme};
@@ -234,7 +235,7 @@ pub fn open(ctx: &Rc<Ctx>) {
             Err(e) => win.set_error(e.into()),
             Ok(params) => {
                 win.set_error("".into());
-                let start = form.start_after;
+                let next = after_create(form.root, form.start_after);
                 let w2 = w.clone();
                 let bridge = c.bridges.local().clone();
                 let app = c.app.as_weak();
@@ -242,10 +243,8 @@ pub fn open(ctx: &Rc<Ctx>) {
                     .local()
                     .call("device.create", params, move |r| match r {
                         Ok(dev) => {
-                            if start && let Some(id) = dev.get("id").cloned() {
-                                bridge.run("device.start", json!({ "device": id }), |_| {}, |_| {});
-                            }
                             crate::app::toast(&app, tr!("Created your first device"));
+                            run_after_create(next, &dev, &bridge, &app);
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = w2.upgrade() {
                                     let _ = win.hide();
@@ -545,6 +544,17 @@ mod tests {
             installed_in: installed.then(|| "/sdk".into()),
             pristine_ramdisk_sha256: None,
         }
+    }
+
+    /// Regression: Setup only ever started the new device, so Full root
+    /// was never set up.
+    #[test]
+    fn full_root_from_setup_is_set_up() {
+        use crate::launcher::AfterCreate;
+        assert_eq!(after_create(RootChoice::Full, true), AfterCreate::FullRoot);
+        assert_eq!(after_create(RootChoice::Full, false), AfterCreate::FullRoot);
+        assert_eq!(after_create(RootChoice::Shell, true), AfterCreate::Start);
+        assert_eq!(after_create(RootChoice::None, false), AfterCreate::Nothing);
     }
 
     #[test]

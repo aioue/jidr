@@ -651,9 +651,7 @@ fn submit(c: &Rc<Ctx>, form: DeviceForm) {
     let bridge = c.bridges.local().clone();
     let start = form.start_after;
     let name = form.name.to_string();
-    // 9e: Full root runs `root.set magisk` after create (it boots the
-    // device and opens the Root sheet) instead of a plain start.
-    let full_root = crate::root::mode_of(form.root) == jidr_core::RootMode::Magisk;
+    let next = after_create(form.root, start);
     // A missing image is downloaded first (a job, shown in the sidebar).
     let create = move |bridge: std::sync::Arc<crate::bridge::Bridge>,
                        w: slint::Weak<crate::AppWindow>| {
@@ -661,21 +659,7 @@ fn submit(c: &Rc<Ctx>, form: DeviceForm) {
         bridge.call("device.create", params, move |r| match r {
             Ok(dev) => {
                 toast(&w, tr!("Created {}", name));
-                if full_root
-                    && let Some(id) = dev
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-                {
-                    crate::root::start_later(id, jidr_core::RootMode::Magisk);
-                } else if start
-                    && let Some(id) = dev
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-                {
-                    start_device(&b2, &w, id, false);
-                }
+                run_after_create(next, &dev, &b2, &w);
             }
             Err(e) => toast(&w, e.message),
         });
@@ -685,6 +669,47 @@ fn submit(c: &Rc<Ctx>, form: DeviceForm) {
             install_image(bridge, w, img.image.package(), Box::new(create));
         }
         _ => create(bridge, w),
+    }
+}
+
+/// What follows `device.create`, for the New Device sheet and Setup alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterCreate {
+    /// 9e: `root.set magisk`, which boots the device and opens the Root
+    /// sheet, instead of a plain start.
+    FullRoot,
+    Start,
+    Nothing,
+}
+
+pub(crate) fn after_create(root: RootChoice, start: bool) -> AfterCreate {
+    if crate::root::mode_of(root) == jidr_core::RootMode::Magisk {
+        AfterCreate::FullRoot
+    } else if start {
+        AfterCreate::Start
+    } else {
+        AfterCreate::Nothing
+    }
+}
+
+/// Runs `next` for the device `device.create` answered with.
+pub(crate) fn run_after_create(
+    next: AfterCreate,
+    dev: &Value,
+    bridge: &Bridge,
+    w: &Weak<AppWindow>,
+) {
+    let Some(id) = dev
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return;
+    };
+    match next {
+        AfterCreate::FullRoot => crate::root::start_later(id, jidr_core::RootMode::Magisk),
+        AfterCreate::Start => start_device(bridge, w, id, false),
+        AfterCreate::Nothing => {}
     }
 }
 
