@@ -657,6 +657,25 @@ fn ctrl_c_stops_the_route_on_the_host() {
     assert_eq!(rig.left_on_server(), Vec::<PathBuf>::new());
 }
 
+/// Regression: `jidr shell` took the Ctrl-C and left the route playing.
+#[test]
+fn ctrl_c_in_jidr_shell_stops_the_route_too() {
+    let rig = rig();
+    let kml = rig.path("run.kml");
+    std::fs::write(&kml, "<kml/>").unwrap();
+    let script = rig.path("route.jidr");
+    let line = format!("gps route mini/Pixel '{}' --loop\n", kml.display());
+    std::fs::write(&script, line).unwrap();
+    let running = rig.spawn(&["shell", script.to_str().unwrap()]);
+    running.says("gps.route Playing");
+
+    running.interrupt();
+
+    let (code, stdout) = running.end();
+    assert_eq!(code, Some(0), "{stdout}");
+    assert_eq!(stdout.trim(), "The route stopped at 4.1 of 10.8 km.");
+}
+
 #[test]
 fn a_route_without_waiting_prints_its_job() {
     let rig = rig();

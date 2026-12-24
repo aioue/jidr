@@ -1454,6 +1454,41 @@ pub enum JobsCmd {
 /// `mini/app.apk` stays a file. The matches below list every variant, so a new
 /// command has to say whether it takes a device.
 impl Cmd {
+    /// Whether Ctrl-C ends it with work of its own: a recording is saved, a
+    /// route or a controller is stopped.
+    pub fn ends_on_ctrl_c(&self) -> bool {
+        match self {
+            Cmd::Record { .. }
+            | Cmd::Phone {
+                cmd: PhoneCmd::Record { .. },
+            }
+            | Cmd::Sim {
+                cmd: SimCmd::Record { .. },
+            } => true,
+            Cmd::Gps {
+                cmd: GpsCmd::Route { no_wait, .. },
+            }
+            | Cmd::Gamepad {
+                cmd: GamepadCmd::Connect { no_wait, .. },
+            } => !no_wait,
+            _ => self.follows_log(),
+        }
+    }
+
+    /// `logcat -f`, on a device or a phone.
+    pub fn follows_log(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Logcat {
+                follow: true,
+                clear: false,
+                ..
+            } | Cmd::Phone {
+                cmd: PhoneCmd::Logcat { follow: true, .. },
+            }
+        )
+    }
+
     /// The command's single device argument (device, phone or simulator), if it has one.
     pub fn device_mut(&mut self) -> Option<&mut String> {
         match self {

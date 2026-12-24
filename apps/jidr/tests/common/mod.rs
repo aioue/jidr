@@ -82,6 +82,36 @@ impl Env {
         c
     }
 
+    /// Starts `jidr <args>` and reads its stdout line by line while it runs.
+    #[cfg(unix)]
+    pub fn spawn_lines(&self, args: &[&str]) -> Lines {
+        let c = self.command(args);
+        let mut std = std::process::Command::new(c.get_program());
+        std.args(c.get_args());
+        for (k, v) in c.get_envs() {
+            match v {
+                Some(v) => std.env(k, v),
+                None => std.env_remove(k),
+            };
+        }
+        let mut child = std
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines() {
+                if line.map_or(true, |l| tx.send(l).is_err()) {
+                    break;
+                }
+            }
+        });
+        Lines { child, lines }
+    }
+
     /// Runs `jidr <args>` with `stdin` piped in (`jidr shell` reads it as a script).
     pub fn jidr_stdin(&self, args: &[&str], stdin: &str) -> std::process::Output {
         self.command(args).write_stdin(stdin).output().unwrap()
@@ -147,5 +177,49 @@ impl Drop for Env {
         if let Some(d) = self.daemon.take() {
             self.rt.block_on(d.stop());
         }
+    }
+}
+
+/// A running `jidr` ([`Env::spawn_lines`]), killed when dropped.
+#[cfg(unix)]
+pub struct Lines {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+#[cfg(unix)]
+impl Lines {
+    /// Waits for the next line that contains `text`.
+    pub fn says(&self, text: &str) {
+        let within = std::time::Duration::from_secs(20);
+        loop {
+            match self.lines.recv_timeout(within) {
+                Ok(line) if line.contains(text) => return,
+                Ok(_) => {}
+                Err(e) => panic!("jidr never said {text:?}: {e}"),
+            }
+        }
+    }
+
+    /// Ctrl-C.
+    pub fn interrupt(&self) {
+        let pid = self.child.id().to_string();
+        let status = std::process::Command::new("kill")
+            .args(["-s", "INT", &pid])
+            .status()
+            .unwrap();
+        assert!(status.success(), "kill -s INT {pid}: {status}");
+    }
+
+    pub fn wait(&mut self) -> std::process::ExitStatus {
+        self.child.wait().unwrap()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Lines {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

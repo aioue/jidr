@@ -149,6 +149,20 @@ async fn interruptible<T>(f: impl Future<Output = JidrResult<T>>) -> JidrResult<
     }
 }
 
+/// [`interruptible`] for a command that ends itself on Ctrl-C
+/// ([`Cmd::ends_on_ctrl_c`]): the first Ctrl-C is the command's, a second one
+/// gives up.
+async fn ends_itself<T>(f: impl Future<Output = JidrResult<T>>) -> JidrResult<T> {
+    let twice = async {
+        let _ = tokio::signal::ctrl_c().await;
+        tokio::signal::ctrl_c().await
+    };
+    tokio::select! {
+        r = f => r,
+        _ = twice => Err(jidr_core::cancel::cancelled()),
+    }
+}
+
 impl Session {
     fn vocab(&self) -> MutexGuard<'_, Vocab> {
         self.vocab.lock().unwrap_or_else(PoisonError::into_inner)
@@ -578,6 +592,15 @@ impl Session {
         {
             return Ok(());
         }
+        if cmd.follows_log() {
+            // The daemon follows the log until the connection closes, so this
+            // has one of its own: on the shell's, every later `logcat -f`
+            // would print the lines of this one too.
+            let host = host.as_deref().or(self.host.as_deref());
+            let connect = crate::connect(&self.paths, host, self.restart_stale, out);
+            let c = self.rt.block_on(interruptible(connect))?;
+            return self.rt.block_on(ends_itself(crate::dispatch(&c, cmd, out)));
+        }
         self.connect_to(host.clone(), out)?;
         let Some(c) = self.client_for(&host) else {
             return Err(JidrError::unexpected("no daemon connection"));
@@ -587,8 +610,13 @@ impl Session {
                 "an interactive shell on a remote host can't run inside `jidr shell`; run it in a terminal, or give a command",
             ));
         }
-        self.rt
-            .block_on(interruptible(crate::dispatch(c, cmd, out)))
+        let ends_itself_on_ctrl_c = cmd.ends_on_ctrl_c();
+        let run = crate::dispatch(c, cmd, out);
+        if ends_itself_on_ctrl_c {
+            self.rt.block_on(ends_itself(run))
+        } else {
+            self.rt.block_on(interruptible(run))
+        }
     }
 
     /// Prints clap's message (help is not a failure).
