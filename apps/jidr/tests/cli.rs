@@ -232,3 +232,44 @@ fn pool_base_budget_and_hibernate() {
     let s = e.ok(&["device", "start", "Src"]);
     assert_eq!(s[0]["status"]["state"], "running");
 }
+
+/// Regression: `start --all` stopped at a base, and `delete --all` took bases
+/// and leased clones with it.
+#[test]
+fn all_leaves_out_bases_and_leased_clones() {
+    let e = Env::new();
+    e.ok(&["device", "create", "Src", "--image", "35"]);
+    e.ok(&["device", "start", "Src"]);
+    e.ok(&["base", "create", "Src", "Base"]);
+    let clone = e.ok(&["pool", "get", "Base"]);
+    let clone = clone["device"]["name"].as_str().unwrap();
+    // Listed after the base.
+    e.ok(&["device", "create", "Zed", "--image", "35"]);
+
+    let started = e.ok(&["device", "start", "--all"]);
+    let names: Vec<_> = started
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Src", "Zed"]);
+
+    let deleted = e.ok(&["device", "delete", "--all", "--yes"]);
+    assert_eq!(deleted.as_array().unwrap().len(), 2, "{deleted}");
+    let left = e.ok(&["device", "list"]);
+    let left: Vec<_> = left
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(left, ["Base", clone]);
+
+    // Nothing left that `--all` takes: it says why, and succeeds.
+    let out = e.jidr(&["device", "delete", "--all", "--yes"]);
+    assert!(out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("Base (a base)"), "{err}");
+    assert!(err.contains("(a leased clone)"), "{err}");
+}

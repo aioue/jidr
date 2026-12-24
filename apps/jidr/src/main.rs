@@ -586,7 +586,7 @@ fn hw_params(m: &mut Map<String, Value>, hw: &Hardware) {
 async fn select(
     client: &Client,
     sel: &Selection,
-    keep: impl Fn(&Value) -> bool,
+    mut keep: impl FnMut(&Value) -> bool,
 ) -> JidrResult<Vec<String>> {
     if sel.all {
         let list = client.call("device.list", json!({})).await?;
@@ -594,7 +594,7 @@ async fn select(
             .as_array()
             .map(|a| {
                 a.iter()
-                    .filter(|d| keep(d))
+                    .filter(|&d| keep(d))
                     .filter_map(|d| d["name"].as_str().map(str::to_string))
                     .collect()
             })
@@ -604,6 +604,20 @@ async fn select(
         return Err(JidrError::usage("name at least one device, or pass --all"));
     }
     Ok(sel.names.clone())
+}
+
+/// Notes `d` in `left_out` and returns true when `--all` must skip it: a
+/// base, and with `leased_too` a leased clone. The daemon refuses these.
+fn skip_for_all(d: &Value, leased_too: bool, left_out: &mut Vec<String>) -> bool {
+    let why = if d["base"] == true {
+        "a base"
+    } else if leased_too && !d["pool_base"].is_null() {
+        "a leased clone"
+    } else {
+        return false;
+    };
+    left_out.push(format!("{} ({why})", d["name"].as_str().unwrap_or("?")));
+    true
 }
 
 fn state_of(d: &Value) -> &str {
@@ -2021,10 +2035,15 @@ async fn device(c: &Client, out: Out, cmd: DeviceCmd) -> JidrResult<()> {
             timeout,
             force,
         } => {
+            let mut left_out = Vec::new();
             let names = select(c, &sel, |d| {
                 matches!(state_of(d), "stopped" | "crashed" | "hibernated")
+                    && !skip_for_all(d, false, &mut left_out)
             })
             .await?;
+            if !left_out.is_empty() {
+                out.info(&format!("Not starting {}.", left_out.join(", ")));
+            }
             let mut results = Vec::new();
             for name in names {
                 let v = c
@@ -2127,8 +2146,17 @@ async fn device(c: &Client, out: Out, cmd: DeviceCmd) -> JidrResult<()> {
             out.ok(&v, |_| format!("{device} was reset to factory state."));
         }
         DeviceCmd::Delete { sel, yes } => {
-            let names = select(c, &sel, |_| true).await?;
-            confirm(out, yes, &format!("Delete {}", names.join(", ")))?;
+            let mut left_out = Vec::new();
+            let names = select(c, &sel, |d| !skip_for_all(d, true, &mut left_out)).await?;
+            if !left_out.is_empty() {
+                out.info(&format!(
+                    "Not deleting {}; use `jidr base rm` or `jidr pool release`.",
+                    left_out.join(", ")
+                ));
+            }
+            if !names.is_empty() {
+                confirm(out, yes, &format!("Delete {}", names.join(", ")))?;
+            }
             let mut results = Vec::new();
             for name in names {
                 results.push(exec(c, out, "device.delete", json!({ "device": name })).await?);
