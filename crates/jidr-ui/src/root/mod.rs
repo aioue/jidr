@@ -661,9 +661,16 @@ fn sheet_action(ctx: &Rc<Ctx>, action: &str) {
         }
         "save-snapshot" => {
             ui.set_open(false);
-            if let Some(i) = device_index(ctx, device) {
-                ctx.app.set_selected(i);
+            // The save sheet saves the selected device: select this one.
+            {
+                let mut st = ctx.state.borrow_mut();
+                let Some(host) = st.host_of(device) else {
+                    return;
+                };
+                st.selected = Some((host, device));
             }
+            ctx.rerender();
+            crate::snapshots::load(ctx);
             ctx.app.invoke_snapshot_save_request();
         }
         _ => {}
@@ -827,6 +834,8 @@ pub fn tools_vm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AppWindow;
+    use crate::bridge::HostKey;
     use crate::fixtures;
 
     fn pixel() -> DeviceInfo {
@@ -927,6 +936,39 @@ mod tests {
             sheet_vm(&s, Some(&info), now).state,
             RootSheetState::Unverified
         );
+    }
+
+    /// Regression: the sheet's "Save snapshot…" only moved the window's
+    /// highlight, so the save sheet saved the Library's selection.
+    #[test]
+    fn save_snapshot_saves_the_sheets_device() {
+        crate::offscreen::init().unwrap();
+        crate::i18n::set(crate::i18n::Lang::En);
+        let tmp = tempfile::tempdir().unwrap();
+        let app = AppWindow::new().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        crate::snapshots::wire(&ctx);
+        let mut devices = crate::fixtures::device_infos();
+        devices.truncate(2);
+        for d in &mut devices {
+            d.device.status = jidr_core::DeviceStatus::Running;
+        }
+        let (a, b) = (devices[0].device.id, devices[1].device.id);
+        {
+            let mut st = ctx.state.borrow_mut();
+            st.data.insert(
+                HostKey::Local,
+                crate::bridge::Data {
+                    devices,
+                    ..Default::default()
+                },
+            );
+            st.selected = Some((HostKey::Local, a));
+        }
+        SHEET.with(|s| s.borrow_mut().device = Some(b));
+        sheet_action(&ctx, "save-snapshot");
+        assert!(app.get_save_open());
+        assert_eq!(ctx.state.borrow().selected, Some((HostKey::Local, b)));
     }
 
     #[test]
