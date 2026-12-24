@@ -88,7 +88,8 @@ pub struct InstallParams {
     #[serde(default)]
     pub splits: Vec<PathBuf>,
     /// Replace an installed app (`-r`); `false` refuses to (`-R`).
-    // Defaults to true: an omitted value has always replaced, as Android does.
+    // Defaults to true: an omitted value replaced before too, on Android 9
+    // and later.
     #[serde(default = "yes")]
     pub replace: bool,
     /// Grant runtime permissions (`-g`).

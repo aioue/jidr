@@ -54,8 +54,9 @@ pub struct DeviceEntry {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InstallOptions {
-    /// `-r`: replace an installed app. When false, `-R` refuses to: Android
-    /// replaces by default, so leaving `-r` out isn't enough.
+    /// `-r`: replace an installed app. When false, `-R` refuses to: Android 9
+    /// and later replace by default, so leaving `-r` out isn't enough. Android
+    /// 8.1 and older don't know `-R`, and refuse without it.
     pub replace: bool,
     /// `-g`: grant all runtime permissions.
     pub grant_permissions: bool,
@@ -397,8 +398,15 @@ impl Adb {
             args.push("-d");
         }
         args.extend(files.iter().map(|f| f.as_ref()));
-        let out = self.raw(&args).await?;
-        let text = format!("{}\n{}", out.stdout, out.stderr);
+        let mut out = self.raw(&args).await?;
+        let printed = |out: &Output| format!("{}\n{}", out.stdout, out.stderr);
+        let mut text = printed(&out);
+        if !opts.replace && text.contains("Unknown option") && text.contains("-R") {
+            // Android 8.1 and older: not replacing is their default.
+            args.retain(|a| *a != "-R");
+            out = self.raw(&args).await?;
+            text = printed(&out);
+        }
         if out.success() && text.contains("Success") {
             return Ok(());
         }

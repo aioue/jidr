@@ -181,6 +181,34 @@ async fn install_success_and_signature_mismatch() {
     dev.uninstall("com.example").await.unwrap();
 }
 
+/// Android 8.1's `pm` has no `-R`: it doesn't replace unless told to.
+#[tokio::test]
+async fn not_replacing_works_on_an_android_without_the_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = install_fake_fn(dir.path(), "adb", |call, reply| {
+        let args = call.rest();
+        if args.iter().any(|a| a == "-R") {
+            reply.err("Exception occurred while executing:\njava.lang.IllegalArgumentException: Unknown option -R\n");
+            return 1;
+        }
+        if args.iter().any(|a| a.contains("installed")) {
+            reply.err("adb: failed to install /tmp/installed.apk: Failure [INSTALL_FAILED_ALREADY_EXISTS: Attempt to re-install com.example without first uninstalling.]\n");
+            return 1;
+        }
+        reply.out("Success\n");
+        0
+    })
+    .unwrap();
+    let adb = Adb::new(bin);
+    let opts = InstallOptions::default();
+    adb.install(Path::new("/tmp/new.apk"), opts).await.unwrap();
+    let err = adb
+        .install(Path::new("/tmp/installed.apk"), opts)
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["reason"], "INSTALL_FAILED_ALREADY_EXISTS");
+}
+
 #[tokio::test]
 async fn splits_install_in_one_session_after_the_base() {
     let (dir, adb) = fake();
