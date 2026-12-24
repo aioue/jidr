@@ -253,24 +253,40 @@ pub async fn install(
             std::fs::create_dir_all(parent)
                 .ctx(ErrorCode::Sdk, format!("creating {}", parent.display()))?;
         }
-        if target.exists() {
-            let old = staging_root.join(format!("{id}.old"));
-            std::fs::rename(&target, &old)
-                .ctx(ErrorCode::Sdk, format!("moving old {}", target.display()))?;
-        }
-        std::fs::rename(&top, &target)
-            .ctx(ErrorCode::Sdk, format!("installing {}", target.display()))?;
+        replace_package(&top, &target, &staging_root.join(format!("{id}.old")))?;
         report(Phase::Done, size, size);
         Ok(target)
     }
     .await;
-    // This install's staging leftovers (zip, extract dir, replaced package) are
-    // always removed; the staging root goes too once no other install uses it.
+    // This install's staging leftovers (zip, extract dir) are always removed;
+    // the staging root goes too once no other install uses it.
     let _ = std::fs::remove_file(&zip_path);
     let _ = std::fs::remove_dir_all(&extract_dir);
-    let _ = std::fs::remove_dir_all(staging_root.join(format!("{id}.old")));
     let _ = std::fs::remove_dir(&staging_root);
     result
+}
+
+/// Moves the package in `new` to `target`, through `old` when a package is
+/// already there. If the new one can't be moved in, the old one is put back.
+fn replace_package(new: &Path, target: &Path, old: &Path) -> JidrResult<()> {
+    let replacing = target.exists();
+    if replacing {
+        std::fs::rename(target, old)
+            .ctx(ErrorCode::Sdk, format!("moving old {}", target.display()))?;
+    }
+    if let Err(e) = std::fs::rename(new, target) {
+        let mut message = format!("installing {}: {e}", target.display());
+        if replacing && let Err(back) = std::fs::rename(old, target) {
+            // Not deleted: it is the only copy left.
+            message = format!(
+                "{message}; the previous package is in {} ({back})",
+                old.display()
+            );
+        }
+        return Err(JidrError::sdk(message));
+    }
+    let _ = std::fs::remove_dir_all(old);
+    Ok(())
 }
 
 /// Extracts `zip` into `dest` and returns its single top-level directory.
@@ -300,6 +316,27 @@ mod tests {
     use super::*;
     use crate::repo::Repository;
     use jidr_core::JidrPaths;
+
+    #[test]
+    fn a_package_that_cannot_be_moved_in_leaves_the_old_one() {
+        let t = tempfile::tempdir().unwrap();
+        let (target, old) = (t.path().join("emulator"), t.path().join("x.old"));
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("v"), "1").unwrap();
+
+        // A new package that isn't there: the second rename fails.
+        let e = replace_package(&t.path().join("missing"), &target, &old).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Sdk);
+        assert_eq!(std::fs::read_to_string(target.join("v")).unwrap(), "1");
+        assert!(!old.exists());
+
+        let new = t.path().join("new");
+        std::fs::create_dir(&new).unwrap();
+        std::fs::write(new.join("v"), "2").unwrap();
+        replace_package(&new, &target, &old).unwrap();
+        assert_eq!(std::fs::read_to_string(target.join("v")).unwrap(), "2");
+        assert!(!old.exists() && !new.exists());
+    }
 
     /// Builds `emu.zip` with `emulator/emulator` (`emulator.exe`, as in the
     /// Windows archive, on Windows) + `emulator/lib/x.txt` and a listing
