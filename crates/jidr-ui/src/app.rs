@@ -1377,6 +1377,73 @@ pub(crate) mod tests {
         assert_eq!(typed.as_deref(), Some("32.8954"));
     }
 
+    /// Regression: with the New Device sheet or a question open, Return
+    /// opened the selected device behind it.
+    #[test]
+    fn return_does_not_act_behind_a_sheet() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::populated(crate::goldens::Variant::Dark).unwrap();
+        app.show().unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let o = opened.clone();
+        app.on_open_device(move |i| o.borrow_mut().push(i));
+        let ret = |app: &AppWindow| {
+            crate::offscreen::render(app.window(), 1440, 900).unwrap();
+            let text: slint::SharedString = Key::Return.into();
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        type Open = fn(&AppWindow, bool);
+        let sheets: [(&str, Open); 6] = [
+            ("new device", |a, v| a.set_sheet_open(v)),
+            ("question", |a, v| a.set_confirm_open(v)),
+            ("refused restore", |a, v| a.set_refuse_open(v)),
+            ("not enough RAM", |a, v| a.set_exhausted_open(v)),
+            ("license", |a, v| a.set_license_open(v)),
+            ("full root", |a, v| a.global::<RootUi>().set_open(v)),
+        ];
+        for (name, open) in sheets {
+            open(&app, true);
+            ret(&app);
+            assert!(opened.borrow().is_empty(), "{name}");
+            open(&app, false);
+        }
+        ret(&app);
+        assert_eq!(opened.borrow().len(), 1, "with nothing open it opens");
+    }
+
+    /// Regression: the "Save snapshot…" button and the Library showed ⌘S,
+    /// which did nothing.
+    #[test]
+    fn cmd_s_saves_a_snapshot_from_the_device_tab_only() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::device_tab(crate::goldens::Variant::Dark, 0).unwrap();
+        app.show().unwrap();
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        let fired = record_shortcuts(&app);
+        let saves = Rc::new(std::cell::Cell::new(0));
+        let s = saves.clone();
+        app.on_snapshot_save_request(move || s.set(s.get() + 1));
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 1);
+        // ⇧⌘S stays the screenshot.
+        let shift: slint::SharedString = Key::Shift.into();
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        press_cmd(&app, "S");
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: shift });
+        assert_eq!(*fired.borrow(), ["screenshot"]);
+        assert_eq!(saves.get(), 1);
+        app.set_active_tab(-1);
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 1, "not from the Library");
+    }
+
     #[test]
     fn cmd_shortcuts_fire_from_the_window() {
         // Regression: shortcuts checked `modifiers.meta`, which is ⌃ on macOS,

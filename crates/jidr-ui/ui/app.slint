@@ -277,6 +277,12 @@ export component AppWindow inherits Window {
     default-font-size: Theme.type-body-size;
     forward-focus: keys;
 
+    /// A sheet or a question is over the window: Return and ⌘S aren't for
+    /// the page behind it.
+    property <bool> overlay-open: root.sheet-open || root.palette-open || root.confirm-open
+        || root.save-open || root.pull-open || root.refuse-open || root.exhausted-open
+        || root.license-open || RootUi.open;
+
     /// ⌃⌘F toggles player fullscreen. Slint swaps ⌘ and ⌃ on macOS
     /// (⌘ is `control`, ⌃ is `meta`), so the chord is both, either way.
     function fullscreen-key(text: string, control: bool, meta: bool) -> bool {
@@ -295,6 +301,11 @@ export component AppWindow inherits Window {
         if (alt && text == "0") { root.shortcut("pixel-perfect"); return true; }
         if (shift && (text == "s" || text == "S")) { root.shortcut("screenshot"); return true; }
         if (alt || shift) { return false; }
+        // "Save snapshot…" of the device tab (⇧⌘S is the screenshot, above).
+        if (text == "s") {
+            if (root.active-tab >= 0 && !root.overlay-open) { root.snapshot-save-request(); }
+            return true;
+        }
         if (text == "l") { root.shortcut("logcat"); return true; }
         if (text == "j") { root.shortcut("panel"); return true; }
         if (text == "k") { root.open-palette(); return true; }
@@ -332,8 +343,9 @@ export component AppWindow inherits Window {
                 RootUi.open = false;
                 return accept;
             }
-            // A sheet with a text field takes Return itself.
-            if (ev.text == Key.Return && (root.pull-open || root.save-open)) {
+            // Return never acts behind a sheet (one with a text field or a
+            // focused button takes it itself).
+            if (ev.text == Key.Return && root.overlay-open) {
                 return reject;
             }
             if (ev.text == Key.Return && root.active-tab < 0 && root.selected-sim >= 0 && !root.sim-open) {
