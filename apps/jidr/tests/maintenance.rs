@@ -98,6 +98,42 @@ fn uninstall_purge_removes_everything_jidr_and_nothing_else() {
     assert!(e.backend().running().is_empty(), "devices stopped");
 }
 
+/// Regression: `--purge` left Jidr's simulators behind and deleted the only
+/// record of which they were.
+#[test]
+fn uninstall_purge_deletes_the_simulators_jidr_created() {
+    let mut e = Env::new();
+    let home = tempfile::tempdir().unwrap();
+    let fake = tempfile::tempdir().unwrap();
+    let simctl =
+        jidr_testkit::install_fake(fake.path(), "simctl", &json!([{ "log_args_to": "calls" }]))
+            .unwrap();
+    e.set_env("JIDR_SIMCTL", &simctl);
+    let data = e.home.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("simulators.json"),
+        r#"{"simulators":[{"udid":"11111111-1111-4111-8111-111111111111","agent":true,"created_at":"2026-01-01T00:00:00Z"}]}"#,
+    )
+    .unwrap();
+
+    let (code, v) = e.json_with_home(&["uninstall", "--purge", "--yes"], home.path());
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["result"]["deleted_simulators"],
+        json!(["11111111-1111-4111-8111-111111111111"])
+    );
+    let calls = std::fs::read_to_string(fake.path().join("calls")).unwrap();
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        [
+            "shutdown 11111111-1111-4111-8111-111111111111",
+            "delete 11111111-1111-4111-8111-111111111111",
+        ],
+        "only the recorded one"
+    );
+}
+
 #[test]
 fn uninstall_without_purge_keeps_devices() {
     let e = Env::new();

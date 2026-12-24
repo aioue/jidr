@@ -828,7 +828,7 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
     }
     if let Cmd::Uninstall { purge, yes } = cmd {
         let what = if *purge {
-            "Remove Jidr's daemon, MCP entries, caches, logs AND all Jidr devices and its private SDK"
+            "Remove Jidr's daemon, MCP entries, caches, logs AND all Jidr devices, the iOS simulators it created and its private SDK"
         } else {
             "Remove Jidr's daemon, MCP entries, caches and logs (devices are kept)"
         };
@@ -846,6 +846,12 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
             }
             if !report.stopped_devices.is_empty() {
                 lines.push(format!("Stopped {}.", report.stopped_devices.join(", ")));
+            }
+            if !report.deleted_simulators.is_empty() {
+                lines.push(format!("Deleted the simulators Jidr created: {}.", report.deleted_simulators.join(", ")));
+            }
+            if !report.left_simulators.is_empty() {
+                lines.push(format!("Couldn't delete these simulators Jidr created, remove them with `xcrun simctl delete`: {}.", report.left_simulators.join(", ")));
             }
             for m in &report.mcp {
                 lines.push(format!("Removed MCP entries {:?} from {} (backup: {}).", m.removed, m.file.display(), m.backup.display()));

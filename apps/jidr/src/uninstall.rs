@@ -219,6 +219,11 @@ pub struct Report {
     /// The server's service file `jidr server uninstall` removed first.
     pub server_service: Option<PathBuf>,
     pub killed_emulators: Vec<u32>,
+    /// iOS simulators Jidr had created, deleted by `--purge`.
+    pub deleted_simulators: Vec<String>,
+    /// Those `--purge` couldn't delete; Jidr's record of them goes with its
+    /// data.
+    pub left_simulators: Vec<String>,
     pub mcp: Vec<McpCleanup>,
     pub removed: Vec<PathBuf>,
     pub kept: Vec<PathBuf>,
@@ -309,6 +314,14 @@ pub async fn run(paths: &JidrPaths, home: &Path, purge: bool) -> JidrResult<Repo
             }
         }
         report.killed_emulators.push(pid);
+    }
+
+    // The daemon has stopped, so nothing adds to the record any more.
+    if purge {
+        let file = paths.data.join("simulators.json");
+        let sims = jidr_daemon::simulator::delete_recorded_simulators(&file).await;
+        report.deleted_simulators = sims.deleted;
+        report.left_simulators = sims.left;
     }
 
     // 3. MCP entries (D31).

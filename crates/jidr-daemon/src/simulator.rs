@@ -504,6 +504,54 @@ struct OwnedFile {
     slim: Vec<String>,
 }
 
+/// What [`delete_recorded_simulators`] did, by UDID.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DeletedSimulators {
+    pub deleted: Vec<String>,
+    /// Those it couldn't delete.
+    pub left: Vec<String>,
+}
+
+/// Deletes the simulators `file` (`simulators.json`) records as created by
+/// Jidr, never others: `uninstall --purge`, once the daemon has stopped.
+pub async fn delete_recorded_simulators(file: &Path) -> DeletedSimulators {
+    let mut done = DeletedSimulators::default();
+    let owned: OwnedFile = match std::fs::read_to_string(file) {
+        Ok(t) => serde_json::from_str(&t).unwrap_or_else(|e| {
+            tracing::warn!("{}: {e}", file.display());
+            OwnedFile::default()
+        }),
+        Err(_) => return done,
+    };
+    let udids: Vec<String> = owned.simulators.into_iter().map(|o| o.udid).collect();
+    // Don't look for `simctl` when there is nothing to delete.
+    if udids.is_empty() {
+        return done;
+    }
+    let simctl = match Simctl::detect().await {
+        Ok(s) => s.with_timeout(Duration::from_secs(120)),
+        Err(e) => {
+            tracing::warn!("deleting simulators: {e}");
+            done.left = udids;
+            return done;
+        }
+    };
+    for udid in udids {
+        // Best effort: it may be shut down already, and delete says the rest.
+        let _ = simctl.shutdown(&udid).await;
+        match simctl.delete(&udid).await {
+            Ok(()) => done.deleted.push(udid),
+            // Deleted outside Jidr.
+            Err(e) if e.code == jidr_core::ErrorCode::NotFound => {}
+            Err(e) => {
+                tracing::warn!("deleting simulator {udid}: {e}");
+                done.left.push(udid);
+            }
+        }
+    }
+    done
+}
+
 /// Simulator state the daemon keeps: what Jidr created, leases, the last
 /// listing, recordings.
 #[derive(Debug)]
