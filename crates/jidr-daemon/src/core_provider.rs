@@ -907,6 +907,11 @@ impl CoreProvider {
                     d.launch.force_cold_boot = true;
                     // The wipe took the hibernate snapshot with it.
                     d.launch.resume_snapshot = None;
+                    // And Magisk's app, environment and grants. `verified_at`
+                    // stays: it shows as root that needs checking again.
+                    if d.root.mode == jidr_core::RootMode::Magisk {
+                        d.root.health = jidr_core::RootHealth::Unverified;
+                    }
                     if matches!(d.status, jidr_core::DeviceStatus::Hibernated) {
                         d.status = jidr_core::DeviceStatus::Stopped;
                     }

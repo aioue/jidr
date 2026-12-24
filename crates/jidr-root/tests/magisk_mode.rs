@@ -180,6 +180,35 @@ async fn re_patch_when_the_pristine_image_changes() {
 }
 
 #[tokio::test]
+async fn a_reset_leaves_full_root_unverified_and_says_to_set_it_up_again() {
+    let env = Env::start().await;
+    env.create("phone", "35:google_apis", None).await;
+    to_magisk(&env, "phone").await;
+    let status = env
+        .call("root.status", json!({ "device": "phone" }))
+        .await
+        .unwrap();
+    assert!(status.get("note").is_none(), "{status}");
+
+    env.call("device.reset", json!({ "device": "phone" }))
+        .await
+        .unwrap();
+
+    let status = env
+        .call("root.status", json!({ "device": "phone" }))
+        .await
+        .unwrap();
+    assert_eq!(status["root"]["health"], "unverified", "{status}");
+    assert!(
+        status["note"]
+            .as_str()
+            .unwrap()
+            .contains("jidr root set \"phone\" magisk"),
+        "{status}"
+    );
+}
+
+#[tokio::test]
 async fn revert_deletes_the_patched_file_and_clears_launch() {
     let env = Env::start().await;
     env.create("phone", "35:google_apis", None).await;

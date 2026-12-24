@@ -65,6 +65,13 @@ and the build props it was built from. When the image or the version changes
 boot hook) rebuilds the patched copy from the pristine image; a props change
 rebuilds it at once. Patches never stack.
 
+## After a data reset
+
+`jidr device reset` wipes `/data`, and with it the Magisk app, its environment
+and the `su` grants. The device stays in Full-root mode with health
+`unverified`, and `root status` says so. Run `jidr root set <device> magisk`
+again to set it up.
+
 ## Offline Magisk
 
 To use Magisk without network access, import the official APK once:

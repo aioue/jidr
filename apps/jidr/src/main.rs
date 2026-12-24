@@ -2124,7 +2124,16 @@ async fn device(c: &Client, out: Out, cmd: DeviceCmd) -> JidrResult<()> {
         DeviceCmd::Reset { device, yes } => {
             confirm(out, yes, &format!("Wipe all data on {device}"))?;
             let v = exec(c, out, "device.reset", json!({ "device": device })).await?;
-            out.ok(&v, |_| format!("{device} was reset to factory state."));
+            out.ok(&v, |v| {
+                let mut text = format!("{device} was reset to factory state.");
+                if v["root"]["mode"] == "magisk" {
+                    // The wipe took Magisk's app, environment and su grants.
+                    text.push_str(&format!(
+                        "\nSet Full root up again with `jidr root set {device:?} magisk`."
+                    ));
+                }
+                text
+            });
         }
         DeviceCmd::Delete { sel, yes } => {
             let names = select(c, &sel, |_| true).await?;

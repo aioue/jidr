@@ -23,6 +23,7 @@ New devices get `adb` where the image allows it, `none` elsewhere (D7). Pick the
 ```bash
 jidr device list                       # the ROOT column shows each device's mode
 jidr root status Phone                 # mode, health (unverified, ok, failed), Magisk version
+# After `jidr device reset`, Full root needs `jidr root set Phone magisk` again.
 jidr -q device create Rooted --image 35 --profile phone-6.1-fhd --root magisk --agent-owned
 ```
 

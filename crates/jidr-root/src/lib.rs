@@ -253,13 +253,20 @@ fn to_value<T: serde::Serialize>(v: T) -> JidrResult<Value> {
 }
 
 fn status(device: &Device) -> Value {
-    json!({
+    let mut status = json!({
         "device": device.id,
         "name": device.name,
         "root": device.root,
         "adb_root_allowed": device.image.allows_adb_root(),
         "play_integrity": PLAY_INTEGRITY_NOTICE,
-    })
+    });
+    if device.root.mode == RootMode::Magisk && device.root.health != RootHealth::Ok {
+        status["note"] = json!(format!(
+            "Full root isn't verified (a data reset removes Magisk's setup): run `jidr root set {:?} magisk` again",
+            device.name
+        ));
+    }
+    status
 }
 
 fn is_running(device: &Device) -> bool {
