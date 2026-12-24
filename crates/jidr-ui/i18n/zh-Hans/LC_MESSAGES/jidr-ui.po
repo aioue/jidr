@@ -801,6 +801,10 @@ msgid "{} didn't finish booting after the reboot (waited {} s). Your data is int
 msgstr "{} 重启后未能完成启动（已等待 {} 秒）。你的数据完好无损，原始启动映像也已保留，因此可以还原。"
 
 #: src/root/mod.rs
+msgid "the device didn't start"
+msgstr "设备未能启动"
+
+#: src/root/mod.rs
 msgid "Copied the root setup log"
 msgstr "已复制 Root 设置日志"
 
@@ -2347,10 +2351,6 @@ msgstr "屏幕录制也会录下设备播放的声音。"
 msgid "Android SDK"
 msgstr "Android SDK"
 
-#: ui/settings.slint ui/widgets/panels.slint
-msgid "Change…"
-msgstr "更改…"
-
 #: ui/settings.slint
 msgid "Show in Finder"
 msgstr "在访达中显示"
@@ -3114,6 +3114,10 @@ msgid "Choose a file…"
 msgstr "选择文件…"
 
 #: ui/widgets/panels.slint
+msgid "Change…"
+msgstr "更改…"
+
+#: ui/widgets/panels.slint
 msgid "Play the route"
 msgstr "回放路线"
 
@@ -3180,10 +3184,6 @@ msgstr "在你接受 Google 的许可后，Jidr 将下载"
 #: ui/wizard.slint
 msgid "Into {}"
 msgstr "存放到 {}"
-
-#: ui/wizard.slint
-msgid "Use an existing SDK…"
-msgstr "使用现有 SDK…"
 
 #: ui/wizard.slint
 msgid "Decline"
