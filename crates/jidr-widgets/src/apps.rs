@@ -130,7 +130,11 @@ async fn launch(t: &Target, package: &str) -> JidrResult<bool> {
     };
     for _ in 0..2 {
         let out = adb
-            .shell_status(&format!("am start -W -n {component}"))
+            // Quoted: a nested class has a `$` in its name.
+            .shell_status(&format!(
+                "am start -W -n {}",
+                jidr_adb::shell_quote(&component)
+            ))
             .await?
             .1;
         parse_am_start(&out).map_err(|e| {
