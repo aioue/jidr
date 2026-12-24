@@ -757,18 +757,18 @@ pub fn phone_vm(p: &jidr_core::PhysicalDevice) -> crate::PhoneVm {
         _ => crate::PhoneLook::Problem,
     };
     let state = match p.state {
-        S::Ready => "Ready",
-        S::Unauthorized => "Unauthorized",
-        S::Offline => "Offline",
-        S::NoPermissions => "No USB permission",
-        S::Connecting => "Connecting",
-        S::Other => "Recovery or bootloader",
+        S::Ready => tr!("Ready"),
+        S::Unauthorized => tr!("Unauthorized"),
+        S::Offline => tr!("Offline"),
+        S::NoPermissions => tr!("No USB permission"),
+        S::Connecting => tr!("Connecting"),
+        S::Other => tr!("Recovery or bootloader"),
     };
     let battery = p
         .battery
         .map(|b| {
             if b.charging {
-                format!("{}% · charging", b.level)
+                tr!("{}% · charging", b.level)
             } else {
                 format!("{}%", b.level)
             }
@@ -779,14 +779,12 @@ pub fn phone_vm(p: &jidr_core::PhysicalDevice) -> crate::PhoneVm {
         (None, Some(api)) => android_label(api),
         _ => String::new(),
     };
-    let status = match p.state {
-        S::Ready if !battery.is_empty() => {
-            format!("Ready · {}", battery.replace(" · charging", ""))
-        }
-        S::Ready => "Ready".into(),
-        S::Unauthorized => "Allow USB debugging on the phone".into(),
-        S::Offline => "Offline · replug it".into(),
-        _ => state.into(),
+    let status = match (p.state, p.battery) {
+        // The level alone: the row has no room for "charging".
+        (S::Ready, Some(b)) => tr!("Ready · {}%", b.level),
+        (S::Unauthorized, _) => tr!("Allow USB debugging on the phone"),
+        (S::Offline, _) => tr!("Offline · replug it"),
+        _ => state.clone(),
     };
     let subtitle = [p.manufacturer.clone().unwrap_or_default(), android.clone()]
         .into_iter()
@@ -794,7 +792,7 @@ pub fn phone_vm(p: &jidr_core::PhysicalDevice) -> crate::PhoneVm {
         .collect::<Vec<_>>()
         .join(" · ");
     let subtitle = if subtitle.is_empty() {
-        "USB debugging connection".to_string()
+        tr!("USB debugging connection")
     } else {
         subtitle
     };

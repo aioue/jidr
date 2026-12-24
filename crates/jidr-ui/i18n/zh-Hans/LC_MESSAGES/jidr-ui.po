@@ -167,7 +167,7 @@ msgstr "存为基础设备"
 msgid "Saved {} as a base"
 msgstr "已将 {} 存为基础设备"
 
-#: src/launcher/mod.rs src/simulators.rs
+#: src/launcher/mod.rs src/phones.rs src/simulators.rs
 msgid "Saved {}"
 msgstr "已保存 {}"
 
@@ -463,6 +463,50 @@ msgstr "智能体的会话结束时删除。"
 msgid "From Xcode's simulators: Jidr won't delete it."
 msgstr "来自 Xcode 的模拟器：Jidr 不会删除它。"
 
+#: src/model.rs src/settings/mod.rs ui/settings.slint
+msgid "Ready"
+msgstr "就绪"
+
+#: src/model.rs
+msgid "Unauthorized"
+msgstr "未授权"
+
+#: src/model.rs
+msgid "Offline"
+msgstr "离线"
+
+#: src/model.rs
+msgid "No USB permission"
+msgstr "无 USB 权限"
+
+#: src/model.rs ui/phones.slint
+msgid "Connecting"
+msgstr "正在连接"
+
+#: src/model.rs
+msgid "Recovery or bootloader"
+msgstr "Recovery 或引导加载程序"
+
+#: src/model.rs
+msgid "{}% · charging"
+msgstr "{}% · 正在充电"
+
+#: src/model.rs
+msgid "Ready · {}%"
+msgstr "就绪 · {}%"
+
+#: src/model.rs
+msgid "Allow USB debugging on the phone"
+msgstr "请在手机上允许 USB 调试"
+
+#: src/model.rs
+msgid "Offline · replug it"
+msgstr "离线 · 请重新插拔"
+
+#: src/model.rs
+msgid "USB debugging connection"
+msgstr "USB 调试连接"
+
 #: src/model.rs src/root/root.slint src/wizard/mod.rs
 msgid "Done"
 msgstr "完成"
@@ -612,6 +656,62 @@ msgid "Appearance"
 msgstr "外观"
 
 #: src/phones.rs
+msgid "Live screen over adb · {} frames/s"
+msgstr "通过 adb 实时显示屏幕 · {} 帧/秒"
+
+#: src/phones.rs src/simulators.rs
+msgid "No screen: {}"
+msgstr "无画面：{}"
+
+#: src/phones.rs
+msgid "Saved the screenshot"
+msgstr "已保存截图"
+
+#: src/phones.rs
+msgid "Choose an APK to install"
+msgstr "选择要安装的 APK"
+
+#: src/phones.rs
+msgid "Choose a file to copy to the phone's Download folder"
+msgstr "选择要复制到手机 Download 文件夹的文件"
+
+#: src/phones.rs
+msgid "Reboot {}?"
+msgstr "重启 {}？"
+
+#: src/phones.rs
+msgid "The phone restarts. Unsaved work in its apps is lost, and it shows up again once Android has booted."
+msgstr "手机将重启。应用中未保存的内容会丢失，Android 启动完成后手机会重新出现。"
+
+#: src/phones.rs src/root/root.slint
+msgid "Reboot"
+msgstr "重启"
+
+#: src/phones.rs
+msgid "Rebooting {}"
+msgstr "正在重启 {}"
+
+#: src/phones.rs
+msgid "Saving the recording…"
+msgstr "正在保存录制内容…"
+
+#: src/phones.rs
+msgid "Saved the recording"
+msgstr "已保存录制内容"
+
+#: src/phones.rs src/player/mod.rs
+msgid "Installing {}…"
+msgstr "正在安装 {}…"
+
+#: src/phones.rs
+msgid "Installed {} on {}"
+msgstr "已将 {} 安装到 {}"
+
+#: src/phones.rs src/player/mod.rs
+msgid "Copied {} to /sdcard/Download"
+msgstr "已将 {} 复制到 /sdcard/Download"
+
+#: src/phones.rs
 msgid "Path of the file on the phone"
 msgstr "文件在手机上的路径"
 
@@ -619,13 +719,25 @@ msgstr "文件在手机上的路径"
 msgid "Couldn't open a terminal; run: {}"
 msgstr "无法打开终端；请运行：{}"
 
-#: src/player/drop.rs
+#: src/phones.rs
+msgid "Save the phone's file as"
+msgstr "将手机文件另存为"
+
+#: src/phones.rs src/player/drop.rs
 msgid "Release to install {}"
 msgstr "松开以安装 {}"
 
-#: src/player/drop.rs
+#: src/phones.rs src/player/drop.rs
 msgid "adb install -r on {}. Replaces the installed version and keeps its data."
 msgstr "在 {} 上执行 adb install -r。替换已安装的版本并保留其数据。"
+
+#: src/phones.rs src/player/drop.rs
+msgid "Release to copy {}"
+msgstr "松开以复制 {}"
+
+#: src/phones.rs src/player/drop.rs
+msgid "Goes to /sdcard/Download on {}."
+msgstr "复制到 {} 的 /sdcard/Download。"
 
 #: src/player/drop.rs
 msgid "Release to flash {}"
@@ -638,14 +750,6 @@ msgstr "Magisk 模块会安装并重启设备（约 40 秒）。Recovery 和镜�
 #: src/player/drop.rs
 msgid "Magisk modules need Full root, so a module is copied to Download. Recovery and image zips can't be flashed."
 msgstr "Magisk 模块需要完整 Root，因此模块会复制到 Download。Recovery 和镜像 zip 无法刷入。"
-
-#: src/player/drop.rs
-msgid "Release to copy {}"
-msgstr "松开以复制 {}"
-
-#: src/player/drop.rs
-msgid "Goes to /sdcard/Download on {}."
-msgstr "复制到 {} 的 /sdcard/Download。"
 
 #: src/player/mod.rs
 msgid "Can't show the screen: {}"
@@ -672,20 +776,12 @@ msgid "Copied {} to Download. {}"
 msgstr "已将 {} 复制到 Download 文件夹。{}"
 
 #: src/player/mod.rs
-msgid "Copied {} to /sdcard/Download"
-msgstr "已将 {} 复制到 /sdcard/Download"
-
-#: src/player/mod.rs
 msgid "Installed the Magisk module {}; the device rebooted"
 msgstr "已安装 Magisk 模块 {}，设备已重启"
 
 #: src/player/mod.rs
 msgid "Copied {} to Download"
 msgstr "已将 {} 复制到 Download"
-
-#: src/player/mod.rs
-msgid "Installing {}…"
-msgstr "正在安装 {}…"
 
 #: src/player/mod.rs
 msgid "Reinstall {}?"
@@ -912,10 +1008,6 @@ msgstr "修补启动映像"
 #: src/root/root.slint
 msgid "Rebooting"
 msgstr "正在重启"
-
-#: src/root/root.slint
-msgid "Reboot"
-msgstr "重启"
 
 #: src/root/root.slint
 msgid "Install Magisk app · Verify"
@@ -1264,10 +1356,6 @@ msgstr[0] "{n} 台设备"
 msgid "System"
 msgstr "系统"
 
-#: src/settings/mod.rs ui/settings.slint
-msgid "Ready"
-msgstr "就绪"
-
 #: src/settings/mod.rs ui/app.slint ui/launcher.slint ui/shell.slint
 msgid "Not installed"
 msgstr "未安装"
@@ -1359,10 +1447,6 @@ msgstr "打开发布页面"
 #: src/simulators.rs
 msgid "Preview · {} frames/s · open it in Simulator to use it"
 msgstr "预览 · {} 帧/秒 · 在 Simulator 中打开即可使用"
-
-#: src/simulators.rs
-msgid "No screen: {}"
-msgstr "无画面：{}"
 
 #: src/simulators.rs
 msgid "Couldn't open Simulator; is Xcode installed?"
@@ -2023,10 +2107,6 @@ msgstr "截屏"
 #: ui/phones.slint
 msgid "A phone over adb: no root modes, snapshots or sensor controls."
 msgstr "通过 adb 连接的手机：没有 Root 模式、快照或传感器控制。"
-
-#: ui/phones.slint
-msgid "Connecting"
-msgstr "正在连接"
 
 #: ui/phones.slint
 msgid "Waiting for the phone"

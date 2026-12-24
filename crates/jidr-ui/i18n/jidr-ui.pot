@@ -165,7 +165,7 @@ msgstr ""
 msgid "Saved {} as a base"
 msgstr ""
 
-#: src/launcher/mod.rs src/simulators.rs
+#: src/launcher/mod.rs src/phones.rs src/simulators.rs
 msgid "Saved {}"
 msgstr ""
 
@@ -461,6 +461,50 @@ msgstr ""
 msgid "From Xcode's simulators: Jidr won't delete it."
 msgstr ""
 
+#: src/model.rs src/settings/mod.rs ui/settings.slint
+msgid "Ready"
+msgstr ""
+
+#: src/model.rs
+msgid "Unauthorized"
+msgstr ""
+
+#: src/model.rs
+msgid "Offline"
+msgstr ""
+
+#: src/model.rs
+msgid "No USB permission"
+msgstr ""
+
+#: src/model.rs ui/phones.slint
+msgid "Connecting"
+msgstr ""
+
+#: src/model.rs
+msgid "Recovery or bootloader"
+msgstr ""
+
+#: src/model.rs
+msgid "{}% · charging"
+msgstr ""
+
+#: src/model.rs
+msgid "Ready · {}%"
+msgstr ""
+
+#: src/model.rs
+msgid "Allow USB debugging on the phone"
+msgstr ""
+
+#: src/model.rs
+msgid "Offline · replug it"
+msgstr ""
+
+#: src/model.rs
+msgid "USB debugging connection"
+msgstr ""
+
 #: src/model.rs src/root/root.slint src/wizard/mod.rs
 msgid "Done"
 msgstr ""
@@ -616,6 +660,62 @@ msgid "Appearance"
 msgstr ""
 
 #: src/phones.rs
+msgid "Live screen over adb · {} frames/s"
+msgstr ""
+
+#: src/phones.rs src/simulators.rs
+msgid "No screen: {}"
+msgstr ""
+
+#: src/phones.rs
+msgid "Saved the screenshot"
+msgstr ""
+
+#: src/phones.rs
+msgid "Choose an APK to install"
+msgstr ""
+
+#: src/phones.rs
+msgid "Choose a file to copy to the phone's Download folder"
+msgstr ""
+
+#: src/phones.rs
+msgid "Reboot {}?"
+msgstr ""
+
+#: src/phones.rs
+msgid "The phone restarts. Unsaved work in its apps is lost, and it shows up again once Android has booted."
+msgstr ""
+
+#: src/phones.rs src/root/root.slint
+msgid "Reboot"
+msgstr ""
+
+#: src/phones.rs
+msgid "Rebooting {}"
+msgstr ""
+
+#: src/phones.rs
+msgid "Saving the recording…"
+msgstr ""
+
+#: src/phones.rs
+msgid "Saved the recording"
+msgstr ""
+
+#: src/phones.rs src/player/mod.rs
+msgid "Installing {}…"
+msgstr ""
+
+#: src/phones.rs
+msgid "Installed {} on {}"
+msgstr ""
+
+#: src/phones.rs src/player/mod.rs
+msgid "Copied {} to /sdcard/Download"
+msgstr ""
+
+#: src/phones.rs
 msgid "Path of the file on the phone"
 msgstr ""
 
@@ -623,12 +723,24 @@ msgstr ""
 msgid "Couldn't open a terminal; run: {}"
 msgstr ""
 
-#: src/player/drop.rs
+#: src/phones.rs
+msgid "Save the phone's file as"
+msgstr ""
+
+#: src/phones.rs src/player/drop.rs
 msgid "Release to install {}"
 msgstr ""
 
-#: src/player/drop.rs
+#: src/phones.rs src/player/drop.rs
 msgid "adb install -r on {}. Replaces the installed version and keeps its data."
+msgstr ""
+
+#: src/phones.rs src/player/drop.rs
+msgid "Release to copy {}"
+msgstr ""
+
+#: src/phones.rs src/player/drop.rs
+msgid "Goes to /sdcard/Download on {}."
 msgstr ""
 
 #: src/player/drop.rs
@@ -641,14 +753,6 @@ msgstr ""
 
 #: src/player/drop.rs
 msgid "Magisk modules need Full root, so a module is copied to Download. Recovery and image zips can't be flashed."
-msgstr ""
-
-#: src/player/drop.rs
-msgid "Release to copy {}"
-msgstr ""
-
-#: src/player/drop.rs
-msgid "Goes to /sdcard/Download on {}."
 msgstr ""
 
 #: src/player/mod.rs
@@ -676,19 +780,11 @@ msgid "Copied {} to Download. {}"
 msgstr ""
 
 #: src/player/mod.rs
-msgid "Copied {} to /sdcard/Download"
-msgstr ""
-
-#: src/player/mod.rs
 msgid "Installed the Magisk module {}; the device rebooted"
 msgstr ""
 
 #: src/player/mod.rs
 msgid "Copied {} to Download"
-msgstr ""
-
-#: src/player/mod.rs
-msgid "Installing {}…"
 msgstr ""
 
 #: src/player/mod.rs
@@ -915,10 +1011,6 @@ msgstr ""
 
 #: src/root/root.slint
 msgid "Rebooting"
-msgstr ""
-
-#: src/root/root.slint
-msgid "Reboot"
 msgstr ""
 
 #: src/root/root.slint
@@ -1267,10 +1359,6 @@ msgstr[1] ""
 msgid "System"
 msgstr ""
 
-#: src/settings/mod.rs ui/settings.slint
-msgid "Ready"
-msgstr ""
-
 #: src/settings/mod.rs ui/app.slint ui/launcher.slint ui/shell.slint
 msgid "Not installed"
 msgstr ""
@@ -1361,10 +1449,6 @@ msgstr ""
 
 #: src/simulators.rs
 msgid "Preview · {} frames/s · open it in Simulator to use it"
-msgstr ""
-
-#: src/simulators.rs
-msgid "No screen: {}"
 msgstr ""
 
 #: src/simulators.rs
@@ -2025,10 +2109,6 @@ msgstr ""
 
 #: ui/phones.slint
 msgid "A phone over adb: no root modes, snapshots or sensor controls."
-msgstr ""
-
-#: ui/phones.slint
-msgid "Connecting"
 msgstr ""
 
 #: ui/phones.slint

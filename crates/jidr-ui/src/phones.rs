@@ -174,7 +174,7 @@ async fn frames(info: PhoneConnectInfo, weak: Weak<AppWindow>) {
                 times.retain(|t| t.elapsed() < Duration::from_secs(5));
                 let fps =
                     times.len() as f64 / 5.0_f64.min(times[0].elapsed().as_secs_f64().max(0.5));
-                let rate = format!("Live screen over adb · {fps:.1} frames/s");
+                let rate = tr!("Live screen over adb · {} frames/s", format!("{fps:.1}"));
                 let weak = weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(app) = weak.upgrade() else { return };
@@ -188,7 +188,7 @@ async fn frames(info: PhoneConnectInfo, weak: Weak<AppWindow>) {
                 });
             }
             Err(e) => {
-                show_rate(&weak, format!("No screen: {}", e.message));
+                show_rate(&weak, tr!("No screen: {}", e.message));
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         }
@@ -339,7 +339,10 @@ fn action(ctx: &Rc<Ctx>, a: &str) {
                 move |r| match r {
                     Ok(v) => toast(
                         &w2,
-                        format!("Saved {}", v["path"].as_str().unwrap_or("the screenshot")),
+                        match v["path"].as_str() {
+                            Some(path) => tr!("Saved {}", path),
+                            None => tr!("Saved the screenshot"),
+                        },
                     ),
                     Err(e) => toast(&w2, e.message),
                 },
@@ -347,12 +350,13 @@ fn action(ctx: &Rc<Ctx>, a: &str) {
         }
         "record" => record(ctx, &b, &serial),
         "install" => {
-            if let Some(apk) = choose("Choose an APK to install") {
+            if let Some(apk) = choose(&tr!("Choose an APK to install")) {
                 install(ctx, &b, &serial, &name, apk);
             }
         }
         "push" => {
-            if let Some(file) = choose("Choose a file to copy to the phone's Download folder") {
+            if let Some(file) = choose(&tr!("Choose a file to copy to the phone's Download folder"))
+            {
                 push(ctx, &b, &serial, file);
             }
         }
@@ -367,15 +371,17 @@ fn action(ctx: &Rc<Ctx>, a: &str) {
             let c2 = ctx.clone();
             crate::launcher::confirm(
                 ctx,
-                &format!("Reboot {name}?"),
-                "The phone restarts. Unsaved work in its apps is lost, and it shows up again once Android has booted.",
-                "Reboot",
+                &tr!("Reboot {}?", name),
+                &tr!(
+                    "The phone restarts. Unsaved work in its apps is lost, and it shows up again once Android has booted."
+                ),
+                &tr!("Reboot"),
                 move || {
                     let w = c2.app.as_weak();
                     b.call(
                         "physical.reboot",
                         json!({ "device": serial }),
-                        report(&w, &format!("Rebooting {name}")),
+                        report(&w, tr!("Rebooting {}", name)),
                     );
                 },
             );
@@ -391,7 +397,7 @@ fn record(ctx: &Rc<Ctx>, b: &Bridge, serial: &str) {
         b.call(
             "physical.record_stop",
             json!({ "device": serial }),
-            report(&w, "Saving the recording…"),
+            report(&w, tr!("Saving the recording…")),
         );
         return;
     }
@@ -404,7 +410,10 @@ fn record(ctx: &Rc<Ctx>, b: &Bridge, serial: &str) {
         |_| {},
         move |r| {
             let text = match r {
-                Ok(v) => format!("Saved {}", v["path"].as_str().unwrap_or("the recording")),
+                Ok(v) => match v["path"].as_str() {
+                    Some(path) => tr!("Saved {}", path),
+                    None => tr!("Saved the recording"),
+                },
                 Err(e) => e.message,
             };
             let _ = slint::invoke_from_event_loop(move || {
@@ -421,11 +430,11 @@ fn record(ctx: &Rc<Ctx>, b: &Bridge, serial: &str) {
 fn install(ctx: &Rc<Ctx>, b: &Bridge, serial: &str, name: &str, apk: PathBuf) {
     let w = ctx.app.as_weak();
     let file = file_name(&apk);
-    toast(&w, format!("Installing {file}…"));
+    toast(&w, tr!("Installing {}…", file));
     b.call(
         "physical.install",
         json!({ "device": serial, "apk": apk, "replace": true }),
-        report(&w, &format!("Installed {file} on {name}")),
+        report(&w, tr!("Installed {} on {}", file, name)),
     );
 }
 
@@ -435,7 +444,7 @@ fn push(ctx: &Rc<Ctx>, b: &Bridge, serial: &str, file: PathBuf) {
     b.call(
         "physical.push",
         json!({ "device": serial, "local": file }),
-        report(&w, &format!("Copied {name} to /sdcard/Download")),
+        report(&w, tr!("Copied {} to /sdcard/Download", name)),
     );
 }
 
@@ -497,7 +506,7 @@ fn pull_from(ctx: &Rc<Ctx>, serial: &str, input: &str) {
     b.call(
         "physical.pull",
         json!({ "device": serial, "remote": remote, "local": local }),
-        report(&w, &format!("Saved {}", local.display())),
+        report(&w, tr!("Saved {}", local.display())),
     );
 }
 
@@ -546,7 +555,7 @@ fn choose(prompt: &str) -> Option<PathBuf> {
 }
 
 fn save_as(name: &str) -> Option<PathBuf> {
-    crate::desktop::save_file("Save the phone's file as", name)
+    crate::desktop::save_file(&tr!("Save the phone's file as"), name)
 }
 
 /// True when the open phone screen takes dropped files (no device tab in
@@ -567,16 +576,16 @@ pub fn hover(ctx: &Rc<Ctx>, path: Option<&Path>) {
     let Some(phone) = selected(ctx) else { return };
     let (t, b) = if is_apk(path) {
         (
-            format!("Release to install {}", file_name(path)),
-            format!(
+            tr!("Release to install {}", file_name(path)),
+            tr!(
                 "adb install -r on {}. Replaces the installed version and keeps its data.",
                 phone.display_name()
             ),
         )
     } else {
         (
-            format!("Release to copy {}", file_name(path)),
-            format!("Goes to /sdcard/Download on {}.", phone.display_name()),
+            tr!("Release to copy {}", file_name(path)),
+            tr!("Goes to /sdcard/Download on {}.", phone.display_name()),
         )
     };
     ctx.app.set_drop_title(t.into());
@@ -652,6 +661,43 @@ mod tests {
         );
         assert_eq!(pull_target(""), None);
         assert_eq!(pull_target(" \t "), None);
+    }
+
+    /// Regression: the phone page's texts were plain strings, English in
+    /// every language.
+    #[test]
+    fn phone_texts_follow_the_language() {
+        use crate::i18n::{Lang, set};
+        crate::offscreen::init().unwrap();
+        let app = AppWindow::new().unwrap();
+        let phone = crate::fixtures::phones()[0].clone();
+        set(Lang::En);
+        let english = crate::model::phone_vm(&phone);
+        let hover_title = |app: &AppWindow, ctx: &Rc<Ctx>| {
+            hover(ctx, Some(Path::new("a.apk")));
+            app.get_drop_title()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        {
+            let mut st = ctx.state.borrow_mut();
+            st.selected_phone = Some((crate::bridge::HostKey::Local, phone.serial.clone()));
+            st.data.insert(
+                crate::bridge::HostKey::Local,
+                crate::bridge::Data {
+                    phones: vec![phone.clone()],
+                    ..Default::default()
+                },
+            );
+        }
+        let english_title = hover_title(&app, &ctx);
+        set(Lang::Es);
+        let spanish = crate::model::phone_vm(&phone);
+        assert_ne!(spanish.status, english.status);
+        assert_ne!(hover_title(&app, &ctx), english_title);
+        action(&ctx, "reboot");
+        assert_ne!(app.get_confirm_action(), "Reboot");
+        set(Lang::En);
     }
 
     #[test]
