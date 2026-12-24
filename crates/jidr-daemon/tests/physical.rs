@@ -486,3 +486,27 @@ async fn only_the_phone_shell_is_destructive() {
     }
     h.stop().await;
 }
+
+/// Regression: every command for one phone first read every phone's battery,
+/// so a slow one held up the others.
+#[tokio::test]
+async fn only_list_and_details_read_the_battery() {
+    let h = Harness::start().await;
+    let dir = fake_adb(&h);
+    let mut c = h.client().await;
+    let reads = || calls(&dir).matches("dumpsys battery").count();
+    c.ok(
+        "physical.tap",
+        json!({ "device": "R5CT1234ABC", "x": 1, "y": 2 }),
+    )
+    .await;
+    assert_eq!(reads(), 0, "{}", calls(&dir));
+    for (method, params) in [
+        ("physical.list", json!({})),
+        ("physical.details", json!({ "device": "R5CT1234ABC" })),
+    ] {
+        let before = reads();
+        c.ok(method, params).await;
+        assert!(reads() > before, "{method}");
+    }
+}
