@@ -328,7 +328,11 @@ The first copy sends the whole folder; after that Jidr watches it and sends each
 
 To keep a mistake from copying a huge tree, `.git`, `node_modules` and `.DS_Store` are skipped at any depth (`--no-default-ignore` syncs them, `--ignore NAME` skips more exact names), symlinks aren't followed, and a folder with more than 10000 files after skips exits 2 with the limit (`--max-files N` raises it). One sync per device folder: syncing into a folder that's already synced, or one inside it, exits 2.
 
-A sync lasts as long as its device runs. Stopping, hibernating or deleting the device (or a crash) ends it, and it doesn't resume at the next start or after the daemon restarts: run `sync start` again; its first copy sends the whole folder again. Under the hood these are the `file.sync.*` protocol commands, with `file.sync.*` events for progress and errors.
+A sync lasts as long as its device runs. Stopping, hibernating or deleting the device (or a crash) ends it, and it doesn't resume at the next start or after the daemon restarts: run `sync start` again; its first copy sends the whole folder again.
+
+A copy that fails (a full device, say) doesn't stop the rest of its batch. What didn't arrive is sent again after 1 s, then 2, 4 and so on up to once a minute, and with the next change; `sync list` shows the last error until everything has arrived.
+
+Under the hood these are the `file.sync.*` protocol commands, with `file.sync.*` events for progress and errors.
 
 On a remote host (`jidr --host mini sync start Pixel ./dist`) the command keeps running instead of returning: it mirrors the folder into a staging folder on the host and sends each change until Ctrl-C, which stops the sync. `--no-wait` isn't available there. See [Remote hosts](#remote-hosts).
 

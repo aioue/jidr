@@ -163,6 +163,95 @@ async fn a_sync_mirrors_the_folder_then_each_change_until_the_device_stops() {
     h.stop().await;
 }
 
+/// An adb whose pushes of `a.js` fail while `full` exists, and that logs
+/// every source a push delivered.
+fn full_device_adb(h: &Harness) -> (PathBuf, PathBuf) {
+    let (full, pushed) = (h.tmp.path().join("full"), h.tmp.path().join("pushed.log"));
+    let (flag, log) = (full.clone(), pushed.clone());
+    jidr_testkit::install_fake_fn(
+        &h.tmp.path().join("studio/platform-tools"),
+        "adb",
+        move |call, reply| {
+            if call.arg(0) != "push" {
+                reply.out("ok\n");
+                return 0;
+            }
+            let sources: Vec<&str> = (1..)
+                .map(|i| call.arg(i))
+                .take_while(|a| !a.is_empty())
+                .collect();
+            let sources = &sources[..sources.len() - 1];
+            if flag.exists() && sources.iter().any(|s| s.ends_with("a.js")) {
+                reply.err("adb: error: failed to copy: No space left on device\n");
+                return 1;
+            }
+            let mut text = std::fs::read_to_string(&log).unwrap_or_default();
+            for s in sources {
+                text.push_str(s);
+                text.push('\n');
+            }
+            std::fs::write(&log, text).unwrap();
+            0
+        },
+    )
+    .unwrap();
+    (full, pushed)
+}
+
+/// A file that fails to copy doesn't take the rest of its batch with it, is
+/// sent again until it arrives, and keeps `last_error` until then.
+#[tokio::test]
+async fn a_failed_copy_is_sent_again_and_keeps_its_error() {
+    let h = Harness::start().await;
+    let (full, pushed) = full_device_adb(&h);
+    let mut c = h.client().await;
+    let mut sub = h.client().await;
+    sub.ok("events.subscribe", json!({ "topics": ["file.sync."] }))
+        .await;
+    running_device(&mut c, "P").await;
+    let dir = h.tmp.path().join("dist");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["a.js", "b.js"] {
+        std::fs::write(dir.join(f), "1").unwrap();
+    }
+    std::fs::write(&full, "").unwrap();
+
+    let s = c
+        .ok("file.sync.start", json!({ "device": "P", "local": dir }))
+        .await;
+    let id = s["id"].clone();
+    wait_for(&mut sub, |topic, d| {
+        (topic == "file.sync.error" && d["id"] == id).then_some(())
+    })
+    .await;
+    let log = adb_log(&pushed);
+    assert!(log.contains("b.js") && !log.contains("a.js"), "{log}");
+
+    // A later change goes through; the error stays while a.js is missing.
+    std::fs::write(dir.join("c.js"), "1").unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !adb_log(&pushed).contains("c.js") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("c.js was never sent");
+    let list = c.ok("file.sync.list", json!({})).await;
+    assert!(
+        list[0]["last_error"]
+            .as_str()
+            .is_some_and(|e| e.contains("No space")),
+        "{list}"
+    );
+
+    std::fs::remove_file(&full).unwrap();
+    synced(&mut sub, &id, |_| true).await;
+    assert!(adb_log(&pushed).contains("a.js"), "{}", adb_log(&pushed));
+    let list = c.ok("file.sync.list", json!({})).await;
+    assert!(list[0]["last_error"].is_null(), "{list}");
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn stop_takes_an_id_prefix() {
     let h = Harness::start().await;

@@ -37,7 +37,7 @@ use jidr_adb::Adb;
 use jidr_core::provider::{
     CallCtx, CommandProvider, CommandSpec, DaemonContext, PathNote, parse_params,
 };
-use jidr_core::{JidrError, JidrResult, display_path};
+use jidr_core::{ErrorCode, JidrError, JidrResult, display_path};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -52,6 +52,12 @@ use plan::{Batch, Mirror, Op};
 
 /// adb pushes of one batch and the shell scripts.
 const ADB_TIMEOUT: Duration = Duration::from_secs(600);
+/// The wait before paths that didn't reach the device are sent again,
+/// doubled after each try that fails. The cap keeps a file that never copies
+/// from being pushed in a hot loop, while a freed-up device catches up within
+/// about a minute.
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(60);
 
 // ---- params and results -------------------------------------------------
 
@@ -140,7 +146,7 @@ pub struct SyncInfo {
     pub started_at: DateTime<Utc>,
     #[serde(default)]
     pub last_synced_at: Option<DateTime<Utc>>,
-    /// The last failure; cleared by the next batch that goes through.
+    /// The last failure; cleared once nothing is left to send again.
     #[serde(default)]
     pub last_error: Option<String>,
 }
@@ -856,6 +862,33 @@ enum Phase {
     Change,
 }
 
+/// Paths (relative to the synced folder) that didn't reach the device.
+#[derive(Debug, Default)]
+struct Failed {
+    paths: BTreeSet<PathBuf>,
+    /// Those of `paths` that must overwrite the device's copy: a folder is
+    /// otherwise re-sent with only what is newer than the device's files.
+    overwrite: BTreeSet<PathBuf>,
+}
+
+/// What one copy did.
+#[derive(Debug, Default)]
+struct Sent {
+    pushed: u64,
+    removed: u64,
+    failed: Failed,
+    /// The first failure.
+    error: Option<String>,
+}
+
+/// What is waiting to be sent again, and when.
+#[derive(Debug, Default)]
+struct Retry {
+    failed: Failed,
+    at: Option<Instant>,
+    delay: Option<Duration>,
+}
+
 struct Run {
     id: Uuid,
     device: Uuid,
@@ -879,12 +912,15 @@ impl Run {
         mut rx: mpsc::UnboundedReceiver<notify::Result<notify::Event>>,
         mut watcher: FolderWatcher,
     ) -> StopReason {
-        let result = self.mirror(&mirror).await;
-        self.finish(result.map(|pushed| (pushed, 0)));
+        let mut retry = Retry::default();
+        let sent = self.mirror(&mirror).await;
+        self.settle(&mut retry, sent);
         let mut pending = Debouncer::default();
         loop {
-            let due = pending
-                .deadline()
+            let due = [pending.deadline(), retry.at]
+                .into_iter()
+                .flatten()
+                .min()
                 .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
             tokio::select! {
                 ev = rx.recv() => match ev {
@@ -899,17 +935,49 @@ impl Run {
                     None => return StopReason::WatchFailed,
                 },
                 () = tokio::time::sleep_until(tokio::time::Instant::from_std(due)) => {
-                    if let Some(paths) = pending.take(Instant::now()) {
-                        if !self.root.is_dir() {
-                            return StopReason::FolderGone;
-                        }
-                        match self.apply(&paths).await {
-                            Ok(None) => {}
-                            Ok(Some(done)) => self.finish(Ok(done)),
-                            Err(e) => self.finish(Err(e)),
-                        }
+                    let now = Instant::now();
+                    let changed = pending.take(now);
+                    if changed.is_none() && retry.at.is_none_or(|at| at > now) {
+                        continue;
+                    }
+                    if !self.root.is_dir() {
+                        return StopReason::FolderGone;
+                    }
+                    // What failed before goes with the next batch.
+                    let mut paths = changed.unwrap_or_default();
+                    paths.extend(retry.failed.paths.iter().cloned());
+                    match self.apply(&paths, &retry.failed.overwrite).await {
+                        Some(sent) => self.settle(&mut retry, sent),
+                        // What had failed is nothing to send any more.
+                        None if retry.at.is_some() => self.settle(&mut retry, Sent::default()),
+                        None => {}
                     }
                 }
+            }
+        }
+    }
+
+    /// Records a copy's outcome and schedules what failed to be sent again.
+    fn settle(&self, retry: &mut Retry, sent: Sent) {
+        match sent.error {
+            None => {
+                *retry = Retry::default();
+                self.finish(sent.pushed, sent.removed);
+            }
+            Some(e) => {
+                let delay = retry.delay.map_or(RETRY_FIRST, |d| (d * 2).min(RETRY_MAX));
+                *retry = Retry {
+                    failed: sent.failed,
+                    at: Some(Instant::now() + delay),
+                    delay: Some(delay),
+                };
+                {
+                    let mut info = lock(&self.info);
+                    info.state = SyncState::Watching;
+                    info.pushed += sent.pushed;
+                    info.removed += sent.removed;
+                }
+                self.error(&e);
             }
         }
     }
@@ -936,12 +1004,16 @@ impl Run {
         }
     }
 
-    /// Mirrors a batch of changed paths → (files pushed, paths removed);
-    /// `None` when there was nothing to do (a temporary file came and went).
-    async fn apply(&self, changed: &BTreeSet<PathBuf>) -> JidrResult<Option<(u64, u64)>> {
+    /// Mirrors a batch of changed paths; `None` when there was nothing to do
+    /// (a temporary file came and went).
+    async fn apply(
+        &self,
+        changed: &BTreeSet<PathBuf>,
+        overwrite: &BTreeSet<PathBuf>,
+    ) -> Option<Sent> {
         let ops = plan::plan(changed, &self.ignore, |r| plan::probe(&self.root, r));
         if ops.is_empty() {
-            return Ok(None);
+            return None;
         }
         self.set_state(SyncState::Syncing);
         let removed = ops.iter().filter(|o| matches!(o, Op::Remove(_))).count() as u64;
@@ -949,98 +1021,181 @@ impl Run {
         let mut batches = plan::file_batches(&self.root, &ops);
         for o in &ops {
             if let Op::PushDir(rel) = o {
-                let (root, rel, ignore, max) = (
+                let (root, dir, ignore, max) = (
                     self.root.clone(),
                     rel.clone(),
                     self.ignore.clone(),
                     self.max_files,
                 );
-                let m = tokio::task::spawn_blocking(move || plan::scan(&root, &rel, &ignore, max))
-                    .await
-                    .map_err(|e| JidrError::unexpected(format!("scanning: {e}")))??;
+                let scanned =
+                    tokio::task::spawn_blocking(move || plan::scan(&root, &dir, &ignore, max))
+                        .await
+                        .map_err(|e| JidrError::unexpected(format!("scanning: {e}")))
+                        .and_then(|m| m);
+                let m = match scanned {
+                    Ok(m) => m,
+                    Err(e) => {
+                        return Some(Sent {
+                            failed: Failed {
+                                paths: changed.clone(),
+                                overwrite: overwrite.clone(),
+                            },
+                            error: Some(e.message),
+                            ..Default::default()
+                        });
+                    }
+                };
                 mkdirs.extend(m.mkdirs);
                 // A folder event is often only its metadata changing, or a
                 // rescan: send just what is newer than the device's copy
-                // (adb push keeps modification times).
-                batches.extend(m.batches.into_iter().map(|b| Batch {
-                    newer_only: true,
-                    ..b
-                }));
+                // (adb push keeps modification times). Not when a copy into
+                // it failed that must overwrite.
+                let newer_only = !overwrite.iter().any(|o| o.starts_with(rel));
+                batches.extend(m.batches.into_iter().map(|b| Batch { newer_only, ..b }));
             }
         }
         let prepare = plan::prepare(&self.remote, &ops, &mkdirs);
-        let pushed = self.run_batches(&prepare, &batches, Phase::Change).await?;
-        Ok(Some((pushed, removed)))
+        Some(
+            self.run_batches(
+                &prepare,
+                &batches,
+                Phase::Change,
+                changed,
+                overwrite,
+                removed,
+            )
+            .await,
+        )
     }
 
     /// The first copy.
-    async fn mirror(&self, m: &Mirror) -> JidrResult<u64> {
+    async fn mirror(&self, m: &Mirror) -> Sent {
         let dirs: Vec<String> = m
             .mkdirs
             .iter()
             .map(|d| plan::remote_path(&self.remote, d))
             .collect();
         let commands = plan::pack("mkdir -p", &dirs, plan::SCRIPT_LIMIT / 2);
-        self.run_batches(&commands, &m.batches, Phase::Mirror).await
+        // The empty path: the whole folder, over whatever the device has.
+        let all = BTreeSet::from([PathBuf::new()]);
+        self.run_batches(&commands, &m.batches, Phase::Mirror, &all, &all, 0)
+            .await
     }
 
-    /// Runs the shell commands, then the pushes, reporting progress.
+    /// Runs the shell commands, then the pushes, reporting progress. A push
+    /// that fails doesn't stop the others. `changed` and `overwrite` are what
+    /// to send again if the device couldn't be prepared, `removed` what the
+    /// commands delete.
     async fn run_batches(
         &self,
         commands: &[String],
         batches: &[Batch],
         phase: Phase,
-    ) -> JidrResult<u64> {
+        changed: &BTreeSet<PathBuf>,
+        overwrite: &BTreeSet<PathBuf>,
+        removed: u64,
+    ) -> Sent {
+        let mut sent = Sent {
+            removed,
+            ..Default::default()
+        };
+        let mut unprepared = false;
         for script in plan::scripts(commands, plan::SCRIPT_LIMIT) {
-            let (code, out) = self.adb.shell_status(&script).await?;
-            if code != 0 {
-                return Err(JidrError::sdk(format!(
-                    "preparing {} on the device failed: {}",
-                    self.remote,
-                    out.trim()
-                )));
+            match self.adb.shell_status(&script).await {
+                Ok((0, _)) => {}
+                Ok((_, out)) => {
+                    unprepared = true;
+                    sent.error.get_or_insert_with(|| {
+                        format!(
+                            "preparing {} on the device failed: {}",
+                            self.remote,
+                            out.trim()
+                        )
+                    });
+                }
+                // adb itself can't reach the device: no push would either.
+                Err(e) => {
+                    sent.removed = 0;
+                    sent.failed.paths = changed.clone();
+                    sent.failed.overwrite = overwrite.clone();
+                    sent.error = Some(e.message);
+                    return sent;
+                }
             }
         }
         let total: u64 = batches.iter().map(|b| b.files).sum();
         let mut done = 0;
         for b in batches {
             let dest = format!("{}/", plan::remote_path(&self.remote, &b.dir));
+            let mut lost = Vec::new();
             for chunk in b.sources.chunks(plan::PUSH_CHUNK) {
-                self.adb.push_many(chunk, &dest, b.newer_only).await?;
+                let Err(e) = self.adb.push_many(chunk, &dest, b.newer_only).await else {
+                    continue;
+                };
+                // adb stops at the first file it can't copy, so send the
+                // chunk's sources one by one. Only when adb ran and said no:
+                // after a timeout or a lost device each would fail too.
+                let one_by_one = e.code == ErrorCode::Sdk && chunk.len() > 1;
+                sent.error.get_or_insert(e.message);
+                if !one_by_one {
+                    lost.extend_from_slice(chunk);
+                    continue;
+                }
+                for source in chunk {
+                    let one = std::slice::from_ref(source);
+                    if self.adb.push_many(one, &dest, b.newer_only).await.is_err() {
+                        lost.push(source.clone());
+                    }
+                }
             }
-            done += b.files;
+            let mut lost_files = 0;
+            for source in lost {
+                let Ok(rel) = source.strip_prefix(&self.root) else {
+                    continue;
+                };
+                lost_files += if source.is_dir() {
+                    plan::scan(&self.root, rel, &self.ignore, self.max_files).map_or(0, |m| m.files)
+                } else {
+                    1
+                };
+                sent.failed.paths.insert(rel.to_path_buf());
+                if !b.newer_only {
+                    sent.failed.overwrite.insert(rel.to_path_buf());
+                }
+            }
+            done += b.files.saturating_sub(lost_files);
             self.emit(
                 "file.sync.progress",
                 json!({ "phase": phase, "done": done, "total": total }),
             );
         }
-        Ok(done)
+        sent.pushed = done;
+        if unprepared {
+            // Which command failed isn't known, so the whole batch goes again.
+            sent.removed = 0;
+            sent.failed.paths.extend(changed.iter().cloned());
+            sent.failed.overwrite.extend(overwrite.iter().cloned());
+        }
+        sent
     }
 
     fn set_state(&self, s: SyncState) {
         lock(&self.info).state = s;
     }
 
-    fn finish(&self, result: JidrResult<(u64, u64)>) {
-        match result {
-            Ok((pushed, removed)) => {
-                let mut info = lock(&self.info);
-                info.state = SyncState::Watching;
-                info.pushed += pushed;
-                info.removed += removed;
-                info.last_synced_at = Some(Utc::now());
-                info.last_error = None;
-                drop(info);
-                self.emit(
-                    "file.sync.synced",
-                    json!({ "pushed": pushed, "removed": removed }),
-                );
-            }
-            Err(e) => {
-                self.set_state(SyncState::Watching);
-                self.error(&e.message);
-            }
-        }
+    /// Everything is on the device.
+    fn finish(&self, pushed: u64, removed: u64) {
+        let mut info = lock(&self.info);
+        info.state = SyncState::Watching;
+        info.pushed += pushed;
+        info.removed += removed;
+        info.last_synced_at = Some(Utc::now());
+        info.last_error = None;
+        drop(info);
+        self.emit(
+            "file.sync.synced",
+            json!({ "pushed": pushed, "removed": removed }),
+        );
     }
 
     /// Reports a failure; the sync keeps watching.
