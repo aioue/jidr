@@ -661,16 +661,22 @@ fn sheet_action(ctx: &Rc<Ctx>, action: &str) {
         }
         "save-snapshot" => {
             ui.set_open(false);
-            // The save sheet saves the selected device: select this one.
-            {
-                let mut st = ctx.state.borrow_mut();
+            // The save sheet saves the selected device: select this one (its
+            // tab, if a tab is in front, so the two stay the same device).
+            let (key, in_tab) = {
+                let st = ctx.state.borrow();
                 let Some(host) = st.host_of(device) else {
                     return;
                 };
-                st.selected = Some((host, device));
+                ((host, device), st.active.is_some())
+            };
+            if in_tab {
+                crate::launcher::open_tab(ctx, key);
+            } else {
+                ctx.state.borrow_mut().selected = Some(key);
+                ctx.rerender();
+                crate::snapshots::load(ctx);
             }
-            ctx.rerender();
-            crate::snapshots::load(ctx);
             ctx.app.invoke_snapshot_save_request();
         }
         _ => {}

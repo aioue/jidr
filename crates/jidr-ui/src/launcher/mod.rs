@@ -52,10 +52,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
     });
 
     let c = ctx.clone();
-    app.on_select_tab(move |i| {
-        c.state.borrow_mut().active = usize::try_from(i).ok();
-        c.rerender();
-    });
+    app.on_select_tab(move |i| show_tab(&c, usize::try_from(i).ok()));
 
     let c = ctx.clone();
     app.on_close_tab(move |i| close_tab(&c, usize::try_from(i).ok()));
@@ -75,8 +72,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
             if let Some(n) = t.strip_prefix("tab-").and_then(|n| n.parse::<usize>().ok()) {
                 let len = c.state.borrow().tabs.len();
                 if n >= 1 && n <= len {
-                    c.state.borrow_mut().active = Some(n - 1);
-                    c.rerender();
+                    show_tab(&c, Some(n - 1));
                 }
             }
         }
@@ -341,6 +337,19 @@ pub fn open_tab(c: &Rc<Ctx>, key: (HostKey, Uuid)) {
     c.rerender();
     // The Library shows this device when the person goes back.
     crate::snapshots::load(c);
+}
+
+/// Brings an open tab to the front. Its device is the selected one too: the
+/// snapshot actions in the tab act on the selection.
+fn show_tab(c: &Rc<Ctx>, i: Option<usize>) {
+    let key = i.and_then(|i| c.state.borrow().tabs.get(i).cloned());
+    match key {
+        Some(key) => open_tab(c, key),
+        None => {
+            c.state.borrow_mut().active = None;
+            c.rerender();
+        }
+    }
 }
 
 fn close_tab(c: &Rc<Ctx>, i: Option<usize>) {

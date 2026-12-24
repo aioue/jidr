@@ -489,6 +489,36 @@ mod tests {
         ]})
     }
 
+    /// Regression: switching tabs left the previous one selected, so "Save
+    /// snapshot…" in the tab saved the other device.
+    #[test]
+    fn switching_tabs_selects_the_tabs_device() {
+        crate::offscreen::init().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        crate::launcher::wire(&ctx);
+        let devices = crate::fixtures::device_infos();
+        let keys = [
+            (HostKey::Local, devices[0].device.id),
+            (HostKey::Local, devices[1].device.id),
+        ];
+        ctx.state.borrow_mut().data.insert(
+            HostKey::Local,
+            crate::bridge::Data {
+                devices,
+                ..Default::default()
+            },
+        );
+        for key in &keys {
+            crate::launcher::open_tab(&ctx, key.clone());
+        }
+        app.invoke_select_tab(0);
+        assert_eq!(ctx.state.borrow().selected.as_ref(), Some(&keys[0]));
+        app.invoke_shortcut("tab-2".into());
+        assert_eq!(ctx.state.borrow().selected.as_ref(), Some(&keys[1]));
+    }
+
     #[test]
     fn list_parses_and_sorts_quick_boot_last() {
         let e = sorted(parse(&list()));
