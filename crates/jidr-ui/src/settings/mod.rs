@@ -452,7 +452,6 @@ pub fn open(ctx: &std::rc::Rc<crate::app::Ctx>, tab: i32) {
         let sdk = data.join("sdk");
         crate::desktop::reveal(&sdk);
     });
-    win.on_change_sdk(|| {});
     let c = ctx.clone();
     let cache_dir = ctx.paths.cache.clone();
     let w = win.as_weak();
