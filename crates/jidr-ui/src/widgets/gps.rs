@@ -2,12 +2,15 @@
 //! attribution always shown, tiles cached on disk), map clicks, and route
 //! replay through the `gps.route` job.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use uuid::Uuid;
 
+use super::edit;
 use crate::app::{Ctx, toast};
 use crate::i18n::tr;
 
@@ -19,8 +22,8 @@ const TILE: f64 = 256.0;
 pub const SPEEDS: [f32; 3] = [1.0, 2.0, 4.0];
 
 thread_local! {
-    /// The last route file, for Play after it ends.
-    pub static ROUTE_FILE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// Each device's last route file, for Play after it ends.
+    pub static ROUTE_FILE: std::cell::RefCell<HashMap<Uuid, PathBuf>> = std::cell::RefCell::default();
 }
 
 /// World pixel of a coordinate at `zoom` (Web Mercator).
@@ -186,10 +189,13 @@ fn parse(v: &str) -> Option<f64> {
     v.trim().parse().ok()
 }
 
-/// Reloads the map around the fields' coordinates.
-pub fn refresh_map(ctx: &Rc<Ctx>) {
-    let vm = ctx.app.get_widgets();
-    let (Some(lat), Some(lon)) = (parse(&vm.gps_lat), parse(&vm.gps_lon)) else {
+/// Reloads `device`'s map around its fields' coordinates.
+pub fn refresh_map(ctx: &Rc<Ctx>, device: Uuid) {
+    let mut at = None;
+    edit(&ctx.app, device, |p| {
+        at = parse(&p.vm.gps_lat).zip(parse(&p.vm.gps_lon));
+    });
+    let Some((lat, lon)) = at else {
         return;
     };
     let template = ctx.prefs.borrow().tiles().to_string();
@@ -199,14 +205,15 @@ pub fn refresh_map(ctx: &Rc<Ctx>) {
         let map = render_map(template, cache, lat, lon).await;
         let _ = slint::invoke_from_event_loop(move || {
             let Some(app) = weak.upgrade() else { return };
-            match map {
+            edit(&app, device, |p| match map {
                 Some((w, h, px)) => {
                     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h);
-                    app.set_gps_map(Image::from_rgba8(buf));
-                    app.set_gps_has_map(true);
+                    p.map = Image::from_rgba8(buf);
+                    p.has_map = true;
                 }
-                None => app.set_gps_has_map(false),
-            }
+                None => p.has_map = false,
+            });
+            // The marker is always the map's centre.
             app.set_gps_marker_x(0.5);
             app.set_gps_marker_y(0.5);
         });
@@ -214,7 +221,7 @@ pub fn refresh_map(ctx: &Rc<Ctx>) {
 }
 
 /// `gps.set` from the fields.
-pub fn set_location(ctx: &Rc<Ctx>, device: uuid::Uuid) {
+pub fn set_location(ctx: &Rc<Ctx>, device: Uuid) {
     let vm = ctx.app.get_widgets();
     let (Some(lat), Some(lon)) = (parse(&vm.gps_lat), parse(&vm.gps_lon)) else {
         toast(
@@ -238,11 +245,11 @@ pub fn set_location(ctx: &Rc<Ctx>, device: uuid::Uuid) {
             }
         });
     }
-    refresh_map(ctx);
+    refresh_map(ctx, device);
 }
 
 /// A click on the map moves the fix there.
-pub fn map_click(ctx: &Rc<Ctx>, device: uuid::Uuid, nx: f32, ny: f32) {
+pub fn map_click(ctx: &Rc<Ctx>, device: Uuid, nx: f32, ny: f32) {
     let mut vm = ctx.app.get_widgets();
     let (Some(lat), Some(lon)) = (parse(&vm.gps_lat), parse(&vm.gps_lon)) else {
         return;
@@ -270,46 +277,47 @@ pub fn choose_file() -> Option<PathBuf> {
 }
 
 /// Starts replaying `path`; progress lands in the view model.
-pub fn start_route(ctx: &Rc<Ctx>, device: uuid::Uuid, path: PathBuf) {
+pub fn start_route(ctx: &Rc<Ctx>, device: Uuid, path: PathBuf) {
     let Some(b) = ctx.bridge_of(device) else {
         return;
     };
-    let mut vm = ctx.app.get_widgets();
-    vm.route_name = path
+    let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-        .into();
-    vm.route_active = true;
-    vm.route_paused = false;
-    vm.route_progress = 0.0;
-    vm.route_text = tr!("Starting…").into();
-    let speed = SPEEDS
-        .get(usize::try_from(vm.route_speed).unwrap_or(0))
-        .copied()
-        .unwrap_or(1.0);
-    let repeat = vm.route_loop;
-    ctx.app.set_widgets(vm);
-    ROUTE_FILE.with(|f| *f.borrow_mut() = Some(path.clone()));
-    // Draw the route on the map.
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        let pts = route_points(&text);
-        if let Some(first) = pts.first() {
-            let mut vm = ctx.app.get_widgets();
+        .unwrap_or_default();
+    // For drawing the route on the map.
+    let points = std::fs::read_to_string(&path)
+        .map(|text| route_points(&text))
+        .unwrap_or_default();
+    let (mut speed, mut repeat) = (1.0, false);
+    edit(&ctx.app, device, |p| {
+        let vm = &mut p.vm;
+        vm.route_name = name.into();
+        vm.route_active = true;
+        vm.route_paused = false;
+        vm.route_progress = 0.0;
+        vm.route_text = tr!("Starting…").into();
+        speed = SPEEDS
+            .get(usize::try_from(vm.route_speed).unwrap_or(0))
+            .copied()
+            .unwrap_or(1.0);
+        repeat = vm.route_loop;
+        if let Some(first) = points.first() {
             if parse(&vm.gps_lat).is_none() {
                 vm.gps_lat = format!("{:.4}", first.0).into();
                 vm.gps_lon = format!("{:.4}", first.1).into();
-                ctx.app.set_widgets(vm);
             }
-            let vm = ctx.app.get_widgets();
             let c = world_px(
                 parse(&vm.gps_lat).unwrap_or(first.0),
                 parse(&vm.gps_lon).unwrap_or(first.1),
                 ZOOM,
             );
-            ctx.app.set_gps_route_path(route_path(&pts, c).into());
-            refresh_map(ctx);
+            p.route_path = route_path(&points, c).into();
         }
+    });
+    ROUTE_FILE.with(|f| f.borrow_mut().insert(device, path.clone()));
+    if !points.is_empty() {
+        refresh_map(ctx, device);
     }
     let weak = ctx.app.as_weak();
     let w2 = weak.clone();
@@ -321,10 +329,10 @@ pub fn start_route(ctx: &Rc<Ctx>, device: uuid::Uuid, path: PathBuf) {
             let weak = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(app) = weak.upgrade() {
-                    let mut vm = app.get_widgets();
-                    vm.route_progress = p;
-                    vm.route_text = msg.into();
-                    app.set_widgets(vm);
+                    edit(&app, device, |panel| {
+                        panel.vm.route_progress = p;
+                        panel.vm.route_text = msg.into();
+                    });
                 }
             });
         },
@@ -334,13 +342,13 @@ pub fn start_route(ctx: &Rc<Ctx>, device: uuid::Uuid, path: PathBuf) {
             let weak = w2.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(app) = weak.upgrade() {
-                    let mut vm = app.get_widgets();
-                    vm.route_active = false;
-                    vm.route_paused = false;
-                    if !failed {
-                        vm.route_progress = 1.0;
-                    }
-                    app.set_widgets(vm);
+                    edit(&app, device, |p| {
+                        p.vm.route_active = false;
+                        p.vm.route_paused = false;
+                        if !failed {
+                            p.vm.route_progress = 1.0;
+                        }
+                    });
                 }
             });
             if let Some(e) = err {

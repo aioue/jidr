@@ -107,6 +107,7 @@ pub fn sync(ctx: &Rc<Ctx>) {
     let running = active.filter(|a| a.1);
     let live = running.filter(|_| here);
     crate::recording::show(ctx, active.as_ref().map(|a| a.0));
+    crate::widgets::follow_tab(ctx);
     // Only a device tab is fullscreen: the Library leaves it.
     if active.is_none() && ctx.player.borrow().fullscreen.on {
         fullscreen::set(ctx, false);

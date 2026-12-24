@@ -63,16 +63,16 @@ fn apply(ctx: &Rc<Ctx>, id: Uuid, mut params: Value) {
     ctx.app.set_widgets(vm);
     let token = crate::app::defer(move |r: jidr_core::JidrResult<Value>| {
         let Some(c) = crate::app::ctx() else { return };
-        let mut vm = c.app.get_widgets();
-        vm.identity_busy = false;
-        match r {
-            Ok(v) => {
-                vm.android_id = Default::default();
-                merge(&mut vm, &v);
-            }
-            Err(e) => toast(&c.app.as_weak(), e.message),
+        if let Err(e) = &r {
+            toast(&c.app.as_weak(), e.message.clone());
         }
-        c.app.set_widgets(vm);
+        super::edit(&c.app, id, |p| {
+            p.vm.identity_busy = false;
+            if let Ok(v) = &r {
+                p.vm.android_id = Default::default();
+                merge(&mut p.vm, v);
+            }
+        });
     });
     b.run(
         "identity.set",

@@ -1,16 +1,18 @@
 //! Widget panels → `jidr-widgets` commands. Controls update the view model
 //! at once, then call the daemon; a failure shows a toast and reloads.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use serde_json::{Value, json};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Image, SharedString};
 use uuid::Uuid;
 
-use crate::WidgetsVm;
 use crate::app::{Ctx, toast};
 use crate::bridge::HostKey;
 use crate::i18n::tr;
+use crate::{AppWindow, WidgetsVm};
 
 pub mod gps;
 pub mod identity;
@@ -249,6 +251,81 @@ pub fn merge(vm: &mut WidgetsVm, method: &str, v: &Value) {
     }
 }
 
+/// One device's panel values: the view model and the GPS map's parts.
+struct Panel {
+    vm: WidgetsVm,
+    map: Image,
+    has_map: bool,
+    route_path: SharedString,
+}
+
+#[derive(Default)]
+struct Panels {
+    /// The device whose values the window holds.
+    shown: Option<Uuid>,
+    /// Every other device's, kept until its tab is shown again.
+    others: HashMap<Uuid, Panel>,
+}
+
+thread_local! {
+    static PANELS: RefCell<Panels> = RefCell::default();
+}
+
+fn take(app: &AppWindow) -> Panel {
+    Panel {
+        vm: app.get_widgets(),
+        map: app.get_gps_map(),
+        has_map: app.get_gps_has_map(),
+        route_path: app.get_gps_route_path(),
+    }
+}
+
+fn put(app: &AppWindow, p: Panel) {
+    app.set_widgets(p.vm);
+    app.set_gps_map(p.map);
+    app.set_gps_has_map(p.has_map);
+    app.set_gps_route_path(p.route_path);
+}
+
+/// Gives the window the active tab's device's panel values, keeping the
+/// previous device's aside. The Library keeps the last tab's.
+pub fn follow_tab(ctx: &Ctx) {
+    let Some((_, id)) = active(ctx) else { return };
+    PANELS.with(|p| {
+        let mut p = p.borrow_mut();
+        // The first device takes the defaults the window starts with.
+        let Some(old) = p.shown.replace(id) else {
+            return;
+        };
+        if old == id {
+            return;
+        }
+        p.others.insert(old, take(&ctx.app));
+        let next = p.others.remove(&id).unwrap_or_else(|| Panel {
+            vm: default_vm(),
+            map: Image::default(),
+            has_map: false,
+            route_path: SharedString::default(),
+        });
+        put(&ctx.app, next);
+    });
+}
+
+/// Changes `device`'s panel values: in the window when it shows them, else
+/// aside, so a late answer never lands in another device's panel.
+fn edit(app: &AppWindow, device: Uuid, f: impl FnOnce(&mut Panel)) {
+    PANELS.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.shown.is_none_or(|s| s == device) {
+            let mut panel = take(app);
+            f(&mut panel);
+            put(app, panel);
+        } else if let Some(panel) = p.others.get_mut(&device) {
+            f(panel);
+        }
+    });
+}
+
 /// The active tab's host and device.
 fn active(ctx: &Ctx) -> Option<(HostKey, Uuid)> {
     ctx.state.borrow().active_tab().cloned()
@@ -263,11 +340,9 @@ fn call_and_merge(ctx: &Rc<Ctx>, device: Uuid, method: &'static str, mut params:
         let Some(c) = crate::app::ctx() else { return };
         match r {
             Ok(v) => {
-                let mut vm = c.app.get_widgets();
-                merge(&mut vm, method, &v);
-                c.app.set_widgets(vm);
+                edit(&c.app, device, |p| merge(&mut p.vm, method, &v));
                 if method == "gps.get" {
-                    gps::refresh_map(&c);
+                    gps::refresh_map(&c, device);
                 }
             }
             Err(e) if method.ends_with(".get") => tracing::debug!("{method}: {}", e.message),
@@ -444,7 +519,7 @@ fn gps_action(ctx: &Rc<Ctx>, id: Uuid, action: &str, value: &str) -> bool {
                 let paused = vm.route_paused;
                 ctx.app.set_widgets(vm);
                 route_control(ctx, id, json!({ "paused": paused }));
-            } else if let Some(p) = gps::ROUTE_FILE.with(|f| f.borrow().clone()) {
+            } else if let Some(p) = gps::ROUTE_FILE.with(|f| f.borrow().get(&id).cloned()) {
                 gps::start_route(ctx, id, p);
             }
             return true;
@@ -479,6 +554,39 @@ fn route_control(ctx: &Ctx, device: Uuid, mut params: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: the panels kept one set of values for every tab, so text
+    /// typed for A was applied to B, and A's late answer filled B's form.
+    #[test]
+    fn each_device_keeps_its_own_panel_values() {
+        crate::offscreen::init().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let app = AppWindow::new().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        app.set_widgets(default_vm());
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let open = |i| {
+            {
+                let mut st = ctx.state.borrow_mut();
+                st.tabs = vec![(HostKey::Local, a), (HostKey::Local, b)];
+                st.active = Some(i);
+            }
+            follow_tab(&ctx);
+        };
+        open(0);
+        let mut vm = app.get_widgets();
+        vm.proxy_port = "8080".into();
+        app.set_widgets(vm);
+        open(1);
+        assert_eq!(app.get_widgets().proxy_port, "", "B starts clean");
+        // A's answer arrives while B's tab is shown.
+        let answer = json!({ "level": 7 });
+        edit(&app, a, |p| merge(&mut p.vm, "battery.get", &answer));
+        assert_eq!(app.get_widgets().battery_level, 100);
+        open(0);
+        let vm = app.get_widgets();
+        assert_eq!((vm.proxy_port.as_str(), vm.battery_level), ("8080", 7));
+    }
 
     #[test]
     fn actions_become_commands() {
