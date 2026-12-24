@@ -145,6 +145,10 @@ impl State {
             config.paths.cache.clone(),
             config.paths.logs.clone(),
         );
+        let leases = crate::leases::Leases::load(
+            config.paths.data.join("pool-leases.json"),
+            chrono::Utc::now(),
+        );
         Ok(Arc::new_cyclic(|me| Self {
             paths: config.paths,
             studio_sdk: config.studio_sdk,
@@ -164,7 +168,7 @@ impl State {
             budget_gate: Mutex::new(()),
             activity: Mutex::new(HashMap::new()),
             open_streams: Mutex::new(HashMap::new()),
-            leases: Mutex::new(crate::leases::Leases::default()),
+            leases: Mutex::new(leases),
             resumed: Mutex::new(std::collections::HashSet::new()),
             sims,
         }))

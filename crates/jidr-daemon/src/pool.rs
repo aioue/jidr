@@ -176,8 +176,9 @@ impl State {
         done
     }
 
-    /// Pool clones left from before a daemon restart have no connection any
-    /// more: they get the grace period, then the reaper takes them.
+    /// Run once at start: drops the saved leases whose clone is gone, and
+    /// gives a clone with no saved lease the grace period, then the reaper
+    /// takes it.
     pub(crate) fn adopt_pool_clones(&self) {
         let now = Utc::now();
         let clones: Vec<Device> = self.with_store(|s| {
@@ -188,6 +189,7 @@ impl State {
                 .collect()
         });
         let mut leases = lock(&self.leases);
+        leases.retain(|l| clones.iter().any(|d| d.id == l.device));
         for d in clones {
             if leases.for_device(d.id).is_none() {
                 leases.insert(Lease {
