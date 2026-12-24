@@ -124,6 +124,29 @@ async fn media_screenshot_and_five_minute_recording() {
     assert_eq!(s["screen"], json!({ "width": 720, "height": 1280 }));
     assert!(s.get("path").is_none());
 
+    // A screen that Android turns while the device stays upright: the image
+    // and the space input.tap uses are both turned.
+    env.shell("settings put system accelerometer_rotation 0");
+    env.shell("settings put system user_rotation 1");
+    env.eventually("the screen turned", |e| {
+        e.shell("dumpsys window displays")
+            .contains("mCurrentRotation=ROTATION_90")
+            || e.shell("dumpsys input").contains("SurfaceOrientation: 1")
+    })
+    .await;
+    let screen = env.call("input.screen", json!({})).await;
+    assert_eq!(screen, json!({ "width": 1280, "height": 720 }));
+    let s = env
+        .call("media.screenshot", json!({ "inline": true }))
+        .await;
+    assert_eq!((&s["width"], &s["height"]), (&json!(1280), &json!(720)));
+    env.shell("settings put system user_rotation 0");
+    env.eventually("the screen upright again", |e| {
+        let w = e.shell("dumpsys window displays");
+        w.contains("mCurrentRotation=ROTATION_0") || w.contains("mRotation=0")
+    })
+    .await;
+
     // #28: the recorder's audio feed on a real emulator (gRPC only: any OS).
     // `streamAudio` doesn't answer until the guest plays something, and a
     // headless emulator may never play anything, so nothing here waits on
