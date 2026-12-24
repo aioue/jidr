@@ -895,6 +895,13 @@ impl CoreProvider {
 
     async fn reset(&self, p: DeviceParams) -> JidrResult<Value> {
         let d = self.state.device(&p.device).await?;
+        // A wipe would take the snapshot its clones resume.
+        if d.base {
+            return Err(JidrError::usage(format!(
+                "{} is a base (read-only) and can't be reset; remove it with `jidr base rm` and make it again",
+                d.name
+            )));
+        }
         if d.status.is_active() {
             self.state.stop_device(d.id).await?;
         }
@@ -918,6 +925,22 @@ impl CoreProvider {
 
     async fn delete(&self, p: DeviceParams) -> JidrResult<Value> {
         let d = self.state.device(&p.device).await?;
+        // The pool deletes these itself, with the checks on their leases.
+        if d.base {
+            return Err(JidrError::usage(format!(
+                "{} is a base; remove it with `jidr base rm` (base.delete)",
+                d.name
+            )));
+        }
+        if crate::state::lock(&self.state.leases)
+            .for_device(d.id)
+            .is_some()
+        {
+            return Err(JidrError::usage(format!(
+                "{} is a leased clone; give it back with `jidr pool release` (pool.release)",
+                d.name
+            )));
+        }
         if d.status.is_active() {
             self.state.stop_device(d.id).await?;
         }
