@@ -339,6 +339,8 @@ pub fn open_tab(c: &Rc<Ctx>, key: (HostKey, Uuid)) {
         st.active = Some(pos);
     }
     c.rerender();
+    // The Library shows this device when the person goes back.
+    crate::snapshots::load(c);
 }
 
 fn close_tab(c: &Rc<Ctx>, i: Option<usize>) {

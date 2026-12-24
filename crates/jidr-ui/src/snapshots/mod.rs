@@ -154,7 +154,22 @@ pub fn banner(device: &str, mode: RootMode, entries: &[Entry]) -> (String, bool)
 }
 
 thread_local! {
-    static ENTRIES: std::cell::RefCell<Vec<Entry>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The cards shown, with the device they were listed from.
+    static ENTRIES: std::cell::RefCell<(Option<Uuid>, Vec<Entry>)> =
+        const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
+/// The loaded entries, only if they are `device`'s: an action never takes a
+/// name from another device's list.
+fn entries(device: Uuid) -> Vec<Entry> {
+    ENTRIES.with(|e| {
+        let (of, list) = &*e.borrow();
+        if *of == Some(device) {
+            list.clone()
+        } else {
+            Vec::new()
+        }
+    })
 }
 
 fn selected(ctx: &Ctx) -> Option<(Uuid, String, RootMode, bool, Option<String>)> {
@@ -182,6 +197,12 @@ pub fn load(ctx: &Rc<Ctx>) {
     };
     let Some(b) = ctx.bridge_of(id) else { return };
     ctx.app.set_snap_can_save(running);
+    // Another device's cards go at once, not when this list arrives.
+    if ENTRIES.with(|e| e.borrow().0) != Some(id) {
+        ctx.app.set_snapshots(ModelRc::default());
+        ctx.app.set_snap_banner(Default::default());
+        ENTRIES.with(|e| *e.borrow_mut() = (Some(id), Vec::new()));
+    }
     let token = crate::app::defer(move |r: jidr_core::JidrResult<Value>| {
         let Some(c) = crate::app::ctx() else { return };
         // Still the same device?
@@ -195,19 +216,16 @@ pub fn load(ctx: &Rc<Ctx>) {
         c.app.set_snapshots(ModelRc::new(VecModel::from(vms)));
         c.app.set_snap_banner(text.into());
         c.app.set_snap_banner_warning(warn);
-        ENTRIES.with(|e| *e.borrow_mut() = entries);
+        ENTRIES.with(|e| *e.borrow_mut() = (Some(id), entries));
     });
     b.call("snapshot.list", json!({ "device": id }), move |r| {
         crate::app::fire(token, r)
     });
 }
 
-fn entry(i: i32) -> Option<Entry> {
-    ENTRIES.with(|e| {
-        usize::try_from(i)
-            .ok()
-            .and_then(|i| e.borrow().get(i).cloned())
-    })
+fn entry(ctx: &Ctx, i: i32) -> Option<Entry> {
+    let (id, ..) = selected(ctx)?;
+    entries(id).into_iter().nth(usize::try_from(i).ok()?)
 }
 
 pub fn wire(ctx: &Rc<Ctx>) {
@@ -219,7 +237,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
 
     let c = ctx.clone();
     ctx.app.on_restore_snapshot(move |_, i| {
-        let Some(e) = entry(i) else { return };
+        let Some(e) = entry(&c, i) else { return };
         let Some((id, name, mode, running, _)) = selected(&c) else { return };
         if !e.restorable {
             let other = e.root_mode.unwrap_or(RootMode::None);
@@ -272,13 +290,14 @@ pub fn wire(ctx: &Rc<Ctx>) {
     let c = ctx.clone();
     ctx.app.on_refuse_act(move || {
         let Some((id, ..)) = selected(&c) else { return };
-        let target = ENTRIES.with(|e| {
-            e.borrow()
-                .iter()
-                .find(|x| x.name == c.app.get_refuse_name().as_str())
-                .and_then(|x| x.root_mode)
-        });
-        let mode = match target {
+        // No such entry on this device: do nothing, rather than unroot it.
+        let Some(target) = entries(id)
+            .into_iter()
+            .find(|x| x.name == c.app.get_refuse_name().as_str())
+        else {
+            return;
+        };
+        let mode = match target.root_mode {
             Some(RootMode::Magisk) => "magisk",
             Some(RootMode::Adb) => "adb",
             _ => "none",
@@ -296,20 +315,18 @@ pub fn wire(ctx: &Rc<Ctx>) {
 
     let c = ctx.clone();
     ctx.app.on_snapshot_save_request(move || {
-        let Some((_, name, mode, running, magisk)) = selected(&c) else {
+        let Some((id, name, mode, running, magisk)) = selected(&c) else {
             return;
         };
         if !running {
             toast(&c.app.as_weak(), tr!("Start {} to save a snapshot", name));
             return;
         }
-        let sizes: Vec<String> = ENTRIES.with(|e| {
-            e.borrow()
-                .iter()
-                .filter(|x| !x.quick_boot && x.size > 0)
-                .map(|x| format!("{:.1}", x.size as f64 / 1e9))
-                .collect()
-        });
+        let sizes: Vec<String> = entries(id)
+            .iter()
+            .filter(|x| !x.quick_boot && x.size > 0)
+            .map(|x| format!("{:.1}", x.size as f64 / 1e9))
+            .collect();
         c.app.set_save_name(
             chrono::Local::now()
                 .format("Snapshot %b %-d, %H.%M")
@@ -372,7 +389,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
 
     let c = ctx.clone();
     ctx.app.on_snapshot_delete(move |i| {
-        let Some(e) = entry(i) else { return };
+        let Some(e) = entry(&c, i) else { return };
         let Some((id, ..)) = selected(&c) else { return };
         let c2 = c.clone();
         crate::launcher::confirm(
@@ -411,6 +428,56 @@ pub fn wire(ctx: &Rc<Ctx>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::Model;
+
+    /// Regression: opening device B without selecting it first kept A's
+    /// cards, and Delete or Restore sent A's snapshot name with B's id.
+    #[test]
+    fn another_devices_cards_are_never_shown_or_used() {
+        crate::offscreen::init().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        wire(&ctx);
+        let devices = crate::fixtures::device_infos();
+        let (a, b) = (devices[0].device.id, devices[1].device.id);
+        ctx.state.borrow_mut().data.insert(
+            HostKey::Local,
+            crate::bridge::Data {
+                devices,
+                ..Default::default()
+            },
+        );
+        let load_as = |id| {
+            let loaded = parse(&list());
+            app.set_snapshots(ModelRc::new(VecModel::from(
+                loaded
+                    .iter()
+                    .map(|e| vm(e, &crate::fixtures::clock()))
+                    .collect::<Vec<_>>(),
+            )));
+            ENTRIES.with(|e| *e.borrow_mut() = (Some(id), loaded));
+        };
+
+        // A's cards, with B selected: the actions do nothing.
+        load_as(a);
+        ctx.state.borrow_mut().selected = Some((HostKey::Local, b));
+        app.invoke_snapshot_delete(1);
+        app.invoke_restore_snapshot(0, 1);
+        assert!(!app.get_confirm_open(), "no Delete of A's snapshot on B");
+        assert!(!app.get_refuse_open());
+
+        // Opening B's tab drops A's cards.
+        ctx.state.borrow_mut().selected = Some((HostKey::Local, a));
+        crate::launcher::open_tab(&ctx, (HostKey::Local, b));
+        assert_eq!(app.get_snapshots().row_count(), 0);
+
+        // A's own cards still work.
+        load_as(a);
+        ctx.state.borrow_mut().selected = Some((HostKey::Local, a));
+        app.invoke_snapshot_delete(1);
+        assert!(app.get_confirm_open());
+    }
 
     fn list() -> Value {
         json!({ "device_root_mode": "none", "snapshots": [
