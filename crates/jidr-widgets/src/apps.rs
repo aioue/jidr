@@ -104,7 +104,7 @@ pub fn focused_on(dumpsys: &str, package: &str) -> bool {
 
 /// Starts `package`'s launcher activity with `am start -W` and waits up to
 /// 5 s for it to come to the front, starting it once more if it doesn't.
-/// Falls back to `monkey` when no launcher activity resolves. Returns
+/// Falls back to `monkey` when no launcher activity of the app resolves. Returns
 /// whether the app was seen in front.
 async fn launch(t: &Target, package: &str) -> JidrResult<bool> {
     let adb = t.adb();
@@ -114,7 +114,24 @@ async fn launch(t: &Target, package: &str) -> JidrResult<bool> {
         ))
         .await?
         .1;
-    let Some(component) = parse_resolved(&resolved).map(str::to_string) else {
+    let own = format!("{package}/");
+    let mut component = parse_resolved(&resolved).map(str::to_string);
+    // With two launcher activities and no saved choice, Android answers with
+    // its own chooser (`android/…ResolverActivity`): pick the app's first.
+    if component.as_ref().is_some_and(|c| !c.starts_with(&own)) {
+        let all = adb
+            .shell_status(&format!(
+                "cmd package query-activities --brief -c android.intent.category.LAUNCHER {package}"
+            ))
+            .await?
+            .1;
+        component = all
+            .lines()
+            .filter_map(parse_resolved)
+            .find(|c| c.starts_with(&own))
+            .map(str::to_string);
+    }
+    let Some(component) = component else {
         let (code, out) = adb
             .shell_status(&format!(
                 "monkey -p {package} -c android.intent.category.LAUNCHER 1"
