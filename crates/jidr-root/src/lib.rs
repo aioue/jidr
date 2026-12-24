@@ -376,6 +376,14 @@ async fn auto_grant(ctx: &CallCtx, p: AutoGrantParams) -> JidrResult<Value> {
         )));
     }
     let enabled = p.enabled;
+    // Applying it takes `adb root`: refused before it is stored.
+    let can_apply = device.image.allows_adb_root();
+    if enabled && !can_apply {
+        return Err(JidrError::usage(format!(
+            "{} images don't allow adb root, which auto-grant needs",
+            device.image.tag
+        )));
+    }
     let device = ctx
         .daemon
         .update_device(
@@ -392,8 +400,11 @@ async fn auto_grant(ctx: &CallCtx, p: AutoGrantParams) -> JidrResult<Value> {
             "applied": "next_boot",
         }));
     }
-    let adb = verify::device_adb(ctx, &device).await?;
-    magisk::auto_grant::apply(&adb, enabled).await?;
+    // Turning it off where it can't be applied leaves nothing to undo.
+    if can_apply {
+        let adb = verify::device_adb(ctx, &device).await?;
+        magisk::auto_grant::apply(&adb, enabled).await?;
+    }
     Ok(json!({
         "device": device.id,
         "auto_grant_all": enabled,

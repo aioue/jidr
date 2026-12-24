@@ -92,7 +92,8 @@ Magisk's superuser *automatic response* (`su_auto_response`: `2` = grant,
 `0` = prompt) over `adb root`, reading the value back to confirm it. On a
 stopped device it stores the flag and applies it on the next boot. Leaving Full
 root resets the flag to off. The flag is off by default; Play Integrity is
-unaffected.
+unaffected. Play Store images don't allow `adb root`, so turning it on there is
+refused with `usage`.
 
 ## Build props (Phase 9f)
 

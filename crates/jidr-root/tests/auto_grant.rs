@@ -4,6 +4,7 @@
 mod common;
 
 use common::Env;
+use jidr_core::provider::DaemonContext;
 use jidr_core::{ErrorCode, RootMode};
 use serde_json::json;
 
@@ -45,6 +46,31 @@ async fn auto_grant_is_refused_on_non_magisk_devices() {
     assert_eq!(err.code, ErrorCode::Usage);
     assert!(err.message.contains("Magisk"), "{err}");
     assert!(!env.device("phone").await.root.auto_grant_all);
+}
+
+#[tokio::test]
+async fn auto_grant_is_refused_on_a_play_store_image() {
+    let env = Env::start().await;
+    let d = env
+        .create("ps", "35:google_apis_playstore", Some("none"))
+        .await;
+    env.daemon
+        .state()
+        .update_device(d.id, Box::new(|d| d.root.mode = RootMode::Magisk))
+        .await
+        .unwrap();
+    let set = |enabled| {
+        env.call(
+            "root.auto_grant",
+            json!({ "device": "ps", "enabled": enabled }),
+        )
+    };
+    let err = set(true).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Usage);
+    assert!(err.message.contains("google_apis_playstore"), "{err}");
+    assert!(!env.device("ps").await.root.auto_grant_all);
+    // Off is where it already is.
+    set(false).await.unwrap();
 }
 
 #[tokio::test]
