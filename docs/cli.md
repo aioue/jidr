@@ -449,7 +449,7 @@ A command line `jidr` can't parse is one of these too when `--json` is among its
 | 8 | Daemon stale: a daemon of another version is running (use `--restart-stale`); on a remote host, a different protocol or a server without a command (upgrade the older side, `error.data.remote` is `true`) |
 | 9 | Resource exhausted: starting would go past the host RAM budget (`error.data.devices` lists what uses it; see `jidr budget`) |
 
-**Closed stdout.** When whatever reads stdout goes away (`jidr logcat Phone | head -1`), `jidr` stops writing without a message. It is not an error: the command still does its work and exits with its own code, so 0 when it succeeded. `logcat -f` and a remote host's shell end at their next output, with 0 (a remote command's own exit code is then not known). Any other failure to write stdout (a full disk) is reported on stderr and is not exit 0.
+**Closed stdout.** When whatever reads stdout goes away (`jidr logcat Phone | head -1`), `jidr` stops writing without a message. It is not an error: the command still does its work and exits with its own code, so 0 when it succeeded. `logcat -f` and a device or phone shell end at their next output, with 0 (the shell command's own exit code is then not known). Messages to a closed stderr (`2>&1 | head`) are dropped the same way. Any other failure to write stdout (a full disk) is reported on stderr and is not exit 0.
 
 ## Environment
 

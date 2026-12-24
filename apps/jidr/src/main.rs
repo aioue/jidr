@@ -106,10 +106,10 @@ fn interactive(out: Out) -> bool {
 
 /// Asks a yes/no question on the terminal.
 fn ask(question: &str, default_yes: bool) -> bool {
-    eprint!(
+    output::note_raw(format_args!(
         "{question} {} ",
         if default_yes { "[Y/n]" } else { "[y/N]" }
-    );
+    ));
     let _ = std::io::stderr().flush();
     let mut answer = String::new();
     if std::io::stdin().lock().read_line(&mut answer).is_err() {
@@ -159,7 +159,7 @@ async fn connect(
                 && !remote::is_remote_stale(&e)
                 && interactive(out) =>
         {
-            eprintln!("{}", e.message);
+            output::note(&e.message);
             if !ask("Restart the daemon? Running devices keep running.", true) {
                 return Err(e);
             }
@@ -454,7 +454,7 @@ async fn until_ctrl_c(
         }
     };
     if !out.json && !out.quiet {
-        eprintln!("{}", run.hint);
+        output::note(&run.hint);
     }
     let ended = tokio::select! {
         r = follow(c, out, started.clone(), None) => r,
@@ -577,10 +577,10 @@ where
                 lic["packages"]
             ));
         } else if interactive(out) {
-            eprintln!(
+            output::note(format_args!(
                 "\n----- License {id} -----\n{}\n----- end of {id} (sha256 {sha}) -----",
                 lic["text"].as_str().unwrap_or_default()
-            );
+            ));
             if !ask(&format!("Accept license {id}?"), false) {
                 return Err(JidrError::sdk(format!("license {id} was not accepted")));
             }

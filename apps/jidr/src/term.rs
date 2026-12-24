@@ -173,7 +173,7 @@ mod unix {
         let code = match done {
             Ok(close) => {
                 if let Some(error) = &close.error {
-                    eprintln!("{error}");
+                    crate::output::note(error);
                 }
                 exit_code(&close)
             }

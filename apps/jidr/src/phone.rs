@@ -242,7 +242,7 @@ fn print_shell_result(out: Out, v: &Value) -> JidrResult<()> {
     out.ok(v, |v| {
         let mut text = v["stdout"].as_str().unwrap_or_default().to_string();
         if let Some(err) = v["stderr"].as_str().filter(|e| !e.is_empty()) {
-            eprint!("{err}");
+            output::note_raw(err);
         }
         if text.ends_with('\n') {
             text.pop();

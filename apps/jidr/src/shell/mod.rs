@@ -377,7 +377,9 @@ impl Session {
         if let ScriptEnd::Failed { line, code } = end
             && line > 0
         {
-            eprintln!("{name}:{line}: stopped here (exit code {code})");
+            crate::output::note(format_args!(
+                "{name}:{line}: stopped here (exit code {code})"
+            ));
         }
         end
     }

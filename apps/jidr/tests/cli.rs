@@ -255,6 +255,14 @@ fn a_closed_stdout_ends_quietly() {
         assert_eq!(o.status.code(), Some(code), "{args:?}: {stderr}");
         assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
     }
+    // `2>&1 | head`: messages go nowhere either. A panic would be exit 101.
+    for (args, code) in [
+        (&["device", "hibernate", "P"][..], 0),
+        (&["device", "start", "nope"], 3),
+    ] {
+        let o = e.jidr_closed(args, true);
+        assert_eq!(o.status.code(), Some(code), "{args:?}");
+    }
 }
 
 #[test]

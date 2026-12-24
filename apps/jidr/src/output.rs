@@ -36,6 +36,18 @@ pub fn line(text: impl std::fmt::Display) -> bool {
     write(format!("{text}\n").as_bytes())
 }
 
+/// Writes to stderr, for messages: `eprint!` panics when nobody reads stderr
+/// any more (`jidr … 2>&1 | head`).
+pub fn note_raw(text: impl std::fmt::Display) {
+    let mut stderr = std::io::stderr().lock();
+    let _ = write!(stderr, "{text}").and_then(|()| stderr.flush());
+}
+
+/// [`note_raw`] with a newline.
+pub fn note(text: impl std::fmt::Display) {
+    note_raw(format_args!("{text}\n"));
+}
+
 /// Whether output was lost (not to a closed pipe): the exit code can't be 0.
 pub fn write_failed() -> bool {
     WRITE_FAILED.load(Ordering::Relaxed)
@@ -111,7 +123,7 @@ impl Out {
     /// Ends a progress line.
     pub fn progress_done(&self) {
         if !self.json && !self.quiet && std::io::stderr().is_terminal() {
-            eprintln!();
+            note("");
         }
     }
 
@@ -132,7 +144,7 @@ impl Out {
     /// Informational line on stderr.
     pub fn info(&self, text: &str) {
         if !self.json && !self.quiet {
-            eprintln!("{text}");
+            note(text);
         }
     }
 }
