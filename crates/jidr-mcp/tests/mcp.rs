@@ -423,6 +423,38 @@ async fn screenshot_returns_an_image_through_the_daemon() {
     d.stop().await;
 }
 
+/// A stopped Jidr device's name or id never means the USB phone whose model
+/// it matches.
+#[tokio::test]
+async fn a_stopped_device_is_not_swapped_for_a_phone_of_the_same_model() {
+    let (_t, d, human, mcp) = setup(McpOptions::default()).await;
+    phone_adb(&d.studio.join("platform-tools"), phone_screen_png());
+    let created = human
+        .call("device.create", json!({ "name": "Pixel 8", "image": "35" }))
+        .await
+        .unwrap();
+    let id = created["id"].as_str().unwrap();
+
+    for device in ["Pixel 8", "pixel 8", id] {
+        for (tool, args) in [
+            ("tap", json!({ "device": device, "x": 1, "y": 1 })),
+            ("screenshot", json!({ "device": device })),
+            ("logcat_tail", json!({ "device": device })),
+        ] {
+            let e = mcp.err(tool, args).await;
+            assert_eq!(e["code"], "not_found", "{tool} {e}");
+            assert!(
+                e["message"].as_str().unwrap().contains("not running"),
+                "{tool} {e}"
+            );
+        }
+    }
+    // The phone is still reached by its serial.
+    mcp.ok("logcat_tail", json!({ "device": "R5CT1234ABC" }))
+        .await;
+    d.stop().await;
+}
+
 /// #143 regression: every command the device tools call exists in a daemon
 /// with the widgets provider, as `jidr daemon` runs it.
 #[tokio::test]

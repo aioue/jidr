@@ -823,6 +823,17 @@ fn parse<T: serde::de::DeserializeOwned>(args: Option<JsonObject>) -> JidrResult
     jidr_core::provider::parse_params(Value::Object(args.unwrap_or_default()))
 }
 
+/// Whether a Jidr device, running or not, has this name or id, by the
+/// daemon's own rule (`DeviceStore::find`). Such a selector never falls back
+/// to a phone or a simulator.
+async fn is_jidr_device(client: &Client, selector: &str) -> JidrResult<bool> {
+    let id = uuid::Uuid::parse_str(selector).ok();
+    let devices: Vec<Device> = client.call_as("device.list", json!({})).await?;
+    Ok(devices
+        .iter()
+        .any(|d| Some(d.id) == id || d.name.eq_ignore_ascii_case(selector)))
+}
+
 /// A Jidr error as a tool result the agent can read and act on.
 /// A `physical.*` refusal for a phone that exists but isn't ready
 /// (unauthorized, offline…): its message says what to do.
@@ -1697,6 +1708,11 @@ impl JidrMcp {
             Err(e) if e.code == ErrorCode::NotFound => e,
             Err(e) => return Err(e),
         };
+        // A stopped Jidr device keeps its name: its error, not a phone whose
+        // model happens to be that name.
+        if is_jidr_device(&on.client, selector).await? {
+            return Err(e);
+        }
         match on
             .client
             .call_as::<_, PhoneConnectInfo>("physical.connect_info", json!({ "device": selector }))
@@ -2063,7 +2079,10 @@ impl JidrMcp {
                 let a: LogcatArgs = parse(args)?;
                 let params = json!({ "device": a.device, "lines": a.lines.unwrap_or(200), "filter": a.filter });
                 let v = match client.call("logcat.dump", params.clone()).await {
-                    Err(e) if e.code == ErrorCode::NotFound => {
+                    Err(e)
+                        if e.code == ErrorCode::NotFound
+                            && !is_jidr_device(client, &a.device).await? =>
+                    {
                         match client.call("physical.logcat", params).await {
                             Ok(v) => v,
                             Err(pe) if phone_not_ready(&pe) => return Err(pe),
