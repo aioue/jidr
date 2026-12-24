@@ -124,6 +124,52 @@ fn a_local_shell_copies_raw_bytes_as_they_arrive() {
     }
 }
 
+/// A reader that goes away ends the command (it may never end by itself);
+/// only stderr's reader going away doesn't.
+#[test]
+fn a_local_shell_ends_with_the_reader_of_its_stdout() {
+    let (env, _, _) = rig(0);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    install_fake_fn(
+        &env.studio().join("platform-tools"),
+        "adb",
+        move |call, reply| match call.arg(1) {
+            "endless" => {
+                while Instant::now() < deadline && reply.wait(Duration::from_millis(20)) {
+                    reply.out("line\n");
+                }
+                9
+            }
+            "noisy" => {
+                reply.err("one\n");
+                reply.wait(Duration::from_millis(300));
+                reply.err("two\n");
+                reply.wait(Duration::from_millis(300));
+                reply.out("done\n");
+                3
+            }
+            _ => 0,
+        },
+    )
+    .unwrap();
+
+    let mut child = env.spawn(&["device", "shell", "Pixel", "endless"]);
+    let mut first = [0; 5];
+    let mut stdout = child.stdout.take().unwrap();
+    stdout.read_exact(&mut first).unwrap();
+    drop(stdout);
+    let o = child.wait_with_output().unwrap();
+    assert!(Instant::now() < deadline, "it ran on without a reader");
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(o.stderr.is_empty(), "{o:?}");
+
+    let mut child = env.spawn(&["device", "shell", "Pixel", "noisy"]);
+    drop(child.stderr.take());
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.stdout, b"done\n");
+    assert_eq!(o.status.code(), Some(1), "the command's failure is kept");
+}
+
 #[test]
 fn remote_adb_refuses_this_computers_device_and_an_unsaved_host() {
     let env = Env::new();

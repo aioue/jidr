@@ -340,13 +340,18 @@ async fn adb_shell_command(adb_path: &Path, serial: &str, command: &str) -> Jidr
         return Err(JidrError::unexpected("adb shell has no pipes"));
     };
     let (mut stdout, mut stderr) = (tokio::io::stdout(), tokio::io::stderr());
-    let copied = tokio::try_join!(
-        tokio::io::copy(&mut from_out, &mut stdout),
-        tokio::io::copy(&mut from_err, &mut stderr),
-    );
+    let copied = tokio::try_join!(tokio::io::copy(&mut from_out, &mut stdout), async {
+        if tokio::io::copy(&mut from_err, &mut stderr).await.is_err() {
+            // Nobody reads stderr any more: that loses no output, so the
+            // command goes on. adb would wait on a full pipe.
+            tokio::io::copy(&mut from_err, &mut tokio::io::sink()).await?;
+        }
+        Ok(())
+    });
     match copied {
         Ok(_) => {}
-        // Nobody reads any more (`| head`): end quietly, and adb with it.
+        // Nobody reads any more (`| head`), and the command may never end by
+        // itself: end quietly, and adb with it.
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
         Err(e) => return Err(JidrError::unexpected(format!("copying adb's output: {e}"))),
     }
