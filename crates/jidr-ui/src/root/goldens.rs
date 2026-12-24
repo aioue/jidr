@@ -54,6 +54,7 @@ fn sheet(
             root.verified_at = Some(fixtures::now());
         }
         Some(Outcome::Failed { .. }) => root.health = RootHealth::Failed,
+        Some(Outcome::NotStarted { .. }) => {}
     }
     if s.pending {
         infos[device].root_job = false;

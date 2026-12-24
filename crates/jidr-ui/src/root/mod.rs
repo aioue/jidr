@@ -48,6 +48,8 @@ struct Sheet {
 
 #[derive(Debug, Clone)]
 enum Outcome {
+    /// The device didn't start, so root setup never ran.
+    NotStarted { detail: String },
     Rooted {
         secs: u64,
         magisk: Option<String>,
@@ -211,17 +213,53 @@ fn full_root(ctx: &Rc<Ctx>, device: Uuid) {
     ctx.app.global::<RootUi>().set_open(true);
     start_tick();
     if first_boot {
-        if matches!(info.device.status, DeviceStatus::Stopped) {
-            b.call(
+        if needs_start(&info.device.status) {
+            // `run` follows the start job, so a boot that fails is heard of.
+            b.run(
                 "device.start",
                 json!({ "device": device }),
-                report(&ctx.app.as_weak(), ""),
+                |_| {},
+                move |r| {
+                    if let Err(e) = r {
+                        let _ = slint::invoke_from_event_loop(move || start_failed(device, e));
+                    }
+                },
             );
         }
         render(ctx);
         return;
     }
     run_set(ctx, &b, device);
+}
+
+/// Stopped, hibernated and crashed devices can all be started.
+fn needs_start(status: &DeviceStatus) -> bool {
+    !status.is_active()
+}
+
+/// The device the sheet was waiting for didn't start: say why, instead of
+/// waiting for a boot that won't come.
+fn start_failed(device: Uuid, e: JidrError) {
+    let Some(ctx) = crate::app::ctx() else { return };
+    let waiting = SHEET.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.device != Some(device) || !s.pending {
+            return false;
+        }
+        s.pending = false;
+        s.log.push(entry("e", &short_error(&e)));
+        s.outcome = Some(Outcome::NotStarted {
+            detail: e.message.clone(),
+        });
+        true
+    });
+    if !waiting {
+        return;
+    }
+    if !ctx.app.global::<RootUi>().get_open() {
+        toast(&ctx.app.as_weak(), e.message);
+    }
+    render(&ctx);
 }
 
 fn run_set(ctx: &Rc<Ctx>, b: &Bridge, device: Uuid) {
@@ -318,6 +356,8 @@ fn finished(device: Uuid, r: JidrResult<Value>) {
     });
     let open = ctx.app.global::<RootUi>().get_open();
     match &outcome {
+        // Only `start_failed` makes it: no root job ran.
+        Outcome::NotStarted { .. } => {}
         Outcome::Rooted { magisk, .. } => {
             FAILED.with(|f| f.borrow_mut().remove(&device));
             if !open {
@@ -484,6 +524,29 @@ fn sheet_vm(s: &Sheet, info: Option<&DeviceInfo>, now: Instant) -> SheetVm {
             };
             vm.grant_left = format!("{} s", 60u64.saturating_sub(since(s.grant_since)));
             vm.steps = rows(s.step, None, &steps::clock(since(s.step_started)));
+        }
+        Some(Outcome::NotStarted { detail }) => {
+            vm.state = RootSheetState::Failed;
+            vm.reason = tr!("the device didn't start");
+            vm.detail = detail.clone();
+            vm.steps = vec![
+                step(
+                    RootStep::FirstBoot,
+                    RootStepState::Failed,
+                    String::new(),
+                    String::new(),
+                ),
+                step(
+                    RootStep::All,
+                    RootStepState::Skipped,
+                    String::new(),
+                    String::new(),
+                ),
+            ];
+            vm.log = steps::log_tail(&s.log, 4)
+                .into_iter()
+                .map(log_line)
+                .collect();
         }
         Some(Outcome::Rooted { secs, magisk, uid }) => {
             vm.state = RootSheetState::Success;
@@ -927,6 +990,43 @@ mod tests {
             sheet_vm(&s, Some(&info), now).state,
             RootSheetState::Unverified
         );
+    }
+
+    /// Regression: the sheet started only a stopped device, and a start
+    /// that failed left it waiting for Android forever.
+    #[test]
+    fn a_failed_start_is_shown_in_the_waiting_sheet() {
+        for status in [
+            DeviceStatus::Stopped,
+            DeviceStatus::Hibernated,
+            DeviceStatus::Crashed {
+                reason: "gone".into(),
+                log: None,
+            },
+        ] {
+            assert!(needs_start(&status), "{status:?}");
+        }
+        assert!(!needs_start(&DeviceStatus::Booting));
+
+        crate::offscreen::init().unwrap();
+        crate::i18n::set(crate::i18n::Lang::En);
+        let tmp = tempfile::tempdir().unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        let _ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        let device = Uuid::from_u128(7);
+        SHEET.with(|s| {
+            *s.borrow_mut() = Sheet {
+                device: Some(device),
+                pending: true,
+                ..Sheet::default()
+            };
+        });
+        app.global::<RootUi>().set_open(true);
+        start_failed(device, JidrError::unexpected("the emulator exited"));
+        let ui = app.global::<RootUi>();
+        assert_eq!(ui.get_state(), RootSheetState::Failed);
+        assert_eq!(ui.get_detail(), "the emulator exited");
+        assert!(SHEET.with(|s| !s.borrow().pending));
     }
 
     #[test]
