@@ -236,6 +236,14 @@ export component Tip inherits Rectangle {
 
 export enum ButtonKind { secondary, primary, tertiary, destructive }
 
+/// The keys a focused `Button` doesn't use itself. The window's key scope
+/// isn't above its buttons, so they are handed to it here (app.slint).
+export global PageKeys {
+    in-out property <KeyEvent> event;
+    /// Counts the keys, so the same key twice is seen twice.
+    in-out property <int> count;
+}
+
 /// Button (`.btn`): md 30 px or sm 24 px, optional icon and kbd hint.
 export component Button inherits Rectangle {
     in property <string> text;
@@ -252,6 +260,8 @@ export component Button inherits Rectangle {
     callback clicked();
     accessible-role: button;
     accessible-label: icon-only ? root.tooltip : root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
     property <length> pad: small ? 8px : 12px;
     property <length> gap: small ? 6px : 8px;
     property <length> isz: small ? Theme.icon-sm : Theme.icon-md;
@@ -296,6 +306,35 @@ export component Button inherits Rectangle {
         x: Theme.rtl ? pad : parent.width - pad - self.width;
         text: kbd;
         tint: fg;
+    }
+    // Focus ring, outside the button (`border-focus-offset`).
+    Rectangle {
+        visible: scope.has-focus;
+        x: -(Theme.border-width-focus + Theme.border-focus-offset);
+        y: self.x;
+        width: parent.width - 2 * self.x;
+        height: parent.height - 2 * self.x;
+        border-radius: parent.border-radius - self.x;
+        border-width: Theme.border-width-focus;
+        border-color: Theme.focus-ring;
+    }
+    scope := FocusScope {
+        enabled: root.enabled;
+        // A click leaves the keyboard with the page or the player.
+        focus-on-click: false;
+        key-pressed(ev) => {
+            // Space presses; Return stays the page's own action.
+            if (ev.text == " ") {
+                if (!ev.repeat) { root.clicked(); }
+                return accept;
+            }
+            if (ev.text == Key.Tab || ev.text == Key.Backtab) {
+                return reject;
+            }
+            PageKeys.event = ev;
+            PageKeys.count += 1;
+            return accept;
+        }
     }
     ta := TouchArea {
         enabled: root.enabled;

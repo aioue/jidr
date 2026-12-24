@@ -474,8 +474,14 @@ mod tests {
             w.dispatch_event(Input::KeyPressed { text: text.clone() });
             w.dispatch_event(Input::KeyReleased { text });
         };
-        press(Key::Tab.into());
-        press(" ".into());
+        // The title bar's and sidebar's buttons come first in the Tab order.
+        for _ in 0..40 {
+            press(Key::Tab.into());
+            press(" ".into());
+            if t.state() == (false, 0) {
+                break;
+            }
+        }
         assert_eq!(t.state(), (false, 0));
         press(" ".into());
         assert_eq!(t.state(), (true, 1));

@@ -1377,6 +1377,88 @@ pub(crate) mod tests {
         assert_eq!(typed.as_deref(), Some("32.8954"));
     }
 
+    fn press(w: &slint::Window, key: impl Into<slint::SharedString>) {
+        let text = key.into();
+        slint::platform::update_timers_and_animations();
+        w.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        w.dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn click(w: &slint::Window, x: f32, y: f32) {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        w.dispatch_event(WindowEvent::PointerPressed { position, button });
+        w.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    /// Regression: no shared button could be reached or pressed from the
+    /// keyboard.
+    #[test]
+    fn tab_reaches_a_button_and_space_presses_it() {
+        crate::offscreen::init().unwrap();
+        let win = crate::SetupWindow::new().unwrap();
+        win.set_step(1);
+        win.show().unwrap();
+        crate::offscreen::render(win.window(), 760, 580).unwrap();
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        for (name, on) in [("next", 0), ("quit", 1), ("existing", 2)] {
+            let f = fired.clone();
+            let push = move || f.borrow_mut().push(name);
+            match on {
+                0 => win.on_next(push),
+                1 => win.on_quit(push),
+                _ => win.on_use_existing(push),
+            }
+        }
+        let w = win.window();
+        // A mouse click leaves the keyboard where it was: Space after it
+        // presses nothing. "Continue", at the end of the footer.
+        click(w, 700.0, 551.0);
+        press(w, " ");
+        assert_eq!(*fired.borrow(), ["next"]);
+        fired.borrow_mut().clear();
+
+        press(w, Key::Tab);
+        press(w, Key::Return);
+        assert!(fired.borrow().is_empty(), "Return isn't the button's");
+        press(w, " ");
+        assert_eq!(fired.borrow().len(), 1);
+    }
+
+    /// A focused button keeps only Space: Return and ⌘ shortcuts are still
+    /// the page's.
+    #[test]
+    fn a_focused_button_hands_the_other_keys_to_the_window() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::populated(crate::goldens::Variant::Dark).unwrap();
+        app.show().unwrap();
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        let fired = record_shortcuts(&app);
+        let opened = Rc::new(std::cell::Cell::new(0));
+        let o = opened.clone();
+        app.on_open_device(move |_| o.set(o.get() + 1));
+        let pressed = Rc::new(std::cell::Cell::new(false));
+        let p = pressed.clone();
+        app.on_stop_device(move |_| p.set(true));
+        // Tab until Space presses the selected (running) device's Stop.
+        let w = app.window();
+        for _ in 0..60 {
+            press(w, Key::Tab);
+            press(w, " ");
+            if pressed.get() {
+                break;
+            }
+        }
+        assert!(pressed.get(), "Tab reaches the page's buttons");
+        opened.set(0);
+        press_cmd(&app, "j");
+        slint::platform::update_timers_and_animations();
+        press(w, Key::Return);
+        assert_eq!(*fired.borrow(), ["panel"]);
+        assert_eq!(opened.get(), 1, "Return still opens the selected device");
+    }
+
     #[test]
     fn cmd_shortcuts_fire_from_the_window() {
         // Regression: shortcuts checked `modifiers.meta`, which is ⌃ on macOS,

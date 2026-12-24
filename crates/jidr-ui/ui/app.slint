@@ -12,7 +12,7 @@ import "../../../apps/jidr-gui/assets/fonts/NotoKufiArabic.ttf";
 import { Theme } from "theme.slint";
 import { Platform } from "platform.slint";
 import { Icons } from "icons.slint";
-import { T, Role, Tone, Toast } from "components/base.slint";
+import { T, Role, Tone, Toast, PageKeys } from "components/base.slint";
 import { TitleBar, Sidebar, MiniSidebar } from "shell.slint";
 import { DeviceDetail, FirstRunEmpty } from "launcher.slint";
 import { PhoneDetail, PhoneView, PullPathDialog } from "phones.slint";
@@ -276,6 +276,15 @@ export component AppWindow inherits Window {
     default-font-family: Theme.font-ui;
     default-font-size: Theme.type-body-size;
     forward-focus: keys;
+
+    /// A key pressed on a focused button that the button doesn't use.
+    property <int> button-keys: PageKeys.count;
+    changed button-keys => {
+        // Escape can close the sheet the button is on: take the keyboard
+        // back before it goes.
+        if (PageKeys.event.text == Key.Escape) { keys.focus(); }
+        keys.key-pressed(PageKeys.event);
+    }
 
     /// ⌃⌘F toggles player fullscreen. Slint swaps ⌘ and ⌃ on macOS
     /// (⌘ is `control`, ⌃ is `meta`), so the chord is both, either way.
