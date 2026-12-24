@@ -495,20 +495,27 @@ jobs:
     # per API level. The emulator job is sharded (its checks carry a shard
     # suffix), so these report the result of all of its shards under the
     # required names. A matrix job's result covers every shard and API, so a
-    # failure anywhere fails all three. Skipped emulator tests (docs-only
-    # changes) pass.
+    # failure anywhere fails all three. Skipped emulator tests pass only for
+    # docs-only changes. The tests are also skipped when `changes` fails, so
+    # the gate needs that job too and passes a skip only when it says so.
     name: emulator tests (Linux KVM, API ${{ matrix.api }})
-    needs: emulator
+    needs: [changes, emulator]
     if: always()
     runs-on: ubuntu-latest
     strategy:
       matrix:
         api: [30, 33, 35, "37.0"]
     steps:
-      - name: Emulator shards passed or were skipped
+      - name: Emulator shards passed, or the change needs none
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          EMULATOR: ${{ needs.emulator.result }}
         run: |
-          echo "emulator shards: ${{ needs.emulator.result }}"
-          case "${{ needs.emulator.result }}" in
-            success|skipped) exit 0 ;;
+          echo "changed paths: $CHANGES (code=$CODE), emulator shards: $EMULATOR"
+          [ "$CHANGES" = success ] || exit 1
+          case "$EMULATOR" in
+            success) exit 0 ;;
+            skipped) [ "$CODE" = false ] ;;
             *) exit 1 ;;
           esac
