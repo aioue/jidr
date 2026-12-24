@@ -384,6 +384,11 @@ async fn accept(
     handshake: OwnedSemaphorePermit,
     unpaired: Arc<Semaphore>,
 ) {
+    // A client that vanished without closing is noticed, so that what its
+    // connection holds (leases) starts to run out.
+    if let Err(e) = jidr_tls::keep_alive(&tcp) {
+        tracing::warn!(%peer, "no TCP keepalive on a TLS connection: {e}");
+    }
     let timeout = daemon.tls.limits.handshake_timeout;
     let tls = tokio::time::timeout(timeout, acceptor.accept(tcp)).await;
     drop(handshake);

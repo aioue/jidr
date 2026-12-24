@@ -82,6 +82,8 @@ rustix = { version = "1.1", features = ["net", "process", "pty", "termios"] }
 notify = "8.2"
 # Process control on Windows only (D54): alive, tree, terminate, memory.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+# TCP keepalive on the TLS transport's sockets (D57); tokio already locks it. `all` for the probe count.
+socket2 = { version = "0.6", features = ["all"] }
 
 # gRPC
 tonic = "0.14.6"

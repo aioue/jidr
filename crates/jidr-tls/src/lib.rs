@@ -16,9 +16,11 @@
 //! secret.
 
 mod config;
+mod keepalive;
 mod keys;
 mod token;
 
 pub use config::{ALPN, client_config, is_pin_mismatch, peer_pin, server_config};
+pub use keepalive::keep_alive;
 pub use keys::{KeyPair, Pin, create_private_dir};
 pub use token::{PairToken, secret_matches};
