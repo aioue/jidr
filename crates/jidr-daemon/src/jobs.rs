@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -17,6 +17,30 @@ use uuid::Uuid;
 
 /// Finished jobs kept for `jobs.get` / `jobs.list`.
 const KEEP_FINISHED: usize = 200;
+
+/// The shortest time between two `job.progress` events of one download: a
+/// download reports every chunk, and four a second is smooth enough to read.
+const DOWNLOAD_EVENT_EVERY: Duration = Duration::from_millis(250);
+
+/// Which of a job's download reports go out as events.
+#[derive(Debug, Default)]
+pub(crate) struct DownloadEvents(Mutex<Option<(Instant, String)>>);
+
+impl DownloadEvents {
+    /// Always a download's first report (its message is new) and its last
+    /// (all bytes are there).
+    pub(crate) fn due(&self, message: &str, done: u64, total: u64, now: Instant) -> bool {
+        let mut last = lock(&self.0);
+        let due = (total > 0 && done >= total)
+            || last.as_ref().is_none_or(|(at, was)| {
+                was != message || now.duration_since(*at) >= DOWNLOAD_EVENT_EVERY
+            });
+        if due {
+            *last = Some((now, message.to_string()));
+        }
+        due
+    }
+}
 
 #[derive(Debug)]
 struct Entry {
@@ -277,6 +301,24 @@ pub async fn run_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_events_are_throttled_but_keep_the_first_and_last() {
+        let events = DownloadEvents::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(events.due("Downloading a", 1, 100, at(0)), "the first");
+        assert!(!events.due("Downloading a", 2, 100, at(10)));
+        assert!(!events.due("Downloading a", 3, 100, at(249)));
+        assert!(events.due("Downloading a", 4, 100, at(250)));
+        assert!(events.due("Downloading a", 100, 100, at(260)), "the last");
+        assert!(
+            events.due("Downloading b", 1, 100, at(261)),
+            "another first"
+        );
+        assert!(events.due("Downloading c", 1, 0, at(262)));
+        assert!(!events.due("Downloading c", 2, 0, at(263)), "size unknown");
+    }
 
     #[tokio::test]
     async fn lifecycle_and_wait() {

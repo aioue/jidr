@@ -622,8 +622,13 @@ impl Daemon {
                 );
             });
             let (jobs, events) = (self.jobs.clone(), daemon.clone());
+            let due = crate::jobs::DownloadEvents::default();
             let bytes: BytesFn = Arc::new(move |fraction, message, done, total| {
+                // The job itself always has the latest numbers.
                 jobs.progress_bytes(job, fraction, message, done, total);
+                if !due.due(message, done, total, std::time::Instant::now()) {
+                    return;
+                }
                 events.emit(
                     "job.progress",
                     json!({

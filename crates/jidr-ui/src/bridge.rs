@@ -410,6 +410,9 @@ impl Bridge {
                 }
                 true
             }
+            // It updates its job's row (`app::job_progress`): a reload a
+            // tick would ask the daemon, and adb, for everything again.
+            "job.progress" => false,
             t => {
                 t.starts_with("device.")
                     || t.starts_with("job.")
@@ -917,6 +920,25 @@ fn apply_details(info: &mut DeviceInfo, det: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_progress_does_not_reload() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let bridge = Bridge::new(HostKey::Local, rt.handle().clone());
+        let mut cache = Cache::default();
+        let mut reloads = |topic: &str| {
+            let ev = jidr_core::rpc::Event {
+                topic: topic.into(),
+                data: json!({}),
+            };
+            bridge.note(&ev, &mut cache)
+        };
+        assert!(!reloads("job.progress"));
+        assert!(reloads("job.started"));
+        assert!(reloads("job.finished"));
+    }
 
     #[test]
     fn details_fill_screen_and_hardware() {
