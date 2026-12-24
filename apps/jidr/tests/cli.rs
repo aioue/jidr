@@ -5,6 +5,46 @@ mod common;
 
 use common::Env;
 
+/// Regression: `-n` was dropped with `-f`, on a device and on a phone.
+#[test]
+fn logcat_follow_passes_the_number_of_lines() {
+    let e = Env::new();
+    e.ok(&["device", "create", "P", "--image", "35"]);
+    e.ok(&["device", "start", "P"]);
+    let (tx, calls) = std::sync::mpsc::channel();
+    jidr_testkit::install_fake_fn(
+        &e.studio().join("platform-tools"),
+        "adb",
+        move |call, reply| {
+            match call.arg(0) {
+                "devices" => {
+                    reply.out("List of devices attached\nPHONE1 device usb:1-1 model:Pixel_8\n\n")
+                }
+                "logcat" => {
+                    let _ = tx.send(call.line());
+                }
+                _ => {}
+            }
+            0
+        },
+    )
+    .unwrap();
+    for args in [
+        &["logcat", "P", "-f", "-n", "3"][..],
+        &["phone", "logcat", "PHONE1", "-f", "-n", "3"],
+    ] {
+        let mut child = e.spawn_quiet(args);
+        let line = calls.recv_timeout(std::time::Duration::from_secs(20));
+        let _ = child.kill();
+        let _ = child.wait();
+        let line = line.unwrap();
+        assert!(
+            line.ends_with("logcat -v threadtime -T 3"),
+            "{args:?}: {line}"
+        );
+    }
+}
+
 #[test]
 fn device_lifecycle_json() {
     let e = Env::new();
