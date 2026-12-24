@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cli::PhoneCmd;
 use crate::output::{self, Out};
-use crate::{exec, record, term};
+use crate::{exec, log_events, record, term};
 
 pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
     match cmd {
@@ -108,7 +108,7 @@ pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
             follow: true,
         } => {
             let _ = lines;
-            let mut rx = c.events();
+            let mut rx = log_events(c);
             c.call(
                 "logcat.follow",
                 json!({ "device": phone, "filter": filter }),
@@ -118,15 +118,15 @@ pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => break,
                     ev = rx.recv() => match ev {
-                        Ok(ev) if ev.topic == "logcat" => {
+                        Some(ev) if ev.topic == "logcat" => {
                             if out.json {
                                 println!("{}", json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }));
                             } else {
                                 println!("{}", ev.data["line"].as_str().unwrap_or_default());
                             }
                         }
-                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(_) => break,
+                        Some(_) => {}
+                        None => break,
                     }
                 }
             }

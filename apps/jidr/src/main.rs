@@ -374,6 +374,29 @@ async fn exec(client: &Client, out: Out, method: &str, params: Value) -> JidrRes
     result
 }
 
+/// The events of a connection that follows a log. The client keeps the last
+/// 1024 for a receiver and drops older ones, so while stdout is slow to take
+/// lines (a pager, a busy pipe) they are collected here instead.
+fn log_events(c: &Client) -> tokio::sync::mpsc::UnboundedReceiver<jidr_core::rpc::Event> {
+    use tokio::sync::broadcast::error::RecvError;
+    let mut events = c.events();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(ev) => {
+                    if tx.send(ev).is_err() {
+                        break;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+    rx
+}
+
 /// A `record` command (`media.record`, `physical.record`, `simulator.record`):
 /// starts it, stops it on Ctrl-C and returns the finished job's result, with
 /// the recording on this machine (fetched first when the host is remote).
@@ -1392,7 +1415,7 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                 let v = exec(c, out, "logcat.clear", json!({ "device": device })).await?;
                 out.ok(&v, |_| String::new());
             } else if follow {
-                let mut rx = c.events();
+                let mut rx = log_events(c);
                 c.call(
                     "logcat.follow",
                     json!({ "device": device, "filter": filter }),
@@ -1402,15 +1425,15 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                     tokio::select! {
                         _ = tokio::signal::ctrl_c() => break,
                         ev = rx.recv() => match ev {
-                            Ok(ev) if ev.topic == "logcat" => {
+                            Some(ev) if ev.topic == "logcat" => {
                                 if out.json {
                                     println!("{}", json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }));
                                 } else {
                                     println!("{}", ev.data["line"].as_str().unwrap_or_default());
                                 }
                             }
-                            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                            Err(_) => break,
+                            Some(_) => {}
+                            None => break,
                         }
                     }
                 }

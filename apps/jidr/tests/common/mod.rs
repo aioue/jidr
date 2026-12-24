@@ -91,6 +91,25 @@ impl Env {
         self.command(args).output().unwrap()
     }
 
+    /// Starts `jidr <args>` with its output piped, for a test that reads it
+    /// while the command still runs.
+    pub fn spawn(&self, args: &[&str]) -> std::process::Child {
+        let c = self.command(args);
+        let mut std = std::process::Command::new(c.get_program());
+        std.args(c.get_args());
+        for (k, v) in c.get_envs() {
+            match v {
+                Some(v) => std.env(k, v),
+                None => std.env_remove(k),
+            };
+        }
+        std.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
     fn parse(args: &[&str], o: &std::process::Output) -> (i32, Value) {
         let stdout = String::from_utf8_lossy(&o.stdout);
         let v: Value = serde_json::from_str(stdout.lines().last().unwrap_or("null"))

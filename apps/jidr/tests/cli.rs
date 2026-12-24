@@ -5,6 +5,40 @@ mod common;
 
 use common::Env;
 
+/// Regression: `logcat -f` dropped lines while its reader was slow.
+#[test]
+fn logcat_follow_loses_no_line_to_a_slow_reader() {
+    use std::io::BufRead;
+    const LINES: usize = 20_000;
+    let e = Env::new();
+    e.ok(&["device", "create", "P", "--image", "35"]);
+    e.ok(&["device", "start", "P"]);
+    jidr_testkit::install_fake_fn(&e.studio().join("platform-tools"), "adb", |call, reply| {
+        if call.arg(0) == "logcat" {
+            let text: String = (1..=LINES).map(|n| format!("line {n}\n")).collect();
+            reply.out(text);
+            reply.wait(std::time::Duration::from_secs(30));
+        }
+        0
+    })
+    .unwrap();
+    let mut child = e.spawn(&["logcat", "P", "-f"]);
+    let stdout = child.stdout.take().unwrap();
+    // The pipe fills up, and jidr waits for its reader.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let mut seen = 0;
+    for line in std::io::BufReader::new(stdout).lines() {
+        seen += 1;
+        assert_eq!(line.unwrap(), format!("line {seen}"));
+        if seen == LINES {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(seen, LINES);
+}
+
 #[test]
 fn device_lifecycle_json() {
     let e = Env::new();
