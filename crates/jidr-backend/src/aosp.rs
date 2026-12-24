@@ -29,6 +29,17 @@ use crate::{
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long a graceful shutdown (which saves the quick-boot snapshot) may take.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a gRPC call made while stopping may take to answer. A frozen
+/// emulator still accepts connections and never answers (D9,
+/// `Unresponsive`), and the kill that ends it only comes after these calls.
+/// Longer than the heartbeat's 5 s, for a busy host.
+const GRPC_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one "has it booted" call may take: cancel and the boot timeout
+/// are only checked between calls.
+const BOOT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long writing a snapshot may take once the emulator has answered:
+/// generous, as it writes all of guest RAM to a possibly slow disk.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(300);
 /// The snapshot the emulator loads on a quick boot.
 const QUICK_BOOT_SNAPSHOT: &str = "default_boot";
 
@@ -511,16 +522,17 @@ impl AospBackend {
         // 3. Boot completed: the emulator's own flag and the guest property.
         loop {
             check("booting")?;
-            let booted = match controller.get_status(()).await {
-                Ok(s) => s.get_ref().booted,
+            let booted = match timeout(BOOT_PROBE_TIMEOUT, controller.get_status(())).await {
+                Err(_) => false,
+                Ok(Ok(s)) => s.get_ref().booted,
                 // A wrong token never fixes itself: fail now, not at the timeout.
-                Err(s)
+                Ok(Err(s))
                     if s.code() == tonic::Code::Unauthenticated
                         || s.code() == tonic::Code::PermissionDenied =>
                 {
                     return Err(grpc::status_error("emulator rejected the gRPC token", s));
                 }
-                Err(_) => false,
+                Ok(Err(_)) => false,
             };
             if booted && adb.getprop("sys.boot_completed").await.ok().as_deref() == Some("1") {
                 break;
@@ -611,15 +623,7 @@ impl Backend for AospBackend {
         // children of its own: the stop isn't done until all of them are gone.
         // Record them before the shutdown request, since any may exit early.
         let tree = self.instance_tree(instance).await;
-        let graceful = match grpc::connect(instance).await {
-            Ok((mut c, _)) => c
-                .set_vm_state(VmRunState {
-                    state: RunState::Shutdown as i32,
-                })
-                .await
-                .is_ok(),
-            Err(_) => false,
-        };
+        let graceful = set_vm_state(instance, RunState::Shutdown).await;
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
         let exited = graceful
             && self.wait_exit(instance, SHUTDOWN_TIMEOUT).await
@@ -684,15 +688,24 @@ impl Backend for AospBackend {
         name: &str,
         _avd_dir: &Path,
     ) -> JidrResult<()> {
-        let (_, mut snaps) = grpc::connect(instance).await?;
-        let r = snaps
-            .save_snapshot(jidr_proto::control::SnapshotPackage {
+        let (mut controller, mut snaps) = grpc::connect(instance).await?;
+        // A save takes long enough that a frozen emulator would only be found
+        // out minutes later: ask it something quick first.
+        timeout(GRPC_CALL_TIMEOUT, controller.get_status(()))
+            .await
+            .map_err(|_| no_answer("getStatus"))?
+            .map_err(|s| grpc::status_error("getStatus", s))?;
+        let r = timeout(
+            SNAPSHOT_TIMEOUT,
+            snaps.save_snapshot(jidr_proto::control::SnapshotPackage {
                 snapshot_id: name.to_string(),
                 ..Default::default()
-            })
-            .await
-            .map_err(|s| grpc::status_error("SaveSnapshot", s))?
-            .into_inner();
+            }),
+        )
+        .await
+        .map_err(|_| no_answer("SaveSnapshot"))?
+        .map_err(|s| grpc::status_error("SaveSnapshot", s))?
+        .into_inner();
         if !r.success {
             return Err(JidrError::sdk(format!(
                 "saving snapshot {name}: {}",
@@ -703,13 +716,7 @@ impl Backend for AospBackend {
     }
 
     async fn stop_without_save(&self, instance: &InstanceInfo) -> JidrResult<()> {
-        if let Ok((mut c, _)) = grpc::connect(instance).await {
-            let _ = c
-                .set_vm_state(VmRunState {
-                    state: RunState::Paused as i32,
-                })
-                .await;
-        }
+        set_vm_state(instance, RunState::Paused).await;
         // QEMU before its launcher: killing only the launcher would orphan it.
         let tree = self.instance_tree(instance).await;
         kill_all(instance.pid, &tree).await;
@@ -891,6 +898,24 @@ async fn process_tree(pid: u32) -> Vec<u32> {
     tokio::task::spawn_blocking(move || process::tree(pid))
         .await
         .unwrap_or_else(|_| vec![pid])
+}
+
+/// Asks the emulator to change the VM's state; false when it refused or
+/// didn't answer in time.
+async fn set_vm_state(instance: &InstanceInfo, state: RunState) -> bool {
+    let attempt = async {
+        let (mut c, _) = grpc::connect(instance).await.ok()?;
+        c.set_vm_state(VmRunState {
+            state: state as i32,
+        })
+        .await
+        .ok()
+    };
+    matches!(timeout(GRPC_CALL_TIMEOUT, attempt).await, Ok(Some(_)))
+}
+
+fn no_answer(what: &str) -> JidrError {
+    JidrError::sdk(format!("{what}: the emulator didn't answer"))
 }
 
 /// Kills `pid`'s children, then `pid`.
@@ -1188,6 +1213,65 @@ mod tests {
         assert!(!process_alive(instance.pid).await);
         assert!(!process_alive(launcher).await);
         assert!(backend.exit_watch(instance.pid).is_none());
+    }
+
+    /// The port of a gRPC server that accepts and never answers, as a
+    /// frozen emulator's does (`kill -STOP`).
+    fn frozen_port() -> (std::net::TcpListener, u16) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    /// A hung emulator is still ended: the gRPC calls before the kill are
+    /// bounded.
+    #[tokio::test]
+    async fn stopping_a_frozen_emulator_goes_on_to_the_kill() {
+        for save in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let backend = AospBackend::new();
+            let (mut instance, launcher) =
+                launcher_and_qemu(&backend, dir.path(), json!({ "sleep_ms": 30_000 }));
+            let (_grpc, grpc_port) = frozen_port();
+            let (_console, console_port) = frozen_port();
+            instance.grpc_port = grpc_port;
+            instance.console_port = console_port;
+
+            let stop = async {
+                if save {
+                    backend.stop(&instance).await
+                } else {
+                    backend.stop_without_save(&instance).await
+                }
+            };
+            timeout(Duration::from_secs(60), stop)
+                .await
+                .expect("stop waited for the frozen emulator")
+                .unwrap();
+            assert!(!process_alive(instance.pid).await);
+            end(launcher).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn saving_a_frozen_emulator_fails_instead_of_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = AospBackend::new();
+        let (mut instance, launcher) =
+            launcher_and_qemu(&backend, dir.path(), json!({ "sleep_ms": 30_000 }));
+        let (_grpc, grpc_port) = frozen_port();
+        instance.grpc_port = grpc_port;
+
+        let e = timeout(
+            Duration::from_secs(60),
+            backend.save_snapshot(&instance, "s", dir.path()),
+        )
+        .await
+        .expect("the save waited for the frozen emulator")
+        .unwrap_err();
+        assert!(e.message.contains("didn't answer"), "{e}");
+        end(instance.pid).await;
+        end(launcher).await;
     }
 
     #[test]

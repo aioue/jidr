@@ -30,6 +30,8 @@ struct FakeState {
     next: u16,
     running: HashMap<u32, String>,
     crashes: HashMap<u32, Arc<Notify>>,
+    /// Instances that crash as [`CrashKind::Unresponsive`].
+    hung: Vec<u32>,
     launches: Vec<(String, LaunchOptions)>,
     specs: Vec<LaunchSpec>,
     fail_next: Option<JidrError>,
@@ -96,6 +98,15 @@ impl FakeBackend {
     pub fn crash(&self, pid: u32) {
         let mut s = self.lock();
         s.running.remove(&pid);
+        if let Some(n) = s.crashes.get(&pid) {
+            n.notify_one();
+        }
+    }
+
+    /// Simulates the emulator `pid` no longer answering: its process stays.
+    pub fn hang(&self, pid: u32) {
+        let mut s = self.lock();
+        s.hung.push(pid);
         if let Some(n) = s.crashes.get(&pid) {
             n.notify_one();
         }
@@ -443,7 +454,11 @@ impl Backend for FakeBackend {
         CrashReport {
             avd: instance.avd.clone(),
             pid: instance.pid,
-            kind: CrashKind::Exited,
+            kind: if self.lock().hung.contains(&instance.pid) {
+                CrashKind::Unresponsive
+            } else {
+                CrashKind::Exited
+            },
             reason: "fake crash".into(),
             exit_code: Some(139),
             at: Utc::now(),

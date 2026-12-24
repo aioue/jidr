@@ -237,6 +237,29 @@ async fn crash_is_reported_not_restarted() {
     h.stop().await;
 }
 
+/// An emulator that stopped answering is ended without asking it to shut
+/// down, which it couldn't.
+#[tokio::test]
+async fn a_hung_emulator_is_ended_without_a_save() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "Hung", "image": "35" }))
+        .await;
+    let d = c.run("device.start", json!({ "device": "Hung" })).await;
+    h.backend.hang(d["runtime"]["pid"].as_u64().unwrap() as u32);
+    let mut state = json!(null);
+    for _ in 0..100 {
+        state = c.ok("device.list", json!({})).await[0]["status"].clone();
+        if state["state"] == "crashed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(state["state"], "crashed", "{state}");
+    assert_eq!(h.backend.unsaved_stops().len(), 1);
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn endpoint_is_private_and_single_instance() {
     let h = Harness::start().await;

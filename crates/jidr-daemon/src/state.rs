@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use jidr_adb::Adb;
-use jidr_backend::{Backend, BootStage, InstanceInfo, LaunchOptions, LaunchSpec};
+use jidr_backend::{Backend, BootStage, CrashKind, InstanceInfo, LaunchOptions, LaunchSpec};
 use jidr_core::provider::{CallCtx, CommandProvider, DaemonContext, DeviceUpdate};
 use jidr_core::{
     Cancel, ConnectInfo, Device, DeviceStatus, JidrError, JidrPaths, JidrResult, RootMode, Settings,
@@ -408,8 +408,12 @@ impl State {
             lock(&me.instances).remove(&id);
             lock(&me.watchers).remove(&id);
             me.finish_footprint(id);
-            // Releases ports; the process is already gone.
-            let _ = me.backend.stop(&info).await;
+            // Releases ports. A process that exited is gone already; a hung
+            // one is ended without asking it to shut down and save.
+            let _ = match report.kind {
+                CrashKind::Exited => me.backend.stop(&info).await,
+                CrashKind::Unresponsive => me.backend.stop_without_save(&info).await,
+            };
             me.set_status(
                 id,
                 DeviceStatus::Crashed {
