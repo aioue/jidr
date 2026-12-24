@@ -120,6 +120,8 @@ pub fn sync(ctx: &Rc<Ctx>) {
             .is_some_and(|(h, _)| crate::app::screen_here(h));
         selected(ctx)
             .filter(|p| here && st.phone_open && p.state == PhoneState::Ready)
+            // Nor while nobody can see it: it costs the phone's battery.
+            .filter(|_| !crate::preview::hidden())
             .map(|p| p.serial)
     };
     let recording = SCREEN.with(|s| {

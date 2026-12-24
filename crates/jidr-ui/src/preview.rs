@@ -166,6 +166,12 @@ fn on_event(ctx: &Rc<Ctx>, event: Event) {
     }
 }
 
+/// Whether the main window can't be seen, so a screen loop has nobody to
+/// draw for.
+pub(crate) fn hidden() -> bool {
+    PREVIEW.with_borrow(|p| p.covered || p.minimised)
+}
+
 /// Follows whether the main window can be seen. macOS and X11 say when it is
 /// covered, hidden or minimised; Windows says minimised only. Wayland says
 /// neither.
@@ -195,6 +201,9 @@ fn seen(ctx: &Rc<Ctx>, covered: Option<bool>, minimised: bool) {
     });
     if changed {
         sync(ctx);
+        // The phone's and the simulator's screen loops stop and go on too.
+        crate::phones::sync(ctx);
+        crate::simulators::sync(ctx);
     }
 }
 
@@ -415,6 +424,41 @@ mod tests {
         assert_eq!(t.fake.open.get(), 0);
         seen(&t.ctx, None, false);
         seen_again(5);
+    }
+
+    #[test]
+    fn phone_and_simulator_screens_stop_while_the_window_is_out_of_sight() {
+        let t = Setup::new();
+        let serial = crate::fixtures::phones()[0].serial.clone();
+        let sim = crate::fixtures::sims()
+            .into_iter()
+            .find(|s| s.state == jidr_core::SimState::Booted)
+            .unwrap();
+        {
+            let mut st = t.ctx.state.borrow_mut();
+            st.data.get_mut(&HostKey::Local).unwrap().sims = vec![sim.clone()];
+            st.selected_phone = Some((HostKey::Local, serial.clone()));
+            st.phone_open = true;
+            st.selected_sim = Some((HostKey::Local, sim.udid.clone()));
+            st.sim_open = true;
+        }
+        let both = || (crate::phones::following(), crate::simulators::following());
+        let on = (Some(serial), Some(sim.udid));
+        crate::phones::sync(&t.ctx);
+        crate::simulators::sync(&t.ctx);
+        assert_eq!(both(), on);
+        seen(&t.ctx, Some(true), false);
+        assert_eq!(both(), (None, None), "covered");
+        // Fresh data while covered doesn't start them again.
+        crate::phones::sync(&t.ctx);
+        crate::simulators::sync(&t.ctx);
+        assert_eq!(both(), (None, None));
+        seen(&t.ctx, Some(false), false);
+        assert_eq!(both(), on);
+        seen(&t.ctx, None, true);
+        assert_eq!(both(), (None, None), "minimised");
+        seen(&t.ctx, None, false);
+        assert_eq!(both(), on);
     }
 
     #[test]
