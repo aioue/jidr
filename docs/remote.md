@@ -253,7 +253,7 @@ A removed client's next command fails with "this client's key is not paired with
 
 ### What a paired client may do
 
-Exactly what an `ssh` client with the `authorized_keys` line above may do. Its connection is remote: paths are confined to the server's transfers folder (unless the server's `remote_paths` is `trusted`), and `daemon.shutdown`, the remote-path settings and every `server.*` command are refused, so a client can't pair others, list or remove clients, or move the listener. Those need the server itself. The same caveat applies: [confinement is not a boundary](#confinement-is-not-a-boundary-on-a-mac-server-with-xcode) on a Mac server with Xcode, so pair only machines you would let run code as the server's user.
+Exactly what an `ssh` client with the `authorized_keys` line above may do. Its connection is remote: paths are confined to the server's transfers folder (unless the server's `remote_paths` is `trusted`), and `daemon.shutdown`, the remote-path settings and every `server.*` command are refused, so a client can't pair others, list or remove clients, or move the listener. Those need the server itself. So does the server's webcam: `camera.set` with `webcam0` or `webcam1` is refused on every remote connection, `ssh` included. To give a device the webcam, run `jidr call camera.set '{"device":"Pixel","back":"webcam0"}'` on the server; the device keeps it from its next start. The same caveat applies: [confinement is not a boundary](#confinement-is-not-a-boundary-on-a-mac-server-with-xcode) on a Mac server with Xcode, so pair only machines you would let run code as the server's user.
 
 ### Threat model, in short
 
