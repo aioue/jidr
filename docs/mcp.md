@@ -133,7 +133,7 @@ The result is the lease's, with `host` and `device_ref`, plus `placed: {host, fr
 
 By default an agent can read, interact, start and stop. Commands flagged destructive (`device.delete`, `device.reset`, …) are refused unless:
 
-- the device is **agent-owned**: devices an agent creates through `command_run device.create` are agent-owned automatically, and the user can mark one with `jidr device edit <name> --agent-owned true` (an agent can't: `device.edit` with `agent_owned` is refused without `--allow-destructive`); or
+- the device is **agent-owned**: devices an agent creates through `command_run device.create` are agent-owned automatically, and the user can mark one with `jidr device edit <name> --agent-owned true` (an agent can't: `device.edit` with `agent_owned` is refused without `--allow-destructive`). The command then runs on the device that was checked, even if another one takes its name meanwhile; or
 - the server runs as `jidr mcp --allow-destructive`.
 
 `server.*` commands (the TLS listener and pairing of a server, D57) are refused without `--allow-destructive`, agent-owned device or not, so an agent can't open the listener or mint pairing tokens. So is `physical.shell`: a phone is never agent-owned, even when an agent's device has the same name as the phone's model.

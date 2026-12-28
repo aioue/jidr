@@ -933,6 +933,99 @@ mod remote_hosts {
         d.stop().await;
     }
 
+    /// Provides `wipe.with {device, path}`, which is destructive and says which
+    /// device it ran on.
+    struct WipeProvider;
+
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct WipeParams {
+        device: String,
+        #[serde(rename = "path")]
+        _path: std::path::PathBuf,
+    }
+
+    #[async_trait::async_trait]
+    impl jidr_core::provider::CommandProvider for WipeProvider {
+        fn name(&self) -> &str {
+            "wipe"
+        }
+        fn commands(&self) -> Vec<jidr_core::provider::CommandSpec> {
+            vec![
+                jidr_core::provider::CommandSpec::new::<WipeParams>("wipe.with", "Wipe a device")
+                    .destructive()
+                    .path_in("path"),
+            ]
+        }
+        async fn call(
+            &self,
+            ctx: &jidr_core::provider::CallCtx,
+            _: &str,
+            params: serde_json::Value,
+        ) -> jidr_core::JidrResult<serde_json::Value> {
+            let p: WipeParams = serde_json::from_value(params).unwrap();
+            Ok(json!({ "wiped": ctx.daemon.device(&p.device).await?.id }))
+        }
+    }
+
+    /// Regression: the owner was checked by name and the command then ran by
+    /// name, so renaming devices during the upload moved it to another device.
+    #[tokio::test]
+    async fn a_destructive_command_runs_on_the_device_that_was_checked() {
+        let tmp = jidr_testkit::short_tempdir().unwrap();
+        let d = TestDaemon::start_with_providers(tmp.path(), vec![Arc::new(WipeProvider)])
+            .await
+            .unwrap();
+        let human = Client::connect(&d.paths.endpoint(), "test").await.unwrap();
+        let mut ids = Vec::new();
+        for (name, agent_owned) in [("Mine", true), ("Users", false)] {
+            let made = human
+                .call(
+                    "device.create",
+                    json!({ "name": name, "image": "35", "agent_owned": agent_owned }),
+                )
+                .await
+                .unwrap();
+            ids.push(made["id"].clone());
+        }
+        let mcp = remote_mcp(tmp.path(), &d).await;
+        let file = tmp.path().join("in.bin");
+        std::fs::write(&file, vec![3u8; 16 << 20]).unwrap();
+
+        let swap = async {
+            loop {
+                let held = human.call("transfer.list", json!({})).await.unwrap();
+                if held["uploads"] != json!([]) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            for (from, to) in [("Mine", "Old"), ("Users", "Mine")] {
+                human
+                    .call("device.edit", json!({ "device": from, "name": to }))
+                    .await
+                    .unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::join!(
+                mcp.ok(
+                    "command_run",
+                    json!({ "command": "wipe.with", "params": { "device": "Mine", "path": file } }),
+                ),
+                swap
+            )
+        })
+        .await
+        .expect("the call ends");
+        assert_eq!(
+            result["wiped"], ids[0],
+            "ran on the user's device: {result}"
+        );
+        drop(mcp);
+        d.stop().await;
+    }
+
     /// A pool lease taken through MCP is moved to the new connection after the
     /// `ssh` dies, so it doesn't run into the grace period.
     #[tokio::test]

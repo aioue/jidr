@@ -1730,11 +1730,14 @@ impl JidrMcp {
     /// listener and pairing, D57) and destructive `physical.*` commands (a
     /// phone is never agent-owned) always need `--allow-destructive`. So does
     /// changing who owns a device, or an agent could lift the policy itself.
+    ///
+    /// Puts the id of the agent-owned device it found in `params.device`: by
+    /// the time the command runs, another device may have the name.
     async fn check_policy(
         &self,
         client: &Client,
         spec: &CommandSpec,
-        params: &Value,
+        params: &mut Value,
     ) -> JidrResult<()> {
         let server = spec.id.starts_with("server.");
         let ownership =
@@ -1771,11 +1774,18 @@ impl JidrMcp {
                 client
                     .call("simulator.details", json!({ "device": sel }))
                     .await
-                    .is_ok_and(|s| s["agent_owned"] == true)
+                    .ok()
+                    .filter(|s| s["agent_owned"] == true)
+                    .map(|s| s["udid"].clone())
             } else {
-                Self::device(client, sel).await.is_ok_and(|d| d.agent_owned)
+                Self::device(client, sel)
+                    .await
+                    .ok()
+                    .filter(|d| d.agent_owned)
+                    .map(|d| json!(d.id))
             };
-            if owned {
+            if let Some(id) = owned {
+                params["device"] = id;
                 return Ok(());
             }
         }
@@ -1819,7 +1829,7 @@ impl JidrMcp {
         {
             o.entry("agent_owned").or_insert(json!(true));
         }
-        self.check_policy(client, spec, &params).await?;
+        self.check_policy(client, spec, &mut params).await?;
         // On a remote host `in` files go up first and `out` files come down
         // after (D53); on a local connection `prepared` is `params` as given.
         let prepared = client.prepare_files(&spec.id, params).await?;
