@@ -52,9 +52,9 @@ fn not_paired() -> JidrError {
     .with_data(json!({ "reason": "not_paired" }))
 }
 
-/// How long a revoked connection's writer may take to send what is queued
-/// (its `not_paired` answer) before it is stopped (D57).
-const REVOKED_FLUSH: Duration = Duration::from_millis(500);
+/// How long the writer of a revoked or an unpaired connection may take to
+/// send what is queued (its last answer) before it is stopped (D57).
+const UNPAIRED_FLUSH: Duration = Duration::from_millis(500);
 
 /// The key of a paired TLS connection (D57).
 fn paired_key(remote: Option<&RemoteConn>) -> Option<Pin> {
@@ -85,11 +85,29 @@ fn line(v: &impl serde::Serialize) -> String {
     })
 }
 
+/// The request on a line, or the answer that says why it isn't one.
+fn parse_request(text: &str) -> Result<Request, Box<Response>> {
+    let refuse = |id, code, why: String| Box::new(Response::err(id, RpcError::new(code, why)));
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| refuse(Value::Null, PARSE_ERROR, format!("parse error: {e}")))?;
+    let id = value.get("id").cloned().unwrap_or(Value::Null);
+    match serde_json::from_value::<Request>(value) {
+        Ok(r) if r.jsonrpc == "2.0" => Ok(r),
+        Ok(_) => Err(refuse(
+            id,
+            INVALID_REQUEST,
+            "jsonrpc must be \"2.0\"".into(),
+        )),
+        Err(e) => Err(refuse(id, INVALID_REQUEST, format!("invalid request: {e}"))),
+    }
+}
+
 /// Serves one connection. `origin` is `None` on the daemon's socket, where
 /// a `dial` line may mark the connection remote; a transport that already
 /// knows the origin (the TLS listener, D57) passes it, and the connection
 /// starts out remote. `slot` is an unpaired TLS connection's place among
-/// the listener's unpaired connections, given back when it pairs or closes.
+/// the listener's unpaired connections, given back when it pairs or its
+/// writer has ended.
 pub(crate) async fn handle_connection(
     daemon: Arc<Daemon>,
     r: Reader,
@@ -176,31 +194,14 @@ pub(crate) async fn handle_connection(
         if text.is_empty() {
             continue;
         }
-        let value: Value = match serde_json::from_str(text) {
-            Ok(v) => v,
-            Err(e) => {
-                let _ = tx.send(line(&Response::err(
-                    Value::Null,
-                    RpcError::new(PARSE_ERROR, format!("parse error: {e}")),
-                )));
-                continue;
-            }
-        };
-        let id = value.get("id").cloned().unwrap_or(Value::Null);
-        let req = match serde_json::from_value::<Request>(value) {
-            Ok(r) if r.jsonrpc == "2.0" => r,
-            Ok(_) => {
-                let _ = tx.send(line(&Response::err(
-                    id,
-                    RpcError::new(INVALID_REQUEST, "jsonrpc must be \"2.0\""),
-                )));
-                continue;
-            }
-            Err(e) => {
-                let _ = tx.send(line(&Response::err(
-                    id,
-                    RpcError::new(INVALID_REQUEST, format!("invalid request: {e}")),
-                )));
+        let req = match parse_request(text) {
+            Ok(r) => r,
+            Err(resp) => {
+                let _ = tx.send(line(&resp));
+                // An unpaired peer gets one answer, so it can't queue them.
+                if unpaired {
+                    break;
+                }
                 continue;
             }
         };
@@ -388,27 +389,34 @@ pub(crate) async fn handle_connection(
     for t in streams.into_iter().chain(subscription) {
         t.abort();
     }
-    drop(slot);
     drop(tx);
     if unpaired_now {
         requests.abort_all();
     }
     // The writer ends once every request in flight has answered. A revoked
     // key's connection doesn't wait for them: its requests and its writer
-    // are stopped, after a moment to send a `not_paired` answer (D57).
+    // are stopped, after a moment to send a `not_paired` answer (D57). A key
+    // that never paired gets the same moment.
+    let limited = unpaired || unpaired_now;
     let written = tokio::select! {
         w = &mut writer => w.ok(),
         () = revoked(&mut revoke), if !unpaired_now => None,
-        () = tokio::time::sleep(REVOKED_FLUSH), if unpaired_now => None,
+        () = tokio::time::sleep(UNPAIRED_FLUSH), if limited => None,
     };
     if written.is_none() {
         requests.abort_all();
         writer.abort();
+        // The slot stands for what the connection holds, so it is given back
+        // only once the queue is gone.
+        if slot.is_some() && !writer.is_finished() {
+            let _ = writer.await;
+        }
     } else {
         // Not revoked: requests still in flight run to completion even when
         // the writer stopped early (the peer went away), as they always did.
         requests.detach_all();
     }
+    drop(slot);
     // The writer has flushed every line, `stream.open`'s answer included.
     if let (Some(mut w), Some(prepared)) = (written, opened) {
         // Inline, so the connection counts as open until the stream ends
@@ -823,4 +831,88 @@ pub struct LogcatFollowParams {
     /// logcat counts them before it applies `filter`.
     #[serde(default)]
     pub lines: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::Mutex;
+    use std::task::{Context, Poll};
+
+    use tokio::io::AsyncWrite;
+    use tokio::sync::Semaphore;
+
+    use super::*;
+
+    /// The writer of a peer that never reads. Notes how many slots were free
+    /// when it was dropped.
+    struct Stuck {
+        slots: Arc<Semaphore>,
+        free_at_drop: Arc<Mutex<Option<usize>>>,
+    }
+
+    impl AsyncWrite for Stuck {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl Drop for Stuck {
+        fn drop(&mut self) {
+            *self.free_at_drop.lock().unwrap() = Some(self.slots.available_permits());
+        }
+    }
+
+    /// Regression: an unpaired peer that didn't read its answer kept the
+    /// connection's writer for as long as it liked, with its slot already
+    /// given back.
+    #[tokio::test]
+    async fn an_unpaired_peer_that_does_not_read_is_dropped_with_its_slot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = crate::testing::TestDaemon::start(tmp.path()).await.unwrap();
+        let slots = Arc::new(Semaphore::new(1));
+        let slot = slots.clone().try_acquire_owned().unwrap();
+        let free_at_drop = Arc::new(Mutex::new(None));
+        let writer = Stuck {
+            slots: slots.clone(),
+            free_at_drop: free_at_drop.clone(),
+        };
+        let origin = Origin::Tls {
+            peer: "127.0.0.1:1".parse().unwrap(),
+            pin: jidr_tls::KeyPair::generate().unwrap().pin(),
+            client: None,
+        };
+        let served = handle_connection(
+            d.daemon.clone(),
+            Box::new(&b"not json\n"[..]),
+            Box::new(writer),
+            Some(origin),
+            Some(slot),
+        );
+        tokio::time::timeout(Duration::from_secs(5), served)
+            .await
+            .expect("the writer was waited for without a limit");
+        assert_eq!(
+            *free_at_drop.lock().unwrap(),
+            Some(0),
+            "slot given back early"
+        );
+        assert_eq!(slots.available_permits(), 1);
+        d.stop().await;
+    }
 }
