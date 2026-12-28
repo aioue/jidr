@@ -23,6 +23,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::Daemon;
 use crate::audit::{Origin, RemoteConn};
+use crate::core_provider::check_logcat_filter;
 use crate::idle::Busy;
 use crate::pairing;
 use crate::rpc::{
@@ -758,6 +759,7 @@ impl Daemon {
         tx: mpsc::UnboundedSender<String>,
     ) -> JidrResult<(Value, JoinHandle<()>)> {
         let p: LogcatFollowParams = parse_params(params)?;
+        check_logcat_filter(&p.filter)?;
         // A Jidr device by name or id, else a ready phone by serial (#92).
         let (adb, id, busy) = match self.state.device(&p.device).await {
             Ok(device) => {

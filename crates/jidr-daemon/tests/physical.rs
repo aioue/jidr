@@ -486,6 +486,25 @@ async fn logcat_follow_starts_with_the_last_lines() {
     h.stop().await;
 }
 
+/// Regression: a filter such as `-f<file>` reached logcat as an option and
+/// wrote a file on the device.
+#[tokio::test]
+async fn logcat_filters_that_are_options_are_refused() {
+    let h = Harness::start().await;
+    let dir = fake_adb(&h);
+    let mut c = h.client().await;
+    for method in ["physical.logcat", "logcat.follow", "logcat.dump"] {
+        for filter in [json!(["-f/sdcard/v.txt"]), json!(["App:I", "--clear"])] {
+            let e = c
+                .err(method, json!({ "device": "R5CT1234ABC", "filter": filter }))
+                .await;
+            assert_eq!(e["data"]["code"], "usage", "{method} {filter}: {e}");
+        }
+    }
+    assert!(!calls(&dir).contains(" logcat "), "{}", calls(&dir));
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn only_the_phone_shell_is_destructive() {
     let h = Harness::start().await;

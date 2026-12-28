@@ -49,7 +49,7 @@ Each release also publishes Jidr to the [MCP Registry](https://registry.modelcon
 | `type_text {device, text, enter?}` | interacts | Type printable ASCII into the focused field |
 | `press_key {device, key}` | interacts | `GoHome`, `GoBack`, `AppSwitch`, `Enter`, `Power`, volume, arrows… |
 | `ui_dump {device}` | read-only | uiautomator XML: text, ids and bounds to find what to tap |
-| `logcat_tail {device, lines?, filter?}` | read-only | Recent log lines (the last N lines that match the filter) |
+| `logcat_tail {device, lines?, filter?}` | read-only | Recent log lines (the last N lines that match the filter). `filter` takes specs such as `ActivityManager:I`, not logcat options |
 | `ca_cert_install {device, path}` | may restart the device | Trust a CA certificate (PEM or DER, on this machine) as a system cert on a running Full-root device, then verify; `root.cacert.list` / `.verify` / `.remove` go through `command_run` |
 | `command_run root.writable_system {device, enabled}` | restarts a running device | A writable `/system` on an `adb`-root device, or back to read-only (docs/root.md); refused with `usage` on other root modes, Play Store images and images older than API 31 |
 | `proxy_set {device, host?, port}`, `proxy_clear {device}` | idempotent | The device's global HTTP proxy, for Burp or mitmproxy (`host` defaults to `10.0.2.2`, the machine the device runs on, as the emulator sees it) |
@@ -133,7 +133,7 @@ The result is the lease's, with `host` and `device_ref`, plus `placed: {host, fr
 
 By default an agent can read, interact, start and stop. Commands flagged destructive (`device.delete`, `device.reset`, …) are refused unless:
 
-- the device is **agent-owned**: devices an agent creates through `command_run device.create` are agent-owned automatically, and a person can mark one with `jidr device edit <name> --agent-owned true`; or
+- the device is **agent-owned**: devices an agent creates through `command_run device.create` are agent-owned automatically, and the user can mark one with `jidr device edit <name> --agent-owned true` (an agent can't: `device.edit` with `agent_owned` is refused without `--allow-destructive`); or
 - the server runs as `jidr mcp --allow-destructive`.
 
 `server.*` commands (the TLS listener and pairing of a server, D57) are refused without `--allow-destructive`, agent-owned device or not, so an agent can't open the listener or mint pairing tokens. So is `physical.shell`: a phone is never agent-owned, even when an agent's device has the same name as the phone's model.

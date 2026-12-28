@@ -236,6 +236,99 @@ async fn destructive_policy_d5() {
     d.stop().await;
 }
 
+/// Regression: an agent could mark the user's device agent-owned with
+/// `device.edit` and then delete it.
+#[tokio::test]
+async fn only_the_user_marks_a_device_agent_owned() {
+    let (_t, d, human, mcp) = setup(McpOptions::default()).await;
+    human
+        .call("device.create", json!({ "name": "Users", "image": "35" }))
+        .await
+        .unwrap();
+    let edit = |params| json!({ "command": "device.edit", "params": params });
+    let e = mcp
+        .err(
+            "command_run",
+            edit(json!({ "device": "Users", "agent_owned": true })),
+        )
+        .await;
+    assert_eq!(e["data"]["policy"], "D5", "{e}");
+    let message = e["message"].as_str().unwrap();
+    assert!(message.contains("the user has to"), "{e}");
+    assert!(message.contains("--agent-owned true"), "{e}");
+    mcp.err(
+        "command_run",
+        json!({ "command": "device.delete", "params": { "device": "Users" } }),
+    )
+    .await;
+
+    // Every other edit still works.
+    let renamed = mcp
+        .ok(
+            "command_run",
+            edit(json!({ "device": "Users", "name": "Renamed", "agent_owned": null })),
+        )
+        .await;
+    assert_eq!(renamed["name"], "Renamed");
+    assert_eq!(renamed["agent_owned"], false);
+
+    // Marked by the user, the agent may delete it.
+    human
+        .call(
+            "device.edit",
+            json!({ "device": "Renamed", "agent_owned": true }),
+        )
+        .await
+        .unwrap();
+    mcp.ok(
+        "command_run",
+        json!({ "command": "device.delete", "params": { "device": "Renamed" } }),
+    )
+    .await;
+    d.stop().await;
+
+    let (_t, d, human, mcp) = setup(McpOptions {
+        allow_destructive: true,
+    })
+    .await;
+    human
+        .call("device.create", json!({ "name": "Users", "image": "35" }))
+        .await
+        .unwrap();
+    let marked = mcp
+        .ok(
+            "command_run",
+            edit(json!({ "device": "Users", "agent_owned": true })),
+        )
+        .await;
+    assert_eq!(marked["agent_owned"], true);
+    d.stop().await;
+}
+
+/// Regression: a `logcat_tail` filter could be a logcat option.
+#[tokio::test]
+async fn logcat_tail_refuses_options_as_filters() {
+    let (_t, d, human, mcp) = setup(McpOptions::default()).await;
+    human
+        .call("device.create", json!({ "name": "P", "image": "35" }))
+        .await
+        .unwrap();
+    mcp.ok(
+        "command_run",
+        json!({ "command": "device.start", "params": { "device": "P" } }),
+    )
+    .await;
+    let e = mcp
+        .err(
+            "logcat_tail",
+            json!({ "device": "P", "filter": ["-f/sdcard/v.txt"] }),
+        )
+        .await;
+    assert_eq!(e["code"], "usage", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("-f/sdcard/v.txt"));
+    d.stop().await;
+}
+
 /// An agent can't open the TLS listener (D57) without `--allow-destructive`,
 /// even naming a device it owns.
 #[tokio::test]

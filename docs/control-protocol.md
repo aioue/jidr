@@ -2267,3 +2267,4 @@ The UI hierarchy as uiautomator XML
 | 0.1 (additive) | A download's `job.progress` events are sent at most 4 times a second, plus its first and last; before, one for every chunk. `jobs.get` still has the latest numbers. No method, param or result changed. |
 | 0.1 (additive) | No method, param or result changed. Only `physical.list` and `physical.details` read the phones' batteries; before, every `physical.*` command for one phone waited for all of them first. |
 | 0.1 (additive) | No method, param or result changed. On a Windows host the RAM reading behind `host.budget` and admission is reused for 5 s, so `available_mb` can be that old; before, each check started PowerShell. |
+| 0.1 (additive) | `logcat.dump`, `logcat.follow` and `physical.logcat` refuse a `filter` entry that starts with `-` with `usage`; before, logcat read it as an option. Filter specs (`Tag:I`, `*:S`) are unchanged. |

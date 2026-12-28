@@ -1728,7 +1728,8 @@ impl JidrMcp {
     /// D5: destructive commands need `--allow-destructive` or an agent-owned
     /// device, asked of the host the call goes to; `server.*` (the TLS
     /// listener and pairing, D57) and destructive `physical.*` commands (a
-    /// phone is never agent-owned) always need `--allow-destructive`.
+    /// phone is never agent-owned) always need `--allow-destructive`. So does
+    /// changing who owns a device, or an agent could lift the policy itself.
     async fn check_policy(
         &self,
         client: &Client,
@@ -1736,8 +1737,16 @@ impl JidrMcp {
         params: &Value,
     ) -> JidrResult<()> {
         let server = spec.id.starts_with("server.");
-        if !(spec.destructive || server) || self.opts.allow_destructive {
+        let ownership =
+            spec.id == "device.edit" && params.get("agent_owned").is_some_and(|v| !v.is_null());
+        if !(spec.destructive || server || ownership) || self.opts.allow_destructive {
             return Ok(());
+        }
+        if ownership {
+            return Err(JidrError::usage(
+                "an agent can't change `agent_owned`: the user has to mark the device (`jidr device edit <name> --agent-owned true`), or start `jidr mcp --allow-destructive`",
+            )
+            .with_data(json!({ "policy": "D5", "command": spec.id })));
         }
         if server {
             return Err(JidrError::usage(format!(
