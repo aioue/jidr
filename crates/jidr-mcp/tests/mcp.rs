@@ -236,6 +236,99 @@ async fn destructive_policy_d5() {
     d.stop().await;
 }
 
+/// Regression: an agent could mark the user's device agent-owned with
+/// `device.edit` and then delete it.
+#[tokio::test]
+async fn only_the_user_marks_a_device_agent_owned() {
+    let (_t, d, human, mcp) = setup(McpOptions::default()).await;
+    human
+        .call("device.create", json!({ "name": "Users", "image": "35" }))
+        .await
+        .unwrap();
+    let edit = |params| json!({ "command": "device.edit", "params": params });
+    let e = mcp
+        .err(
+            "command_run",
+            edit(json!({ "device": "Users", "agent_owned": true })),
+        )
+        .await;
+    assert_eq!(e["data"]["policy"], "D5", "{e}");
+    let message = e["message"].as_str().unwrap();
+    assert!(message.contains("the user has to"), "{e}");
+    assert!(message.contains("--agent-owned true"), "{e}");
+    mcp.err(
+        "command_run",
+        json!({ "command": "device.delete", "params": { "device": "Users" } }),
+    )
+    .await;
+
+    // Every other edit still works.
+    let renamed = mcp
+        .ok(
+            "command_run",
+            edit(json!({ "device": "Users", "name": "Renamed", "agent_owned": null })),
+        )
+        .await;
+    assert_eq!(renamed["name"], "Renamed");
+    assert_eq!(renamed["agent_owned"], false);
+
+    // Marked by the user, the agent may delete it.
+    human
+        .call(
+            "device.edit",
+            json!({ "device": "Renamed", "agent_owned": true }),
+        )
+        .await
+        .unwrap();
+    mcp.ok(
+        "command_run",
+        json!({ "command": "device.delete", "params": { "device": "Renamed" } }),
+    )
+    .await;
+    d.stop().await;
+
+    let (_t, d, human, mcp) = setup(McpOptions {
+        allow_destructive: true,
+    })
+    .await;
+    human
+        .call("device.create", json!({ "name": "Users", "image": "35" }))
+        .await
+        .unwrap();
+    let marked = mcp
+        .ok(
+            "command_run",
+            edit(json!({ "device": "Users", "agent_owned": true })),
+        )
+        .await;
+    assert_eq!(marked["agent_owned"], true);
+    d.stop().await;
+}
+
+/// Regression: a `logcat_tail` filter could be a logcat option.
+#[tokio::test]
+async fn logcat_tail_refuses_options_as_filters() {
+    let (_t, d, human, mcp) = setup(McpOptions::default()).await;
+    human
+        .call("device.create", json!({ "name": "P", "image": "35" }))
+        .await
+        .unwrap();
+    mcp.ok(
+        "command_run",
+        json!({ "command": "device.start", "params": { "device": "P" } }),
+    )
+    .await;
+    let e = mcp
+        .err(
+            "logcat_tail",
+            json!({ "device": "P", "filter": ["-f/sdcard/v.txt"] }),
+        )
+        .await;
+    assert_eq!(e["code"], "usage", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("-f/sdcard/v.txt"));
+    d.stop().await;
+}
+
 /// An agent can't open the TLS listener (D57) without `--allow-destructive`,
 /// even naming a device it owns.
 #[tokio::test]
@@ -836,6 +929,99 @@ mod remote_hosts {
         let human = Client::connect(&d.paths.endpoint(), "test").await.unwrap();
         let held = human.call("transfer.list", json!({})).await.unwrap();
         assert_eq!(held["uploads"], json!([]), "deleted once the job ended");
+        drop(mcp);
+        d.stop().await;
+    }
+
+    /// Provides `wipe.with {device, path}`, which is destructive and says which
+    /// device it ran on.
+    struct WipeProvider;
+
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct WipeParams {
+        device: String,
+        #[serde(rename = "path")]
+        _path: std::path::PathBuf,
+    }
+
+    #[async_trait::async_trait]
+    impl jidr_core::provider::CommandProvider for WipeProvider {
+        fn name(&self) -> &str {
+            "wipe"
+        }
+        fn commands(&self) -> Vec<jidr_core::provider::CommandSpec> {
+            vec![
+                jidr_core::provider::CommandSpec::new::<WipeParams>("wipe.with", "Wipe a device")
+                    .destructive()
+                    .path_in("path"),
+            ]
+        }
+        async fn call(
+            &self,
+            ctx: &jidr_core::provider::CallCtx,
+            _: &str,
+            params: serde_json::Value,
+        ) -> jidr_core::JidrResult<serde_json::Value> {
+            let p: WipeParams = serde_json::from_value(params).unwrap();
+            Ok(json!({ "wiped": ctx.daemon.device(&p.device).await?.id }))
+        }
+    }
+
+    /// Regression: the owner was checked by name and the command then ran by
+    /// name, so renaming devices during the upload moved it to another device.
+    #[tokio::test]
+    async fn a_destructive_command_runs_on_the_device_that_was_checked() {
+        let tmp = jidr_testkit::short_tempdir().unwrap();
+        let d = TestDaemon::start_with_providers(tmp.path(), vec![Arc::new(WipeProvider)])
+            .await
+            .unwrap();
+        let human = Client::connect(&d.paths.endpoint(), "test").await.unwrap();
+        let mut ids = Vec::new();
+        for (name, agent_owned) in [("Mine", true), ("Users", false)] {
+            let made = human
+                .call(
+                    "device.create",
+                    json!({ "name": name, "image": "35", "agent_owned": agent_owned }),
+                )
+                .await
+                .unwrap();
+            ids.push(made["id"].clone());
+        }
+        let mcp = remote_mcp(tmp.path(), &d).await;
+        let file = tmp.path().join("in.bin");
+        std::fs::write(&file, vec![3u8; 16 << 20]).unwrap();
+
+        let swap = async {
+            loop {
+                let held = human.call("transfer.list", json!({})).await.unwrap();
+                if held["uploads"] != json!([]) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            for (from, to) in [("Mine", "Old"), ("Users", "Mine")] {
+                human
+                    .call("device.edit", json!({ "device": from, "name": to }))
+                    .await
+                    .unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::join!(
+                mcp.ok(
+                    "command_run",
+                    json!({ "command": "wipe.with", "params": { "device": "Mine", "path": file } }),
+                ),
+                swap
+            )
+        })
+        .await
+        .expect("the call ends");
+        assert_eq!(
+            result["wiped"], ids[0],
+            "ran on the user's device: {result}"
+        );
         drop(mcp);
         d.stop().await;
     }

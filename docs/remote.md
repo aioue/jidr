@@ -253,7 +253,7 @@ A removed client's next command fails with "this client's key is not paired with
 
 ### What a paired client may do
 
-Exactly what an `ssh` client with the `authorized_keys` line above may do. Its connection is remote: paths are confined to the server's transfers folder (unless the server's `remote_paths` is `trusted`), and `daemon.shutdown`, the remote-path settings and every `server.*` command are refused, so a client can't pair others, list or remove clients, or move the listener. Those need the server itself. The same caveat applies: [confinement is not a boundary](#confinement-is-not-a-boundary-on-a-mac-server-with-xcode) on a Mac server with Xcode, so pair only machines you would let run code as the server's user.
+Exactly what an `ssh` client with the `authorized_keys` line above may do. Its connection is remote: paths are confined to the server's transfers folder (unless the server's `remote_paths` is `trusted`), and `daemon.shutdown`, the remote-path settings and every `server.*` command are refused, so a client can't pair others, list or remove clients, or move the listener. Those need the server itself. So does the server's webcam: `camera.set` with `webcam0` or `webcam1` is refused on every remote connection, `ssh` included. To give a device the webcam, run `jidr call camera.set '{"device":"Pixel","back":"webcam0"}'` on the server; the device keeps it from its next start. The same caveat applies: [confinement is not a boundary](#confinement-is-not-a-boundary-on-a-mac-server-with-xcode) on a Mac server with Xcode, so pair only machines you would let run code as the server's user.
 
 ### Threat model, in short
 
@@ -261,7 +261,7 @@ Exactly what an `ssh` client with the `authorized_keys` line above may do. Its c
 - **Pairing:** the token holds the server key's hash and a 128-bit secret, so the client checks the server before it sends the secret, and the secret can't be guessed. A leaked token works once and for at most an hour; `jidr server clients` shows every pairing.
 - **A lost laptop:** `jidr server clients rm <name>` removes its key and closes its connections at once.
 - **An agent on the server:** `jidr mcp` refuses every `server.*` command without `--allow-destructive`, so a local agent can't open the listener or mint tokens.
-- **Before pairing:** at most 8 handshakes at once, each with 10 s to finish; at most 8 unpaired connections, each with 10 s to pair and lines of at most 4 KiB (a ninth is closed at once, so they can't keep paired clients out); at most 8 tokens wait at once.
+- **Before pairing:** at most 8 handshakes at once, each with 10 s to finish; at most 8 unpaired connections, each with 10 s to pair, lines of at most 4 KiB and one answer before it is closed (a ninth is closed at once, so they can't keep paired clients out); at most 8 tokens wait at once.
 - **Key files:** both keys are mode 0600 in Jidr's data folder (a Windows client's key relies on the user profile folder's permissions instead) and are not encrypted: anyone who can read them can already run `jidr` as that user.
 - **Not covered:** someone who already runs code as the server's user (they have the daemon's socket), and floods of connections (use a VPN address).
 

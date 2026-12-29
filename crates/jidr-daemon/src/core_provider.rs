@@ -556,13 +556,25 @@ fn remote_image(repo: &Repository, image: ImageRef) -> ImageRef {
 /// `logcat -d` arguments. logcat applies `-t N` to the raw buffer *before*
 /// tag filtering, so with a filter we dump everything and keep the last N
 /// matching lines ourselves (`tail_lines`).
-pub fn logcat_args(lines: Option<u32>, filter: &[String]) -> Vec<String> {
+pub fn logcat_args(lines: Option<u32>, filter: &[String]) -> JidrResult<Vec<String>> {
+    check_logcat_filter(filter)?;
     let mut args = Vec::new();
     if let (Some(n), true) = (lines, filter.is_empty()) {
         args.extend(["-t".to_string(), n.to_string()]);
     }
     args.extend(filter.iter().cloned());
-    args
+    Ok(args)
+}
+
+/// logcat reads an argument that starts with `-` as an option wherever it
+/// stands, and some options write files on the device (`-f`) or clear the log.
+pub(crate) fn check_logcat_filter(filter: &[String]) -> JidrResult<()> {
+    match filter.iter().find(|f| f.starts_with('-')) {
+        Some(f) => Err(JidrError::usage(format!(
+            "{f:?} is a logcat option, not a filter; filters look like `ActivityManager:I` or `*:S`"
+        ))),
+        None => Ok(()),
+    }
 }
 
 pub fn tail_lines(text: &str, n: usize) -> String {
@@ -1324,8 +1336,8 @@ impl CommandProvider for CoreProvider {
             }
             "logcat.dump" => {
                 let p: LogcatDumpParams = parse_params(params)?;
+                let args = logcat_args(p.lines, &p.filter)?;
                 let d = self.state.device(&p.device).await?;
-                let args = logcat_args(p.lines, &p.filter);
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 let text = self.adb(&d).await?.logcat_dump(&args).await?;
                 let text = match (p.lines, p.filter.is_empty()) {
@@ -1517,9 +1529,13 @@ mod tests {
     #[test]
     fn filtered_logcat_tails_after_filtering() {
         let f = vec!["ActivityManager:I".to_string(), "*:S".to_string()];
-        assert_eq!(logcat_args(Some(500), &f), f, "no -t with a filter");
-        assert_eq!(logcat_args(Some(50), &[]), vec!["-t", "50"]);
-        assert!(logcat_args(None, &[]).is_empty());
+        assert_eq!(
+            logcat_args(Some(500), &f).unwrap(),
+            f,
+            "no -t with a filter"
+        );
+        assert_eq!(logcat_args(Some(50), &[]).unwrap(), vec!["-t", "50"]);
+        assert!(logcat_args(None, &[]).unwrap().is_empty());
         assert_eq!(tail_lines("a\nb\nc\n", 2), "b\nc\n");
         assert_eq!(tail_lines("a\n", 5), "a\n");
         assert_eq!(tail_lines("", 5), "");

@@ -389,8 +389,8 @@ impl CommandProvider for PhysicalProvider {
             }
             "physical.logcat" => {
                 let p: LogcatParams = parse_params(params)?;
+                let args = logcat_args(p.lines, &p.filter)?;
                 let (adb, _) = self.ready(ctx, &p.device).await?;
-                let args = logcat_args(p.lines, &p.filter);
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 let text = adb
                     .with_timeout(Duration::from_secs(60))
