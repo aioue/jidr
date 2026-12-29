@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.14.0](https://github.com/jidr-dev/jidr/compare/v0.13.0...v0.14.0) (2026-12-29)
+
+
+### Features
+
+* **mcp:** warn when proxy_set's host is a saved host's name ([558d03a](https://github.com/jidr-dev/jidr/commit/558d03af784485cb8cab91facce1c3508ef3296c))
+
+
+### Bug Fixes
+
+* check agent_owned edits over MCP and logcat filters ([60829b9](https://github.com/jidr-dev/jidr/commit/60829b91a0b5695dbf996453ad020bef94e81bc7))
+* **cli:** stop launchd from throttling the server daemon ([a7be652](https://github.com/jidr-dev/jidr/commit/a7be652168323ef21eb6f15c304bc405d3e3a6e0))
+* **cli:** write the MCP config backup with owner-only permissions ([2ae772b](https://github.com/jidr-dev/jidr/commit/2ae772b947461bdf2ccb561df4b18abfc7d49e46))
+* **daemon:** close an unpaired connection on its first invalid line ([774d6f8](https://github.com/jidr-dev/jidr/commit/774d6f829a289b3ec7d7f3450d1d8a464b61f382))
+* **mcp:** place on the next host when the first is lost before the lease ([679a005](https://github.com/jidr-dev/jidr/commit/679a0051530770ea0e43a7784671497984537623))
+* **mcp:** run a command on the device whose owner was checked ([3db2149](https://github.com/jidr-dev/jidr/commit/3db2149049076691a52fcc915a9c88e03140f0a0))
+* **scripts:** find a sibling worktree's target/ on Linux ([58b7c12](https://github.com/jidr-dev/jidr/commit/58b7c120457d8a31a319a7cca995607011c4d67b))
+* tighten checks in MCP, the daemon and uninstall ([a6db48e](https://github.com/jidr-dev/jidr/commit/a6db48edc4d0e904c18017762497ad6138b5f652))
+* **widgets:** let only a local client choose the host webcam ([16d8e7b](https://github.com/jidr-dev/jidr/commit/16d8e7b067407cd1d772773d754b7326d2fb730f))
+
 ## [0.13.0](https://github.com/jidr-dev/jidr/compare/v0.12.0...v0.13.0) (2026-12-25)
 
 
