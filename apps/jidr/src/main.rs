@@ -407,23 +407,28 @@ async fn install(
     Ok(())
 }
 
-/// `logcat.follow` with `params`: prints each line until Ctrl-C.
+/// `logcat.follow` with `params`: prints each line until Ctrl-C. Lines wait in
+/// memory while stdout is slow to take them (a pager, a busy pipe).
 async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
-    let mut rx = c.events();
+    let mut rx = c.queued_events("logcat");
     c.call("logcat.follow", params).await?;
+    // One future for the whole loop, polled first: a new one on each pass
+    // misses a Ctrl-C that comes while lines are waiting.
+    let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
+            biased;
+            _ = ctrl_c.as_mut() => break,
             ev = rx.recv() => match ev {
-                Ok(ev) if ev.topic == "logcat" => {
+                Some(ev) if ev.topic == "logcat" => {
                     if out.json {
                         println!("{}", json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }));
                     } else {
                         println!("{}", ev.data["line"].as_str().unwrap_or_default());
                     }
                 }
-                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(_) => break,
+                Some(_) => {}
+                None => break,
             }
         }
     }
