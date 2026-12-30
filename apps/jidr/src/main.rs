@@ -407,36 +407,18 @@ async fn install(
     Ok(())
 }
 
-/// The events of a connection that follows a log. The client keeps the last
-/// 1024 for a receiver and drops older ones, so while stdout is slow to take
-/// lines (a pager, a busy pipe) they are collected here instead.
-fn log_events(c: &Client) -> tokio::sync::mpsc::UnboundedReceiver<jidr_core::rpc::Event> {
-    use tokio::sync::broadcast::error::RecvError;
-    let mut events = c.events();
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(ev) => {
-                    if tx.send(ev).is_err() {
-                        break;
-                    }
-                }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            }
-        }
-    });
-    rx
-}
-
-/// `logcat.follow` with `params`: prints each line until Ctrl-C.
+/// `logcat.follow` with `params`: prints each line until Ctrl-C. Lines wait in
+/// memory while stdout is slow to take them (a pager, a busy pipe).
 async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
-    let mut rx = log_events(c);
+    let mut rx = c.queued_events("logcat");
     c.call("logcat.follow", params).await?;
+    // One future for the whole loop, polled first: a new one on each pass
+    // misses a Ctrl-C that comes while lines are waiting.
+    let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
+            biased;
+            _ = ctrl_c.as_mut() => break,
             ev = rx.recv() => match ev {
                 Some(ev) if ev.topic == "logcat" => {
                     if out.json {

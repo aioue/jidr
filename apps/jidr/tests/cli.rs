@@ -5,38 +5,71 @@ mod common;
 
 use common::Env;
 
-/// Regression: `logcat -f` dropped lines while its reader was slow.
-#[test]
-fn logcat_follow_loses_no_line_to_a_slow_reader() {
-    use std::io::BufRead;
-    const LINES: usize = 20_000;
-    let e = Env::new();
+const LOG_LINES: usize = 20_000;
+
+/// `jidr logcat -f` on a device that logs `line 1` to `line 20000` at once,
+/// left until the pipe is full and it waits for its reader.
+fn follow_a_long_log(e: &Env) -> std::process::Child {
     e.ok(&["device", "create", "P", "--image", "35"]);
     e.ok(&["device", "start", "P"]);
     jidr_testkit::install_fake_fn(&e.studio().join("platform-tools"), "adb", |call, reply| {
         if call.arg(0) == "logcat" {
-            let text: String = (1..=LINES).map(|n| format!("line {n}\n")).collect();
+            let text: String = (1..=LOG_LINES).map(|n| format!("line {n}\n")).collect();
             reply.out(text);
             reply.wait(std::time::Duration::from_secs(30));
         }
         0
     })
     .unwrap();
-    let mut child = e.spawn(&["logcat", "P", "-f"]);
-    let stdout = child.stdout.take().unwrap();
-    // The pipe fills up, and jidr waits for its reader.
+    let child = e.spawn(&["logcat", "P", "-f"]);
     std::thread::sleep(std::time::Duration::from_secs(2));
+    child
+}
+
+/// Reads the lines `child` prints until the last one or the end, checking that
+/// none is missing; returns how many came.
+fn read_log(child: &mut std::process::Child) -> usize {
+    use std::io::BufRead;
     let mut seen = 0;
-    for line in std::io::BufReader::new(stdout).lines() {
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
         seen += 1;
         assert_eq!(line.unwrap(), format!("line {seen}"));
-        if seen == LINES {
+        if seen == LOG_LINES {
             break;
         }
     }
+    seen
+}
+
+/// Regression: `logcat -f` dropped lines while its reader was slow.
+#[test]
+fn logcat_follow_loses_no_line_to_a_slow_reader() {
+    let e = Env::new();
+    let mut child = follow_a_long_log(&e);
+    let seen = read_log(&mut child);
     let _ = child.kill();
     let _ = child.wait();
-    assert_eq!(seen, LINES);
+    assert_eq!(seen, LOG_LINES);
+}
+
+/// Regression: a Ctrl-C was missed while lines were waiting to be printed.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_logcat_follow_with_lines_still_waiting() {
+    let e = Env::new();
+    let mut child = follow_a_long_log(&e);
+    let int = std::process::Command::new("kill")
+        .args(["-s", "INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(int.success());
+    // Nothing reads yet, so the signal is there before the next line is.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let seen = read_log(&mut child);
+    let _ = child.kill();
+    let status = child.wait().unwrap();
+    assert!(seen > 0 && seen < LOG_LINES, "{seen} lines after Ctrl-C");
+    assert!(status.success(), "{status}");
 }
 
 /// Regression: `-n` was dropped with `-f`, on a device and on a phone.
