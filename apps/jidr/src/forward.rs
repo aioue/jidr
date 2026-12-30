@@ -81,7 +81,7 @@ pub async fn run(
             ),
         });
         if !out.json && !out.quiet {
-            eprintln!("Press Ctrl-C to stop forwarding.");
+            crate::output::note("Press Ctrl-C to stop forwarding.");
         }
         let _ = ctrl_c.await;
         if let (Some(adb), true) = (&adb, connected) {
@@ -184,7 +184,7 @@ async fn connect(adb: &Path, addr: &str, out: Out) -> bool {
                 + &String::from_utf8_lossy(&o.stderr);
             let ok = o.status.success() && connected_says(&said);
             if !ok && !out.json && !out.quiet {
-                eprintln!("adb connect {addr}: {}", said.trim());
+                crate::output::note(format_args!("adb connect {addr}: {}", said.trim()));
             }
             ok
         }

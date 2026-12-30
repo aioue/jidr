@@ -8,6 +8,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[derive(Debug, Parser)]
 #[command(
     name = "jidr",
+    // Usage lines say `jidr` on Windows too, not `jidr.exe`.
+    bin_name = "jidr",
     version,
     about = "Android emulators with one-click root, for people, CI and AI agents",
     after_help = "Exit codes: 0 ok · 1 unexpected · 2 usage · 3 not found · 4 busy · 5 boot timeout · 6 sdk · 7 root failed · 8 daemon stale · 9 resource exhausted"
@@ -1943,6 +1945,14 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    /// Regression: on Windows the usage line said `jidr.exe`, but `jidr` for
+    /// the same line in `jidr shell`.
+    #[test]
+    fn usage_lines_name_jidr_whatever_the_binary_is_called() {
+        let e = Cli::try_parse_from(["C:/Jidr/jidr.exe", "jobs", "wait"]).unwrap_err();
+        assert!(e.to_string().contains("Usage: jidr jobs wait"), "{e}");
     }
 
     #[test]

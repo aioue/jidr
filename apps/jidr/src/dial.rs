@@ -43,7 +43,7 @@ pub fn main() -> u8 {
 }
 
 fn fail(e: &JidrError) -> u8 {
-    eprintln!("error: {}", e.message);
+    crate::output::note(format_args!("error: {}", e.message));
     e.code.exit_code()
 }
 

@@ -1,5 +1,9 @@
 //! `jidr`: the Jidr CLI, daemon and MCP server.
 
+// They panic when nobody reads the output any more (`jidr … | head`): print
+// with `output::line` and `output::note`.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 mod cli;
 mod dial;
 mod doctor;
@@ -19,7 +23,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::{CommandFactory, Parser};
+use clap::Parser;
 use cli::{
     AudioCmd, BaseCmd, CacheCmd, CertCmd, Cli, ClientsCmd, Cmd, DaemonCmd, DeviceCmd, FingerCmd,
     GamepadCmd, GpsCmd, Hardware, ImageCmd, InputCmd, JobsCmd, ModuleCmd, NetworkCmd, PoolCmd,
@@ -33,7 +37,19 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // `--json` answers a usage error in JSON too; help and --version
+        // (exit 0) stay as clap prints them.
+        Err(e) if e.exit_code() != 0 && wants_json(std::env::args_os().skip(1)) => {
+            let out = Out {
+                json: true,
+                quiet: false,
+            };
+            return ExitCode::from(out.err(&usage_error(&e)));
+        }
+        Err(e) => e.exit(),
+    };
     let out = Out {
         json: cli.json,
         quiet: cli.quiet,
@@ -44,7 +60,7 @@ fn main() -> ExitCode {
     }
     let code = match &cli.cmd {
         Cmd::Completions { shell } => {
-            clap_complete::generate(*shell, &mut Cli::command(), "jidr", &mut std::io::stdout());
+            output::completions(*shell);
             0
         }
         Cmd::Daemon {
@@ -67,7 +83,25 @@ fn main() -> ExitCode {
             Err(e) => out.err(&JidrError::unexpected(format!("tokio runtime: {e}"))),
         },
     };
-    ExitCode::from(code)
+    ExitCode::from(if code == 0 && output::write_failed() {
+        1
+    } else {
+        code
+    })
+}
+
+/// Whether `--json` is among a command line's arguments, for a line clap
+/// refused. What follows `--` belongs to the command, not to `jidr`.
+pub(crate) fn wants_json<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> bool {
+    args.into_iter()
+        .take_while(|a| a.as_ref() != "--")
+        .any(|a| a.as_ref() == "--json")
+}
+
+/// clap's refusal of a command line, as a usage error.
+pub(crate) fn usage_error(e: &clap::Error) -> JidrError {
+    let msg = e.render().to_string();
+    JidrError::usage(msg.trim().trim_start_matches("error: "))
 }
 
 fn interactive(out: Out) -> bool {
@@ -76,10 +110,10 @@ fn interactive(out: Out) -> bool {
 
 /// Asks a yes/no question on the terminal.
 fn ask(question: &str, default_yes: bool) -> bool {
-    eprint!(
+    output::note_raw(format_args!(
         "{question} {} ",
         if default_yes { "[Y/n]" } else { "[y/N]" }
-    );
+    ));
     let _ = std::io::stderr().flush();
     let mut answer = String::new();
     if std::io::stdin().lock().read_line(&mut answer).is_err() {
@@ -129,7 +163,7 @@ async fn connect(
                 && !remote::is_remote_stale(&e)
                 && interactive(out) =>
         {
-            eprintln!("{}", e.message);
+            output::note(&e.message);
             if !ask("Restart the daemon? Running devices keep running.", true) {
                 return Err(e);
             }
@@ -443,10 +477,14 @@ async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
             _ = ctrl_c.as_mut() => break,
             ev = rx.recv() => match ev {
                 Some(ev) if ev.topic == "logcat" => {
-                    if out.json {
-                        println!("{}", json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }));
+                    let open = if out.json {
+                        output::line(json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }))
                     } else {
-                        println!("{}", ev.data["line"].as_str().unwrap_or_default());
+                        output::line(ev.data["line"].as_str().unwrap_or_default())
+                    };
+                    // Nobody reads any more (`| head`).
+                    if !open {
+                        break;
                     }
                 }
                 Some(ev) if ev.topic == "logcat.end" && ev.data["device"] == id => {
@@ -467,9 +505,9 @@ async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
                     r = c.call("logcat.follow", again.clone()) => r,
                 };
                 match followed {
-                    Ok(_) => eprintln!(
+                    Ok(_) => output::note(format!(
                         "Reconnected; what {device} logged in the meantime may be missing."
-                    ),
+                    )),
                     // Gone again: the next reconnect asks once more.
                     Err(e) if jidr_client::is_lost(&e) => {}
                     Err(e) => return Err(e),
@@ -537,7 +575,7 @@ async fn until_ctrl_c(
         }
     };
     if !stop_now && !out.json && !out.quiet {
-        eprintln!("{}", run.hint);
+        output::note(&run.hint);
     }
     let ended = if stop_now {
         stop_and_follow(c, out, run.stop, device, started).await
@@ -711,10 +749,10 @@ where
                 lic["packages"]
             ));
         } else if interactive(out) {
-            eprintln!(
+            output::note(format_args!(
                 "\n----- License {id} -----\n{}\n----- end of {id} (sha256 {sha}) -----",
                 lic["text"].as_str().unwrap_or_default()
-            );
+            ));
             if !ask(&format!("Accept license {id}?"), false) {
                 return Err(JidrError::sdk(format!("license {id} was not accepted")));
             }
@@ -2524,6 +2562,8 @@ fn run_daemon(out: Out, server: bool) -> u8 {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        // It would `eprintln!` that stderr is closed, which panics.
+        .log_internal_errors(false)
         .try_init();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

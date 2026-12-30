@@ -4,9 +4,63 @@ use std::io::{IsTerminal, Write};
 
 use jidr_core::{JidrError, Job, display_path};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Version of the `--json` envelope. Bump on breaking changes (docs/cli.md).
 pub const JSON_VERSION: u32 = 1;
+
+/// A write to stdout failed for another reason than a closed pipe.
+static WRITE_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Writes to stdout; everything the CLI prints there goes through this or
+/// [`line`], because `println!` panics when stdout is closed (`jidr … | head`).
+/// `false` once it can't be written, so a loop can end. A closed pipe says
+/// nothing; any other failure is reported and makes [`write_failed`] true.
+pub fn write(bytes: &[u8]) -> bool {
+    let mut stdout = std::io::stdout().lock();
+    match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
+        Ok(()) => true,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::BrokenPipe
+                && !WRITE_FAILED.swap(true, Ordering::Relaxed)
+            {
+                let _ = writeln!(std::io::stderr(), "error: can't write to stdout: {e}");
+            }
+            false
+        }
+    }
+}
+
+/// [`write`] with a newline.
+pub fn line(text: impl std::fmt::Display) -> bool {
+    write(format!("{text}\n").as_bytes())
+}
+
+/// Writes to stderr, for messages: `eprint!` panics when nobody reads stderr
+/// any more (`jidr … 2>&1 | head`).
+pub fn note_raw(text: impl std::fmt::Display) {
+    let mut stderr = std::io::stderr().lock();
+    let _ = write!(stderr, "{text}").and_then(|()| stderr.flush());
+}
+
+/// [`note_raw`] with a newline.
+pub fn note(text: impl std::fmt::Display) {
+    note_raw(format_args!("{text}\n"));
+}
+
+/// Whether output was lost (not to a closed pipe): the exit code can't be 0.
+pub fn write_failed() -> bool {
+    WRITE_FAILED.load(Ordering::Relaxed)
+}
+
+/// The shell completion script. Built in memory first: `clap_complete` panics
+/// when its writer fails.
+pub fn completions(shell: clap_complete::Shell) {
+    use clap::CommandFactory;
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut crate::cli::Cli::command(), "jidr", &mut script);
+    write(&script);
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Out {
@@ -19,7 +73,7 @@ impl Out {
     pub fn ok(&self, result: &Value, human: impl FnOnce(&Value) -> String) {
         let text = self.result(result, human);
         if !text.is_empty() {
-            println!("{}", text.trim_end());
+            line(text.trim_end());
         }
     }
 
@@ -44,7 +98,7 @@ impl Out {
             if let Some(r) = result {
                 doc["result"] = r;
             }
-            println!("{doc}");
+            line(doc);
         } else {
             let mut stderr = std::io::stderr().lock();
             let _ = writeln!(stderr, "error: {}", e.message);
@@ -67,7 +121,7 @@ impl Out {
     /// Ends a progress line.
     pub fn progress_done(&self) {
         if !self.json && !self.quiet && std::io::stderr().is_terminal() {
-            eprintln!();
+            note("");
         }
     }
 
@@ -88,7 +142,7 @@ impl Out {
     /// Informational line on stderr.
     pub fn info(&self, text: &str) {
         if !self.json && !self.quiet {
-            eprintln!("{text}");
+            note(text);
         }
     }
 }
