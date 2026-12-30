@@ -74,7 +74,7 @@ pub struct State {
     /// Footprint samples of running devices (D42 cost model).
     footprints: Mutex<HashMap<Uuid, Footprint>>,
     /// Serialises budget admission so parallel starts can't both slip in.
-    budget_gate: Mutex<()>,
+    pub(crate) budget_gate: Mutex<()>,
     /// When each running device last saw activity (auto-hibernate).
     pub(crate) activity: Mutex<HashMap<Uuid, std::time::Instant>>,
     /// Streams, jobs and followed logcats per device ([`crate::idle::Busy`]):
@@ -257,7 +257,7 @@ impl State {
     /// [`admit`](Self::admit), then start. A start that fails before the
     /// emulator runs puts the device back to `stopped`.
     pub async fn start_admitted(
-        &self,
+        self: &Arc<Self>,
         id: Uuid,
         cold_boot: bool,
         force: bool,
@@ -272,6 +272,7 @@ impl State {
         }
         if !force {
             self.read_memory_ahead().await;
+            self.list_simulators_for_budget().await;
         }
         self.admit(id, force)?;
         let r = self.start_device(id, cold_boot, cancel).await;

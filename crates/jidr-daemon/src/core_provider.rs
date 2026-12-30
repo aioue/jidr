@@ -1178,6 +1178,7 @@ impl CommandProvider for CoreProvider {
             "host.budget" => {
                 parse_params::<NoParams>(params)?;
                 self.state.read_memory_ahead().await;
+                self.state.list_simulators_for_budget().await;
                 json(self.state.budget()?)
             }
             "sdk.licenses" => {
