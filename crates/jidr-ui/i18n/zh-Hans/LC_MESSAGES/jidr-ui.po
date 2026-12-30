@@ -916,6 +916,10 @@ msgstr "应用现在无需询问即可获得 Root 权限"
 msgid "Apps ask before they get root"
 msgstr "应用获取 Root 权限前会先询问"
 
+#: src/root/mod.rs
+msgid "The device stopped before root setup could begin."
+msgstr "设备在 Root 设置开始之前就停止了。"
+
 #: src/root/mod.rs src/root/root.slint
 msgid "Root failed: {}"
 msgstr "Root 失败：{}"

@@ -926,6 +926,10 @@ msgstr "Os apps agora recebem root sem pedir"
 msgid "Apps ask before they get root"
 msgstr "Os apps pedem antes de receber root"
 
+#: src/root/mod.rs
+msgid "The device stopped before root setup could begin."
+msgstr "O dispositivo parou antes que a configuração de root pudesse começar."
+
 #: src/root/mod.rs src/root/root.slint
 msgid "Root failed: {}"
 msgstr "Falha no root: {}"

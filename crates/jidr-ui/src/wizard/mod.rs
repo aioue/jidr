@@ -203,10 +203,9 @@ pub fn open(ctx: &Rc<Ctx>) {
     let c = ctx.clone();
     let st = state.clone();
     win.on_cancel_download(move || {
-        if let Some(job) = lock(&st).job {
-            c.bridges
-                .local()
-                .call("jobs.cancel", json!({ "job": job }), |_| {});
+        let job = cancel(&st);
+        if let Some(job) = job {
+            cancel_job(c.bridges.local(), job);
         }
     });
 
@@ -280,6 +279,8 @@ struct SetupState {
     needs_install: bool,
     licenses: Vec<PendingLicense>,
     job: Option<uuid::Uuid>,
+    /// Cancel was pressed before the job was known.
+    cancel: bool,
     profiles: Vec<HardwareProfile>,
 }
 
@@ -338,6 +339,7 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
         .into(),
     );
     win.set_step(3);
+    lock(st).cancel = false;
     let title = image
         .as_ref()
         .map(|i| {
@@ -365,6 +367,14 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
             });
             return;
         }
+        if std::mem::take(&mut lock(&st2).cancel) {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = weak.upgrade() {
+                    win.set_step(1);
+                }
+            });
+            return;
+        }
         let method = if image.as_ref().is_some_and(|i| i.installed_in.is_none()) {
             "image.install"
         } else {
@@ -378,11 +388,14 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
         let (tp, td) = (title.clone(), title.clone());
         let started = std::time::Instant::now();
         let st3 = st2.clone();
+        let b2 = b.clone();
         b.run(
             method,
             params,
             move |job| {
-                note_job(&st3, job);
+                if note_job(&st3, job) {
+                    cancel_job(&b2, job.id);
+                }
                 let p = job.progress.unwrap_or(0.0);
                 let eta = eta_text(started.elapsed().as_secs_f32(), p);
                 let tp = tp.clone();
@@ -425,9 +438,23 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
     });
 }
 
-/// Remembers the download's job, which Cancel cancels.
-fn note_job(st: &St, job: &Job) {
-    lock(st).job = Some(job.id);
+/// Remembers the download's job, which Cancel cancels. True when Cancel was
+/// pressed before there was one.
+fn note_job(st: &St, job: &Job) -> bool {
+    let mut st = lock(st);
+    st.job = Some(job.id);
+    std::mem::take(&mut st.cancel)
+}
+
+/// The job for Cancel to cancel; without one yet, it is noted for later.
+fn cancel(st: &St) -> Option<uuid::Uuid> {
+    let mut st = lock(st);
+    st.cancel = st.job.is_none();
+    st.job
+}
+
+fn cancel_job(bridge: &crate::bridge::Bridge, job: uuid::Uuid) {
+    bridge.call("jobs.cancel", json!({ "job": job }), |_| {});
 }
 
 fn eta_text(elapsed: f32, progress: f32) -> String {
@@ -574,8 +601,15 @@ mod tests {
             "created_at": "2026-10-13T11:00:00Z",
         }))
         .unwrap();
-        note_job(&st, &job);
-        assert_eq!(lock(&st).job, Some(job.id));
+        assert!(!note_job(&st, &job));
+        assert_eq!(cancel(&st), Some(job.id));
+        assert!(!note_job(&st, &job), "cancelled once");
+
+        // Regression: Cancel before the first progress report was lost.
+        let st = St::default();
+        assert_eq!(cancel(&st), None);
+        assert!(note_job(&st, &job));
+        assert!(!note_job(&st, &job));
     }
 
     #[test]
