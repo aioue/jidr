@@ -876,6 +876,16 @@ impl Failed {
         }
     }
 
+    /// The paths in `sent`'s folders that are `gone` on the host: sending a
+    /// folder deletes nothing, so these must be named to go too.
+    fn deletions_in(&self, sent: &BTreeSet<PathBuf>, gone: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+        self.paths
+            .iter()
+            .filter(|p| p.ancestors().skip(1).any(|a| sent.contains(a)) && gone(p))
+            .cloned()
+            .collect()
+    }
+
     /// Takes the outcome of sending `sent` (with all that is in its folders):
     /// of those paths, only `failed` are still to be sent.
     fn update(&mut self, sent: &BTreeSet<PathBuf>, failed: Failed) {
@@ -960,7 +970,7 @@ impl Run {
                     let now = Instant::now();
                     // New changes go alone: what failed before has its own
                     // timer, so a file that doesn't fit can't hold them up.
-                    let paths = match pending.take(now) {
+                    let mut paths = match pending.take(now) {
                         Some(changed) => changed,
                         None if retry.at.is_some_and(|at| at <= now) => {
                             retry.at = None;
@@ -971,6 +981,8 @@ impl Run {
                     if !self.root.is_dir() {
                         return StopReason::FolderGone;
                     }
+                    let gone = |p: &Path| plan::probe(&self.root, p) == plan::Now::Gone;
+                    paths.extend(retry.failed.deletions_in(&paths, gone));
                     match self.apply(&paths, &retry.failed.overwrite).await {
                         Some(sent) => self.settle(&mut retry, &paths, sent),
                         // What had failed is nothing to send any more.
@@ -988,24 +1000,35 @@ impl Run {
     /// `retry.at` comes; that is set here unless it is still ahead.
     fn settle(&self, retry: &mut Retry, paths: &BTreeSet<PathBuf>, sent: Sent) {
         retry.failed.update(paths, sent.failed);
-        if retry.failed.paths.is_empty() {
+        let all_there = retry.failed.paths.is_empty();
+        if all_there {
             *retry = Retry::default();
-            self.finish(sent.pushed, sent.removed);
-            return;
-        }
-        if retry.at.is_none() {
+        } else if retry.at.is_none() {
             let delay = retry.delay.map_or(RETRY_FIRST, |d| (d * 2).min(RETRY_MAX));
             retry.at = Some(Instant::now() + delay);
             retry.delay = Some(delay);
         }
+        // Not a failure when the files went through one by one.
+        let error = sent.error.filter(|_| !all_there);
         {
             let mut info = lock(&self.info);
             info.state = SyncState::Watching;
             info.pushed += sent.pushed;
             info.removed += sent.removed;
+            if error.is_none() {
+                info.last_synced_at = Some(Utc::now());
+            }
+            if all_there {
+                info.last_error = None;
+            }
         }
-        if let Some(e) = sent.error {
-            self.error(&e);
+        // One of the two ends each batch: the app waits for it.
+        match error {
+            Some(e) => self.error(&e),
+            None => self.emit(
+                "file.sync.synced",
+                json!({ "pushed": sent.pushed, "removed": sent.removed }),
+            ),
         }
     }
 
@@ -1204,7 +1227,15 @@ impl Run {
                     continue;
                 };
                 lost_files += if source.is_dir() {
-                    plan::scan(&self.root, rel, &self.ignore, self.max_files).map_or(0, |m| m.files)
+                    let (root, dir, ignore, max) = (
+                        self.root.clone(),
+                        rel.to_path_buf(),
+                        self.ignore.clone(),
+                        self.max_files,
+                    );
+                    tokio::task::spawn_blocking(move || plan::scan(&root, &dir, &ignore, max))
+                        .await
+                        .map_or(0, |m| m.map_or(0, |m| m.files))
                 } else {
                     1
                 };
@@ -1236,26 +1267,18 @@ impl Run {
         lock(&self.info).state = s;
     }
 
-    /// Everything is on the device.
-    fn finish(&self, pushed: u64, removed: u64) {
-        let mut info = lock(&self.info);
-        info.state = SyncState::Watching;
-        info.pushed += pushed;
-        info.removed += removed;
-        info.last_synced_at = Some(Utc::now());
-        info.last_error = None;
-        drop(info);
-        self.emit(
-            "file.sync.synced",
-            json!({ "pushed": pushed, "removed": removed }),
-        );
-    }
-
     /// Reports a failure; the sync keeps watching.
     fn error(&self, message: &str) {
-        tracing::warn!(sync = %self.id, "file.sync: {message}");
-        lock(&self.info).last_error = Some(message.to_string());
-        self.emit("file.sync.error", json!({ "error": message }));
+        let before = lock(&self.info).last_error.replace(message.to_string());
+        let mut data = json!({ "error": message });
+        if before.as_deref() == Some(message) {
+            // A file that never copies fails at each retry.
+            tracing::debug!(sync = %self.id, "file.sync: {message}");
+            data["repeated"] = json!(true);
+        } else {
+            tracing::warn!(sync = %self.id, "file.sync: {message}");
+        }
+        self.emit("file.sync.error", data);
     }
 
     fn emit(&self, topic: &str, mut data: Value) {
@@ -1290,6 +1313,29 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_deletions_go_with_the_folder_they_are_in() {
+        let set = |l: &[&str]| -> BTreeSet<PathBuf> { l.iter().map(PathBuf::from).collect() };
+        let mut failed = Failed {
+            paths: set(&["d/old.js", "d/big.bin", "e/old.js"]),
+            overwrite: set(&["d/big.bin"]),
+            untried: set(&["e/old.js"]),
+        };
+        let gone = |p: &Path| p.ends_with("old.js");
+        assert_eq!(
+            failed.deletions_in(&set(&["d"]), gone),
+            [Path::new("d/old.js")]
+        );
+        assert_eq!(
+            failed.deletions_in(&set(&["d/old.js"]), gone),
+            [] as [&Path; 0]
+        );
+        // Untried ones first; then all.
+        assert_eq!(failed.next(), set(&["e/old.js"]));
+        failed.update(&set(&["d", "e/old.js"]), Failed::default());
+        assert!(failed.next().is_empty() && failed.overwrite.is_empty());
+    }
 
     #[test]
     fn overlapping_device_folders() {

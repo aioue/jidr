@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -190,8 +191,8 @@ fn refusing_adb(h: &Harness, refuses: impl Fn(&str) -> bool + Send + Sync + 'sta
                 sources.join(" ")
             );
             let log = log.lock().unwrap();
-            let text = std::fs::read_to_string(&*log).unwrap();
-            std::fs::write(&*log, text + &line).unwrap();
+            let mut log = std::fs::File::options().append(true).open(&*log).unwrap();
+            log.write_all(line.as_bytes()).unwrap();
             if refused {
                 reply.err("adb: error: failed to copy: No space left on device\n");
                 return 1;
@@ -222,11 +223,23 @@ async fn arrives(pushes: &Path, name: &str) {
     .unwrap_or_else(|_| panic!("{name} was never sent"));
 }
 
-async fn fails(sub: &mut Conn, id: &Value) {
+/// Waits for the next `file.sync.error`.
+async fn fails(sub: &mut Conn, id: &Value) -> Value {
     wait_for(sub, |topic, d| {
-        (topic == "file.sync.error" && &d["id"] == id).then_some(())
+        (topic == "file.sync.error" && &d["id"] == id).then(|| d.clone())
     })
-    .await;
+    .await
+}
+
+/// Waits until nothing is left to send again.
+async fn settles(c: &mut Conn) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !c.ok("file.sync.list", json!({})).await[0]["last_error"].is_null() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the sync keeps its error");
 }
 
 /// A file that fails to copy doesn't take the rest of its batch with it, is
@@ -253,7 +266,7 @@ async fn a_failed_copy_is_sent_again_and_keeps_its_error() {
         .ok("file.sync.start", json!({ "device": "P", "local": dir }))
         .await;
     let id = s["id"].clone();
-    fails(&mut sub, &id).await;
+    assert!(fails(&mut sub, &id).await.get("repeated").is_none());
     assert_eq!(arrived(&pushes), ["b.js"]);
 
     // A later change goes through, without waiting for another try of a.js;
@@ -263,6 +276,11 @@ async fn a_failed_copy_is_sent_again_and_keeps_its_error() {
     let log = std::fs::read_to_string(&pushes).unwrap();
     assert!(log.lines().any(|l| l == "ok c.js"), "{log}");
     assert!(!log.contains("a.js c.js"), "{log}");
+    // Its batch ends with an event of its own.
+    synced(&mut sub, &id, |d| d["pushed"] == 1).await;
+    // A retry that fails the same way says so (the first one failed as part of
+    // a longer push, so its message differs).
+    while fails(&mut sub, &id).await["repeated"] != true {}
     let list = c.ok("file.sync.list", json!({})).await;
     assert!(
         list[0]["last_error"]
@@ -272,7 +290,7 @@ async fn a_failed_copy_is_sent_again_and_keeps_its_error() {
     );
 
     std::fs::remove_file(&full).unwrap();
-    synced(&mut sub, &id, |_| true).await;
+    settles(&mut c).await;
     assert!(arrived(&pushes).contains(&"a.js".into()));
     let list = c.ok("file.sync.list", json!({})).await;
     assert!(list[0]["last_error"].is_null(), "{list}");
@@ -318,7 +336,7 @@ async fn a_folder_with_too_many_files_holds_up_nothing_else() {
     assert!(list[0]["last_error"].is_string(), "{list}");
 
     std::fs::remove_file(dir.join("big/0.js")).unwrap();
-    synced(&mut sub, &id, |_| true).await;
+    settles(&mut c).await;
     let arrived = arrived(&pushes);
     assert!(arrived.contains(&"1.js".into()) && arrived.contains(&"2.js".into()));
     h.stop().await;
@@ -360,6 +378,7 @@ async fn a_full_device_costs_a_few_pushes_and_untried_files_go_first() {
     arrives(&pushes, &format!("f{:03}", FILES - 1)).await;
     let mut arrived = arrived(&pushes);
     arrived.sort();
+    arrived.dedup();
     let all: Vec<String> = (0..FILES).map(|n| format!("f{n:03}")).collect();
     assert_eq!(arrived, all);
     h.stop().await;

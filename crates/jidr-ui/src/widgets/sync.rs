@@ -113,6 +113,7 @@ pub fn on_event(ctx: &Rc<Ctx>, device: Uuid, topic: &str, data: &Value) {
         return;
     }
     if topic == "file.sync.error"
+        && data.get("repeated") != Some(&Value::Bool(true))
         && let Some(e) = data.get("error").and_then(Value::as_str)
     {
         toast(&ctx.app.as_weak(), e.to_string());
