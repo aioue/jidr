@@ -32,6 +32,7 @@ jidr-backend.workspace = true
 jidr-sdk.workspace = true
 tempfile.workspace = true
 clap.workspace = true
+socket2.workspace = true
 
 [lints]
 workspace = true

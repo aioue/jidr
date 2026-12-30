@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use jidr_adb::Adb;
-use jidr_backend::{Backend, BootStage, InstanceInfo, LaunchOptions, LaunchSpec, StopOutcome};
+use jidr_backend::{
+    Backend, BootStage, CrashKind, InstanceInfo, LaunchOptions, LaunchSpec, StopOutcome,
+};
 use jidr_core::provider::{CallCtx, CommandProvider, DaemonContext, DeviceUpdate};
 use jidr_core::{
     Cancel, ConnectInfo, Device, DeviceStatus, JidrError, JidrPaths, JidrResult, RootMode, Settings,
@@ -436,8 +438,12 @@ impl State {
             lock(&me.instances).remove(&id);
             lock(&me.watchers).remove(&id);
             me.finish_footprint(id);
-            // Releases ports; the process is already gone.
-            let _ = me.backend.stop(&info).await;
+            // Releases ports. A process that exited is gone already; a hung
+            // one is ended without asking it to shut down and save.
+            let _ = match report.kind {
+                CrashKind::Exited => me.backend.stop(&info).await.map(drop),
+                CrashKind::Unresponsive => me.backend.stop_without_save(&info).await,
+            };
             me.set_status(
                 id,
                 DeviceStatus::Crashed {
@@ -641,6 +647,22 @@ impl DaemonContext for State {
 
     async fn devices(&self) -> Vec<Device> {
         self.with_store(|s| s.all().to_vec())
+    }
+
+    async fn save_snapshot(&self, device: Uuid, id: &str) -> JidrResult<()> {
+        let info = self
+            .instance(device)
+            .ok_or_else(|| JidrError::not_found("device is not running; start it first"))?;
+        let avd = self.with_store(|s| s.get(device).map(|d| d.avd.clone()))?;
+        let dir = self.avds().dir(&avd);
+        self.backend.save_snapshot(&info, id, &dir).await
+    }
+
+    async fn load_snapshot(&self, device: Uuid, id: &str) -> JidrResult<()> {
+        let info = self
+            .instance(device)
+            .ok_or_else(|| JidrError::not_found("device is not running; start it first"))?;
+        self.backend.load_snapshot(&info, id).await
     }
 
     async fn connect_info(&self, device: Uuid) -> JidrResult<ConnectInfo> {

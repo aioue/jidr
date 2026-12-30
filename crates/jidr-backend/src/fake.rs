@@ -32,6 +32,8 @@ struct FakeState {
     next: u16,
     running: HashMap<u32, String>,
     crashes: HashMap<u32, Arc<Notify>>,
+    /// Instances that crash as [`CrashKind::Unresponsive`].
+    hung: Vec<u32>,
     launches: Vec<(String, LaunchOptions)>,
     specs: Vec<LaunchSpec>,
     fail_next: Option<JidrError>,
@@ -41,6 +43,7 @@ struct FakeState {
     footprints: HashMap<String, u64>,
     /// Snapshots saved: (AVD, name).
     saves: Vec<(String, String)>,
+    loads: Vec<(String, String)>,
     /// `save_snapshot` writes an empty `ram.bin` (a failed save).
     empty_saves: bool,
     /// `stop` kills the instance, leaving a half-written `default_boot` in
@@ -114,6 +117,15 @@ impl FakeBackend {
         }
     }
 
+    /// Simulates the emulator `pid` no longer answering: its process stays.
+    pub fn hang(&self, pid: u32) {
+        let mut s = self.lock();
+        s.hung.push(pid);
+        if let Some(n) = s.crashes.get(&pid) {
+            n.notify_one();
+        }
+    }
+
     /// Every start so far: AVD and options.
     pub fn launches(&self) -> Vec<(String, LaunchOptions)> {
         self.lock().launches.clone()
@@ -142,6 +154,11 @@ impl FakeBackend {
     /// Every `save_snapshot` so far: (AVD, snapshot name).
     pub fn saves(&self) -> Vec<(String, String)> {
         self.lock().saves.clone()
+    }
+
+    /// `(avd, snapshot)` of every restore, in order.
+    pub fn loads(&self) -> Vec<(String, String)> {
+        self.lock().loads.clone()
     }
 
     /// AVDs stopped with `stop_without_save`.
@@ -378,6 +395,15 @@ impl Backend for FakeBackend {
             .map_err(|e| JidrError::unexpected(format!("fake snapshot: {e}")))
     }
 
+    async fn load_snapshot(&self, instance: &InstanceInfo, name: &str) -> JidrResult<()> {
+        let mut s = self.lock();
+        if !s.running.contains_key(&instance.pid) {
+            return Err(JidrError::not_found("not running"));
+        }
+        s.loads.push((instance.avd.clone(), name.to_string()));
+        Ok(())
+    }
+
     async fn stop_without_save(&self, instance: &InstanceInfo) -> JidrResult<()> {
         let mut s = self.lock();
         s.running.remove(&instance.pid);
@@ -483,7 +509,11 @@ impl Backend for FakeBackend {
         CrashReport {
             avd: instance.avd.clone(),
             pid: instance.pid,
-            kind: CrashKind::Exited,
+            kind: if self.lock().hung.contains(&instance.pid) {
+                CrashKind::Unresponsive
+            } else {
+                CrashKind::Exited
+            },
             reason: "fake crash".into(),
             exit_code: Some(139),
             at: Utc::now(),

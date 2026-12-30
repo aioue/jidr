@@ -259,6 +259,9 @@ pub trait Backend: Send + Sync + std::fmt::Debug {
         avd_dir: &Path,
     ) -> JidrResult<()>;
 
+    /// Restores snapshot `name` in the running instance.
+    async fn load_snapshot(&self, instance: &InstanceInfo, name: &str) -> JidrResult<()>;
+
     /// Ends the instance without the quick-boot save on exit (hibernate: the
     /// state was just saved under a name). Pauses the VM first, so no guest
     /// write is torn.

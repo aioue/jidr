@@ -53,8 +53,7 @@ impl TlsTarget {
     /// is the host's name on this machine, for the errors.
     pub(crate) async fn connect(&self, name: &str) -> JidrResult<(Reader, Writer)> {
         let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
-        let addr = (self.host.as_str(), self.port);
-        let tcp = match tokio::time::timeout_at(deadline, TcpStream::connect(addr)).await {
+        let tcp = match tokio::time::timeout_at(deadline, dial(&self.host, self.port)).await {
             Ok(Ok(tcp)) => tcp,
             Ok(Err(e)) => {
                 return Err(failure(
@@ -123,6 +122,14 @@ impl TlsTarget {
     }
 }
 
+/// The TCP connection, with keepalive: a call waiting for an answer from a
+/// server that is gone then fails, and the reconnect starts.
+async fn dial(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    let tcp = TcpStream::connect((host, port)).await?;
+    jidr_tls::keep_alive(&tcp)?;
+    Ok(tcp)
+}
+
 fn failure(kind: &str, name: &str, message: String) -> JidrError {
     JidrError::new(ErrorCode::Unexpected, message).with_data(json!({ "tls": kind, "host": name }))
 }
@@ -144,6 +151,20 @@ pub(crate) fn is_permanent(e: &JidrError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_connection_probes_an_idle_peer() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let tcp = dial("127.0.0.1", port).await.unwrap();
+        let socket = socket2::SockRef::from(&tcp);
+        assert!(socket.keepalive().unwrap());
+        #[cfg(unix)]
+        assert_eq!(
+            socket.tcp_keepalive_time().unwrap(),
+            Duration::from_secs(15)
+        );
+    }
 
     #[test]
     fn only_a_changed_key_or_a_revoked_client_is_permanent() {
