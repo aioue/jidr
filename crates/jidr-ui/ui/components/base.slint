@@ -236,6 +236,82 @@ export component Tip inherits Rectangle {
 
 export enum ButtonKind { secondary, primary, tertiary, destructive }
 
+/// The keyboard of a window with buttons. A focused `Button` keeps Space and
+/// hands the other keys to the window here: the window's key scope isn't above
+/// its buttons (app.slint).
+export global PageKeys {
+    in-out property <KeyEvent> event;
+    /// Counts the keys, so the same key twice is seen twice.
+    in-out property <int> count;
+    /// The sheet on top (`Sheet.layer`), 0 without one: only what is on it can
+    /// be reached and pressed from the keyboard. Set with `TopLayer`.
+    in-out property <int> top-layer;
+    /// A `KeyScope` has the focus. It can go away with it (Start turns into
+    /// Stop), and Slint tells nobody: the window counts `ping` up, and `pong`
+    /// follows while the focused scope is there.
+    in-out property <bool> held;
+    in-out property <int> ping;
+    in-out property <int> pong;
+    /// A `KeyScope` lost the focus and nothing has it since. Everything that
+    /// takes the focus clears this.
+    in-out property <bool> lost;
+    /// `ping` when it was lost.
+    in-out property <int> lost-at;
+}
+
+/// Sets `PageKeys.top-layer`; one per window with sheets.
+export component TopLayer {
+    in-out property <int> layer <=> PageKeys.top-layer;
+}
+
+/// The keyboard side of a button: Tab reaches it, Space presses it.
+export component KeyScope inherits FocusScope {
+    /// False for a disabled button.
+    in property <bool> active: true;
+    /// The sheet it is on, 0 for the page.
+    in property <int> layer;
+    callback pressed();
+    out property <bool> usable: root.active && PageKeys.top-layer == root.layer;
+    /// Like `has-focus`, but also while the window is in the background.
+    property <bool> mine;
+    // Not off while it has the focus: a disabled FocusScope passes on no keys
+    // and never learns that it lost the focus.
+    enabled: root.mine || root.usable;
+    // A click leaves the keyboard with the page or the player.
+    focus-on-click: false;
+    focus-gained => {
+        root.mine = true;
+        PageKeys.held = true;
+        PageKeys.lost = false;
+        PageKeys.pong = PageKeys.ping;
+    }
+    focus-lost(reason) => {
+        if (reason != FocusReason.window-activation && reason != FocusReason.popup-activation) {
+            root.mine = false;
+            PageKeys.held = false;
+            PageKeys.lost = true;
+            PageKeys.lost-at = PageKeys.ping;
+        }
+    }
+    property <int> asked: root.mine ? PageKeys.ping : -1;
+    changed asked => {
+        if (root.mine) { PageKeys.pong = PageKeys.ping; }
+    }
+    key-pressed(ev) => {
+        // Space presses; Return stays the page's own action.
+        if (ev.text == " ") {
+            if (!ev.repeat && root.usable) { root.pressed(); }
+            return accept;
+        }
+        if (ev.text == Key.Tab || ev.text == Key.Backtab) {
+            return reject;
+        }
+        PageKeys.event = ev;
+        PageKeys.count += 1;
+        return accept;
+    }
+}
+
 /// Button (`.btn`): md 30 px or sm 24 px, optional icon and kbd hint.
 export component Button inherits Rectangle {
     in property <string> text;
@@ -249,9 +325,13 @@ export component Button inherits Rectangle {
     in property <bool> icon-only: false;
     /// What the button does, in a tooltip with `kbd` (Tooltip spec).
     in property <string> tooltip;
+    /// The sheet it is on (`Sheet.layer`), 0 for the page.
+    in property <int> layer;
     callback clicked();
     accessible-role: button;
     accessible-label: icon-only ? root.tooltip : root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (scope.usable) { root.clicked(); } }
     property <length> pad: small ? 8px : 12px;
     property <length> gap: small ? 6px : 8px;
     property <length> isz: small ? Theme.icon-sm : Theme.icon-md;
@@ -296,6 +376,22 @@ export component Button inherits Rectangle {
         x: Theme.rtl ? pad : parent.width - pad - self.width;
         text: kbd;
         tint: fg;
+    }
+    // Focus ring, outside the button (`border-focus-offset`).
+    Rectangle {
+        visible: scope.has-focus;
+        x: -(Theme.border-width-focus + Theme.border-focus-offset);
+        y: self.x;
+        width: parent.width - 2 * self.x;
+        height: parent.height - 2 * self.x;
+        border-radius: parent.border-radius - self.x;
+        border-width: Theme.border-width-focus;
+        border-color: Theme.focus-ring;
+    }
+    scope := KeyScope {
+        active: root.enabled;
+        layer: root.layer;
+        pressed => { root.clicked(); }
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -518,6 +614,8 @@ export component TextField inherits Rectangle {
     in property <bool> focused-look: false;
     /// Masks what is typed (a pairing token).
     in property <bool> secret: false;
+    /// The sheet it is on (`Sheet.layer`), 0 for the page.
+    in property <int> layer;
     callback edited(string);
     callback accepted(string);
     height: Theme.control-height-md;
@@ -534,11 +632,12 @@ export component TextField inherits Rectangle {
         x: Theme.rtl ? 10px + unit-w : 10px;
         width: parent.width - 20px - unit-w;
         text <=> root.text;
-        enabled: root.enabled;
+        enabled: root.enabled && PageKeys.top-layer == root.layer;
+        changed has-focus => { if (self.has-focus) { PageKeys.lost = false; } }
         input-type: root.secret ? InputType.password : InputType.text;
         font-family: mono ? Theme.font-mono : Theme.font-ui;
         font-size: 13px;
-        color: enabled ? Theme.text-primary : Theme.text-disabled;
+        color: root.enabled ? Theme.text-primary : Theme.text-disabled;
         vertical-alignment: center;
         horizontal-alignment: Theme.rtl && !mono ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
         selection-background-color: Theme.selection;

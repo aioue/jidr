@@ -6,7 +6,7 @@
 
 import { Theme } from "../../ui/theme.slint";
 import { Icons } from "../../ui/icons.slint";
-import { T, Role, Tone, Tones, Icon, Spinner, Tag, Button, ButtonKind, Kbd } from "../../ui/components/base.slint";
+import { T, Role, Tone, Tones, Icon, Spinner, Tag, Button, ButtonKind, Kbd, PageKeys, KeyScope } from "../../ui/components/base.slint";
 import { RootBadge } from "../../ui/components/status.slint";
 import { RootKind, RootChoice } from "../../ui/types.slint";
 import { LinkedToggle } from "../../ui/widgets/linked.slint";
@@ -351,7 +351,11 @@ component LogTail inherits Rectangle {
 export component RootLayer inherits Rectangle {
     property <RootSheetState> st: RootUi.state;
     property <bool> busy: st == RootSheetState.progress || st == RootSheetState.waiting || st == RootSheetState.grant;
+    in property <int> layer: 1;
     background: Theme.scrim;
+    // As in `Sheet` (forms.slint).
+    entry := KeyScope { layer: root.layer; focus-on-tab-navigation: false; }
+    init => { entry.focus(); }
     TouchArea {}
     sheet := Rectangle {
         x: (parent.width - self.width) / 2;
@@ -499,6 +503,7 @@ export component RootLayer inherits Rectangle {
                 : st == RootSheetState.grant ? @tr("Cancel")
                 : "";
             if footer.start-text != "": Button {
+                layer: root.layer;
                 x: Theme.rtl ? parent.width - 16px - self.width : 16px;
                 y: (parent.height - self.height) / 2;
                 kind: ButtonKind.tertiary;
@@ -529,6 +534,7 @@ export component RootLayer inherits Rectangle {
                     property <int> i: Theme.rtl ? 1 - j : j;
                     width: i == 0 ? second.width : (footer.has-primary ? primary.width : 0px);
                     second := Button {
+                        layer: root.layer;
                         visible: i == 0;
                         has-icon: st == RootSheetState.failed || st == RootSheetState.unverified;
                         icon: Theme.rtl ? Icons.undo-2-rtl : Icons.undo-2;
@@ -540,6 +546,7 @@ export component RootLayer inherits Rectangle {
                         }
                     }
                     primary := Button {
+                        layer: root.layer;
                         visible: i == 1 && footer.has-primary;
                         kind: ButtonKind.primary;
                         has-icon: st != RootSheetState.success;
@@ -709,7 +716,11 @@ export component RootModeSelector inherits Rectangle {
             root.pick(root.index == 2 ? (root.shell-allowed ? 1 : 0) : 0);
         }
     }
+    /// The sheet it is on (`Sheet.layer`), 0 for the page.
+    in property <int> layer;
     keys := FocusScope {
+        enabled: self.has-focus || PageKeys.top-layer == root.layer;
+        focus-gained => { PageKeys.lost = false; }
         key-pressed(ev) => {
             if (ev.text == "1") { root.pick(0); return accept; }
             if (ev.text == "2") { root.pick(1); return accept; }

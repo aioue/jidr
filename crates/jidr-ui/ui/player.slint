@@ -5,7 +5,7 @@
 import { Platform } from "platform.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { T, Role, Tone, Tones, Icon, IconButton, Button, ButtonKind, Pill, Kbd, Segmented, TextField, Scroll, InfoTip } from "components/base.slint";
+import { T, Role, Tone, Tones, Icon, IconButton, Button, ButtonKind, Pill, Kbd, Segmented, TextField, Scroll, InfoTip, PageKeys } from "components/base.slint";
 import { StatusPill } from "components/status.slint";
 import { DeviceVm, DevState, DevKind, FormFactor, LogLine, PlayerTool } from "types.slint";
 
@@ -450,6 +450,8 @@ export component DeviceView inherits Rectangle {
             keys := FocusScope {
                 width: 0px;
                 height: 0px;
+                enabled: self.has-focus || PageKeys.top-layer == 0;
+                focus-gained => { PageKeys.lost = false; }
                 // ⌘ arrives as `control` on macOS (see `meta-key` in app.slint).
                 key-pressed(ev) => {
                     // Esc leaves fullscreen instead of reaching the device.

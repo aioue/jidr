@@ -487,6 +487,7 @@ export component PhoneView inherits Rectangle {
 /// "Pull a file" path prompt: the in-app stand-in for the macOS text
 /// dialog, built like the save-snapshot sheet.
 export component PullPathDialog inherits Sheet {
+    starts-in-field: true;
     in-out property <string> path;
     in property <string> device-name;
     callback pull(string);
@@ -502,6 +503,7 @@ export component PullPathDialog inherits Sheet {
         spacing: 10px;
         FieldLabel { height: 16px; text: @tr("Path on the phone"); }
         path-field := TextField {
+            layer: root.layer;
             text: root.path;
             focused-look: true;
             edited(t) => { root.path = t; }
@@ -517,8 +519,8 @@ export component PullPathDialog inherits Sheet {
             width: self.preferred-width;
             height: 30px;
             spacing: 8px;
-            Button { text: @tr("Cancel"); clicked => { root.cancel(); } }
-            Button { kind: ButtonKind.primary; text: @tr("Pull"); kbd: Platform.cmd("↵"); clicked => { root.pull(root.path); } }
+            Button { layer: root.layer; text: @tr("Cancel"); clicked => { root.cancel(); } }
+            Button { layer: root.layer; kind: ButtonKind.primary; text: @tr("Pull"); kbd: Platform.cmd("↵"); clicked => { root.pull(root.path); } }
         }
     }
 }

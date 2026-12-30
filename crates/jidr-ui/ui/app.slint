@@ -12,7 +12,7 @@ import "../../../apps/jidr-gui/assets/fonts/NotoKufiArabic.ttf";
 import { Theme } from "theme.slint";
 import { Platform } from "platform.slint";
 import { Icons } from "icons.slint";
-import { T, Role, Tone, Toast } from "components/base.slint";
+import { T, Role, Tone, Toast, PageKeys, TopLayer } from "components/base.slint";
 import { TitleBar, Sidebar, MiniSidebar } from "shell.slint";
 import { DeviceDetail, FirstRunEmpty } from "launcher.slint";
 import { PhoneDetail, PhoneView, PullPathDialog } from "phones.slint";
@@ -280,11 +280,54 @@ export component AppWindow inherits Window {
     default-font-size: Theme.type-body-size;
     forward-focus: keys;
 
+    /// A key pressed on a focused button that the button doesn't use.
+    property <int> button-keys: PageKeys.count;
+    changed button-keys => {
+        // Escape can close the sheet the button is on: take the keyboard
+        // back before it goes.
+        if (PageKeys.event.text == Key.Escape) { keys.focus(); }
+        keys.key-pressed(PageKeys.event);
+    }
+
     /// A sheet or a question is over the window: Return and ⌘S aren't for
     /// the page behind it.
-    property <bool> overlay-open: root.sheet-open || root.palette-open || root.confirm-open
-        || root.save-open || root.pull-open || root.refuse-open || root.exhausted-open
-        || root.license-open || RootUi.open;
+    property <bool> overlay-open: PageKeys.top-layer != 0;
+    changed overlay-open => {
+        // The focus was on the sheet that closed, on a button or in a field.
+        if (!root.overlay-open) {
+            PageKeys.held = false;
+            keys.focus();
+        }
+    }
+    // In the order they are drawn, the last one on top.
+    TopLayer {
+        layer: RootUi.open ? 9
+            : root.exhausted-open ? 8
+            : root.license-open ? 7
+            : root.confirm-open ? 6
+            : root.refuse-open ? 5
+            : root.pull-open ? 4
+            : root.save-open ? 3
+            : root.palette-open ? 2
+            : root.sheet-open ? 1
+            : 0;
+    }
+
+    /// The button with the focus is gone or hidden, and the focus with it: the
+    /// window takes the keys back.
+    Timer {
+        interval: 100ms;
+        running: PageKeys.held || PageKeys.lost;
+        triggered => {
+            // Not for a loss since the last tick: a text field that got the
+            // focus clears `lost` a moment later.
+            if ((PageKeys.lost && PageKeys.ping > PageKeys.lost-at) || PageKeys.pong != PageKeys.ping) {
+                PageKeys.held = false;
+                keys.focus();
+            }
+            PageKeys.ping += 1;
+        }
+    }
 
     /// ⌃⌘F toggles player fullscreen. Slint swaps ⌘ and ⌃ on macOS
     /// (⌘ is `control`, ⌃ is `meta`), so the chord is both, either way.
@@ -330,6 +373,7 @@ export component AppWindow inherits Window {
     }
 
     keys := FocusScope {
+        focus-gained => { PageKeys.lost = false; }
         key-pressed(ev) => {
             if (root.fullscreen-key(ev.text, ev.modifiers.control, ev.modifiers.meta)) {
                 return accept;
@@ -603,6 +647,7 @@ export component AppWindow inherits Window {
         }
     }
     if root.sheet-open: DeviceSheet {
+        layer: 1;
         y: titlebar.height;
         height: root.height - titlebar.height;
         form: root.form;
@@ -641,6 +686,7 @@ export component AppWindow inherits Window {
         }
     }
     if root.save-open: SaveSnapshotDialog {
+        layer: 3;
         y: titlebar.height;
         height: root.height - titlebar.height;
         name: root.save-name;
@@ -659,6 +705,7 @@ export component AppWindow inherits Window {
         }
     }
     if root.pull-open: PullPathDialog {
+        layer: 4;
         y: titlebar.height;
         height: root.height - titlebar.height;
         path: root.pull-path;
@@ -675,6 +722,7 @@ export component AppWindow inherits Window {
         }
     }
     if root.refuse-open: RefuseRestoreDialog {
+        layer: 5;
         y: titlebar.height;
         height: root.height - titlebar.height;
         snapshot-name: root.refuse-name;
@@ -694,6 +742,7 @@ export component AppWindow inherits Window {
         }
     }
     if root.confirm-open: ConfirmDialog {
+        layer: 6;
         y: titlebar.height;
         height: root.height - titlebar.height;
         title: root.confirm-title;
@@ -711,6 +760,7 @@ export component AppWindow inherits Window {
         }
     }
     if root.license-open: LicenseDialog {
+        layer: 7;
         y: titlebar.height;
         height: root.height - titlebar.height;
         license-title: root.license-title;
@@ -728,6 +778,7 @@ export component AppWindow inherits Window {
         }
     }
     if root.exhausted-open: ExhaustedDialog {
+        layer: 8;
         y: titlebar.height;
         height: root.height - titlebar.height;
         device-name: root.exhausted-name;
@@ -754,6 +805,7 @@ export component AppWindow inherits Window {
         }
     }
     if RootUi.open: RootLayer {
+        layer: 9;
         y: titlebar.height;
         height: root.height - titlebar.height;
     }
