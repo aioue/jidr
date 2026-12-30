@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jidr_core::{ErrorCode, JidrError, JidrPaths, JidrResult};
-use jidr_tls::{KeyPair, Pin};
+use jidr_tls::{KeyPair, PENDING, PendingLimit, Pin};
 use serde_json::json;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -50,10 +50,12 @@ impl TlsTarget {
     }
 
     /// Opens the TCP connection and does the handshake, within 10 s. `name`
-    /// is the host's name on this machine, for the errors.
-    pub(crate) async fn connect(&self, name: &str) -> JidrResult<(Reader, Writer)> {
+    /// is the host's name on this machine, for the errors; `stream` says that
+    /// the connection is for a `stream.open`.
+    pub(crate) async fn connect(&self, name: &str, stream: bool) -> JidrResult<(Reader, Writer)> {
         let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
-        let tcp = match tokio::time::timeout_at(deadline, dial(&self.host, self.port)).await {
+        let tcp = match tokio::time::timeout_at(deadline, dial(&self.host, self.port, stream)).await
+        {
             Ok(Ok(tcp)) => tcp,
             Ok(Err(e)) => {
                 return Err(failure(
@@ -123,10 +125,14 @@ impl TlsTarget {
 }
 
 /// The TCP connection, with keepalive: a call waiting for an answer from a
-/// server that is gone then fails, and the reconnect starts.
-async fn dial(host: &str, port: u16) -> std::io::Result<TcpStream> {
+/// server that is gone then fails, and the reconnect starts. A `stream` has
+/// no limit on unacknowledged data: what reads it on the device may pause.
+async fn dial(host: &str, port: u16, stream: bool) -> std::io::Result<TcpStream> {
     let tcp = TcpStream::connect((host, port)).await?;
     jidr_tls::keep_alive(&tcp)?;
+    if !stream {
+        PendingLimit::set(&tcp, PENDING)?;
+    }
     Ok(tcp)
 }
 
@@ -156,7 +162,7 @@ mod tests {
     async fn the_connection_probes_an_idle_peer() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
-        let tcp = dial("127.0.0.1", port).await.unwrap();
+        let tcp = dial("127.0.0.1", port, false).await.unwrap();
         let socket = socket2::SockRef::from(&tcp);
         assert!(socket.keepalive().unwrap());
         #[cfg(unix)]
@@ -164,6 +170,20 @@ mod tests {
             socket.tcp_keepalive_time().unwrap(),
             Duration::from_secs(15)
         );
+    }
+
+    /// Regression (#290): with data on its way to a server that was gone,
+    /// Linux took about 15 minutes to notice.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn unacknowledged_data_is_limited_except_on_a_stream() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        for (stream, limit) in [(false, Some(PENDING)), (true, None)] {
+            let tcp = dial("127.0.0.1", port, stream).await.unwrap();
+            let set = socket2::SockRef::from(&tcp).tcp_user_timeout().unwrap();
+            assert_eq!(set, limit, "stream: {stream}");
+        }
     }
 
     #[test]

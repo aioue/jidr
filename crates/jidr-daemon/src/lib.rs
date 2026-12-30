@@ -357,7 +357,8 @@ impl Daemon {
                 }
                 accepted = listener.accept() => match accepted {
                     Ok((r, w)) => {
-                        tokio::spawn(server::handle_connection(self.clone(), r, w, None, None));
+                        let daemon = self.clone();
+                        tokio::spawn(server::handle_connection(daemon, r, w, None, None, None));
                     }
                     Err(e) => tracing::warn!("accept failed: {e}"),
                 },

@@ -55,6 +55,9 @@ pub struct TlsLimits {
     /// How long to wait before trying again to set up a listener that failed
     /// to start (a VPN address may come up after login).
     pub retry: Duration,
+    /// How long data sent to a client may stay unacknowledged
+    /// ([`jidr_tls::PendingLimit`]).
+    pub pending: Duration,
 }
 
 impl Default for TlsLimits {
@@ -65,6 +68,7 @@ impl Default for TlsLimits {
             handshake_timeout: Duration::from_secs(10),
             pair_timeout: Duration::from_secs(10),
             retry: Duration::from_secs(30),
+            pending: jidr_tls::PENDING,
         }
     }
 }
@@ -400,6 +404,9 @@ async fn accept(
     if let Err(e) = jidr_tls::keep_alive(&tcp) {
         tracing::warn!(%peer, "no TCP keepalive on a TLS connection: {e}");
     }
+    let pending = jidr_tls::PendingLimit::set(&tcp, daemon.tls.limits.pending)
+        .inspect_err(|e| tracing::warn!(%peer, "no limit on unacknowledged data: {e}"))
+        .ok();
     let timeout = daemon.tls.limits.handshake_timeout;
     let tls = tokio::time::timeout(timeout, acceptor.accept(tcp)).await;
     drop(handshake);
@@ -432,7 +439,8 @@ async fn accept(
     };
     let origin = Origin::Tls { peer, pin, client };
     let (r, w) = tokio::io::split(tls);
-    crate::server::handle_connection(daemon, Box::new(r), Box::new(w), Some(origin), slot).await;
+    let (r, w) = (Box::new(r), Box::new(w));
+    crate::server::handle_connection(daemon, r, w, Some(origin), slot, pending).await;
 }
 
 /// One entry of `clients.json`.
