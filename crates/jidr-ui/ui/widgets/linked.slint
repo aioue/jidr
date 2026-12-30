@@ -1,9 +1,9 @@
-// Controls that show a device's stored value. `TextField`, `Toggle` and
-// `Segmented` assign their own property when they are used, which ends its
-// binding: on their own they would go on showing what was typed or chosen for
-// one device after another device's tab is opened.
+// Controls that show a device's stored value. `TextField`, `Toggle`,
+// `Checkbox` and `Segmented` assign their own property when they are used,
+// which ends its binding: on their own they would go on showing what was typed
+// or chosen for one device after another device's tab is opened.
 
-import { Segmented, TextField, Toggle } from "../components/base.slint";
+import { Checkbox, Segmented, TextField, Toggle } from "../components/base.slint";
 
 export global PanelDevice {
     /// Changes whenever the panels show another device. A stored value alone
@@ -21,6 +21,14 @@ export component LinkedField inherits TextField {
 }
 
 export component LinkedToggle inherits Toggle {
+    in property <bool> value;
+    property <int> switches: PanelDevice.switches;
+    checked: root.value;
+    changed value => { root.checked = root.value; }
+    changed switches => { root.checked = root.value; }
+}
+
+export component LinkedCheckbox inherits Checkbox {
     in property <bool> value;
     property <int> switches: PanelDevice.switches;
     checked: root.value;

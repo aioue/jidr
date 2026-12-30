@@ -202,7 +202,7 @@ pub fn merge(vm: &mut WidgetsVm, method: &str, v: &Value) {
                 .unwrap_or_default()
                 .into();
             // Fill an untouched form with the device's proxy.
-            if vm.proxy_port.is_empty() {
+            if vm.proxy_host.is_empty() && vm.proxy_port.is_empty() {
                 vm.proxy_host = v
                     .get("host")
                     .and_then(Value::as_str)
@@ -640,12 +640,21 @@ mod tests {
             crate::offscreen::render(app.window(), 1440, 900).unwrap()
         };
         app.show().unwrap();
+        // A route on both: without one the card with Loop isn't there.
         open(0);
+        for i in [1, 0] {
+            open(i);
+            let mut vm = app.get_widgets();
+            vm.route_name = "walk.gpx".into();
+            app.set_widgets(vm);
+        }
         for (panel, action) in [
             (0, "battery.charging"),
+            (1, "gps.route.loop"),
             (2, "network.proxy-port"),
             (2, "phone.signal"),
             (3, "sensor.rotate"),
+            (4, "dev.show_taps"),
         ] {
             app.set_player_panel_tab(panel);
             open(1);
@@ -655,16 +664,25 @@ mod tests {
             // Use every control in the panel: a click each few pixels, and
             // a key for the field that took the focus.
             used.borrow_mut().clear();
+            let mut at = None;
             for x in [1200.0, 1290.0, 1400.0, 1420.0] {
                 for y in (110..880).step_by(10) {
+                    let before = used.borrow().len();
                     click(x, y as f32);
                     let w = app.window();
                     w.dispatch_event(WindowEvent::KeyPressed { text: "7".into() });
                     w.dispatch_event(WindowEvent::KeyReleased { text: "7".into() });
+                    if used.borrow()[before..].iter().any(|a| a == action) {
+                        at = Some((x, y as f32));
+                    }
                 }
             }
-            let a = action.to_string();
-            assert!(used.borrow().contains(&a), "{action}: {:?}", used.borrow());
+            let times = used.borrow().iter().filter(|a| *a == action).count();
+            let (x, y) = at.unwrap_or_else(|| panic!("{action}: {:?}", used.borrow()));
+            if times % 2 == 0 {
+                // An even number of clicks leaves a toggle as it was.
+                click(x, y);
+            }
             assert!(frame().as_bytes() != clean.as_bytes(), "panel {panel}");
             open(1);
             let shown = frame();
@@ -755,6 +773,12 @@ mod tests {
         );
         assert_eq!(vm.proxy, "");
         assert_eq!(vm.proxy_port, "8080", "the form keeps what was typed");
+
+        let mut vm = default_vm();
+        vm.proxy_host = "192.168.1.5".into();
+        merge(&mut vm, "network.proxy.get", &set);
+        assert_eq!(vm.proxy_host, "192.168.1.5", "also before the port is");
+        assert_eq!(vm.proxy_port, "");
     }
 
     #[test]

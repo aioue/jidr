@@ -5,9 +5,9 @@
 import { Theme } from "../theme.slint";
 import { Platform } from "../platform.slint";
 import { Icons } from "../icons.slint";
-import { T, Role, Tone, Icon, Button, ButtonKind, Pill, Hint, Scroll, Checkbox } from "../components/base.slint";
+import { T, Role, Tone, Icon, Button, ButtonKind, Pill, Hint, Scroll } from "../components/base.slint";
 import { WidgetsVm } from "../types.slint";
-import { LinkedField, LinkedSegmented, LinkedToggle, PanelDevice } from "linked.slint";
+import { LinkedCheckbox, LinkedField, LinkedSegmented, LinkedToggle, PanelDevice } from "linked.slint";
 import { RootDevTools } from "../../src/root/root.slint";
 
 /// Slider (`.slider`) 0–100 with a linked value field.
@@ -827,11 +827,11 @@ export component GpsPanel inherits VerticalLayout {
                 value: root.vm.route-speed;
                 changed(i) => { root.action("gps.route.speed", i); }
             }
-            Checkbox {
+            LinkedCheckbox {
                 x: Theme.rtl ? 12px : parent.width - 12px - self.width;
                 y: 53px;
                 text: @tr("Loop");
-                checked: root.vm.route-loop;
+                value: root.vm.route-loop;
                 toggled(v) => { root.action("gps.route.loop", v ? "true" : "false"); }
             }
             T {
