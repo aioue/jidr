@@ -1,4 +1,4 @@
-import { latestRelease } from "../scripts/release.mjs";
+import { latestRelease, popularity } from "../scripts/release.mjs";
 
 // What the site shows and where it links. Everything that changes between the
 // coming-soon page, launch day and later releases lives here.
@@ -34,6 +34,22 @@ export const release = {
   // date; shows the brew install and upgrade lines.
   homebrew: true,
 };
+
+// Shown next to the version and on the Star button, as of the last build.
+async function currentPopularity() {
+  try {
+    return await popularity(repo);
+  } catch (e) {
+    if (import.meta.env.PROD) throw e;
+    console.warn(`popularity lookup failed, using placeholders: ${e}`);
+    return { downloads: 0, stars: 0 };
+  }
+}
+
+const { downloads, stars } = await currentPopularity();
+export { stars };
+/** Rounded down to the hundred, e.g. "1,400". */
+export const downloadsFloor = (Math.floor(downloads / 100) * 100).toLocaleString("en");
 
 export const links = {
   repo,

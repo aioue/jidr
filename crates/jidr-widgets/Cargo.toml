@@ -45,14 +45,14 @@ objc2-avf-audio = { version = "0.3", default-features = false, features = ["std"
 # Game controllers (#23): IOKit on macOS, evdev on Linux, where building
 # needs libudev-dev and running needs libudev1 (#50).
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-gilrs = "0.11"
+gilrs = { workspace = true, default-features = true }
 
 # On Windows, XInput (D54): gilrs's default backend, Windows.Gaming.Input,
 # only reports events to a process with a focused window, and the daemon has
 # none. The two tables never apply to the same target, so the `wgi` default
 # is never unified in on Windows (and gilrs-core rejects wgi + xinput together).
 [target.'cfg(windows)'.dependencies]
-gilrs = { version = "0.11", default-features = false, features = ["xinput"] }
+gilrs = { workspace = true, features = ["xinput"] }
 
 [dev-dependencies]
 jidr-daemon = { workspace = true, features = ["testing"] }
@@ -61,7 +61,6 @@ jidr-client.workspace = true
 jidr-sdk.workspace = true
 jidr-testkit.workspace = true
 tempfile.workspace = true
-tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

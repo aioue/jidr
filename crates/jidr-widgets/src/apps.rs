@@ -121,6 +121,19 @@ async fn launch(t: &Target, package: &str) -> JidrResult<bool> {
             ))
             .await?;
         if code != 0 || out.contains("No activities found") || out.contains("monkey aborted") {
+            // `pm path` prints nothing for a package that isn't installed.
+            if adb
+                .shell_status(&format!("pm path {package}"))
+                .await?
+                .1
+                .trim()
+                .is_empty()
+            {
+                return Err(JidrError::not_found(format!(
+                    "{package} is not installed on {}",
+                    t.device.name
+                )));
+            }
             return Err(JidrError::not_found(format!(
                 "{package} has no launcher activity on {}",
                 t.device.name
@@ -130,7 +143,11 @@ async fn launch(t: &Target, package: &str) -> JidrResult<bool> {
     };
     for _ in 0..2 {
         let out = adb
-            .shell_status(&format!("am start -W -n {component}"))
+            // Quoted: a nested class has a `$` in its name.
+            .shell_status(&format!(
+                "am start -W -n {}",
+                jidr_adb::shell_quote(&component)
+            ))
             .await?
             .1;
         parse_am_start(&out).map_err(|e| {

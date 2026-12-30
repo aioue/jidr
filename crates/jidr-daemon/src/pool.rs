@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::core_provider::move_device_files;
+use crate::core_provider::{json, move_device_files};
 use crate::leases::{Holder, Lease};
 use crate::state::{State, lock};
 
@@ -93,10 +93,6 @@ impl PoolProvider {
     }
 }
 
-fn json<T: serde::Serialize>(v: T) -> JidrResult<Value> {
-    serde_json::to_value(v).map_err(|e| JidrError::unexpected(format!("encoding result: {e}")))
-}
-
 fn short_id() -> String {
     Uuid::new_v4().simple().to_string()[..6].to_string()
 }
@@ -127,7 +123,7 @@ impl State {
     }
 
     /// Stops (without saving) and deletes a device: a pool clone or a base.
-    async fn remove_device(&self, id: Uuid) -> JidrResult<Device> {
+    pub(crate) async fn remove_device(&self, id: Uuid) -> JidrResult<Device> {
         let d = self.with_store(|s| s.get(id).cloned())?;
         if d.status.is_active() {
             self.stop_device(id).await?;
@@ -176,8 +172,9 @@ impl State {
         done
     }
 
-    /// Pool clones left from before a daemon restart have no connection any
-    /// more: they get the grace period, then the reaper takes them.
+    /// Run once at start: drops the saved leases whose clone is gone, and
+    /// gives a clone with no saved lease the grace period, then the reaper
+    /// takes it.
     pub(crate) fn adopt_pool_clones(&self) {
         let now = Utc::now();
         let clones: Vec<Device> = self.with_store(|s| {
@@ -188,6 +185,7 @@ impl State {
                 .collect()
         });
         let mut leases = lock(&self.leases);
+        leases.retain(|l| clones.iter().any(|d| d.id == l.device));
         for d in clones {
             if leases.for_device(d.id).is_none() {
                 leases.insert(Lease {
@@ -317,7 +315,7 @@ impl PoolProvider {
         let base = Device {
             id: Uuid::new_v4(),
             name,
-            avd: avd.clone(),
+            avd,
             created_at: Utc::now(),
             launch,
             root,
@@ -330,14 +328,7 @@ impl PoolProvider {
             auto_hibernate_minutes: None,
             ..src.clone()
         };
-        if let Err(e) = st.with_store(|s| s.insert(base.clone())) {
-            let _ = avds.delete(&avd);
-            return Err(e);
-        }
-        st.emit(
-            "device.created",
-            json!({ "device": base.id, "name": base.name }),
-        );
+        st.insert_device(&base)?;
         json(base)
     }
 
@@ -478,6 +469,7 @@ impl PoolProvider {
         let mut waiting = false;
         loop {
             ctx.cancel.check()?;
+            st.read_memory_ahead().await;
             match st.admit(d.id, false) {
                 Ok(()) => break,
                 Err(e) if e.code == ErrorCode::ResourceExhausted => {

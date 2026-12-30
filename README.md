@@ -3,6 +3,8 @@
 Android on your Mac, rooted in a minute. iOS simulators too, slimmed to about 1 GB.
 
 [![Latest release](https://img.shields.io/github/v/release/jidr-dev/jidr)](https://github.com/jidr-dev/jidr/releases/latest)
+[![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fjidr.ly%2Fdownloads.json)](https://github.com/jidr-dev/jidr/releases)
+[![GitHub stars](https://img.shields.io/github/stars/jidr-dev/jidr)](https://github.com/jidr-dev/jidr/stargazers)
 ![macOS 14+ on Apple Silicon](https://img.shields.io/badge/macOS_14%2B-Apple_Silicon-black)
 
 Jidr creates and runs virtual Android phones and tablets on Apple Silicon Macs. Pick **Full root** and Magisk is patched in and verified for you; pick **Shell root** for `adb root`; or keep the device stock. It's a free, open-source alternative to Genymotion Desktop, written in Rust, with a desktop app, a CLI and an MCP server for AI agents.

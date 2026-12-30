@@ -3,23 +3,9 @@
 
 mod common;
 
-use common::Env;
+use common::{Env, to_magisk};
 use jidr_core::{ErrorCode, RootMode};
 use serde_json::json;
-
-async fn to_magisk(env: &Env, name: &str) {
-    let entry = env
-        .call("cache.import", json!({ "path": env.apk }))
-        .await
-        .unwrap();
-    let sha = entry["sha256"].as_str().unwrap().to_string();
-    env.call(
-        "root.set",
-        json!({ "device": name, "mode": "magisk", "magisk_sha256": sha }),
-    )
-    .await
-    .unwrap();
-}
 
 #[tokio::test]
 async fn auto_grant_command_is_registered_locked_not_destructive() {
@@ -133,7 +119,7 @@ async fn auto_grant_only_writes_when_the_value_changes() {
     .await
     .unwrap();
     assert_eq!(env.auto_response(), "");
-    assert_eq!(env.force_stop_count(), 0);
+    assert_eq!(env.adb_count("force-stopped"), 0);
 
     // On → writes the value and restarts the app so it re-reads.
     env.call(
@@ -143,7 +129,7 @@ async fn auto_grant_only_writes_when_the_value_changes() {
     .await
     .unwrap();
     assert_eq!(env.auto_response(), "2");
-    assert_eq!(env.force_stop_count(), 1);
+    assert_eq!(env.adb_count("force-stopped"), 1);
 
     // On again → already "2", no write and no restart.
     env.call(
@@ -152,7 +138,7 @@ async fn auto_grant_only_writes_when_the_value_changes() {
     )
     .await
     .unwrap();
-    assert_eq!(env.force_stop_count(), 1);
+    assert_eq!(env.adb_count("force-stopped"), 1);
 
     // Off → writes "0" and restarts.
     env.call(
@@ -162,5 +148,5 @@ async fn auto_grant_only_writes_when_the_value_changes() {
     .await
     .unwrap();
     assert_eq!(env.auto_response(), "0");
-    assert_eq!(env.force_stop_count(), 2);
+    assert_eq!(env.adb_count("force-stopped"), 2);
 }

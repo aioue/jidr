@@ -64,23 +64,13 @@ pub fn specs() -> Vec<CommandSpec> {
 /// Our key names → W3C `KeyboardEvent.key` values the emulator accepts.
 pub fn key_name(k: &str) -> JidrResult<String> {
     let w3c = match k {
-        "back" => "GoBack",
         "home" => "GoHome",
-        "recents" | "app_switch" => "AppSwitch",
-        "volume_up" => "AudioVolumeUp",
-        "volume_down" => "AudioVolumeDown",
-        "mute" => "AudioVolumeMute",
-        "power" => "Power",
-        "menu" => "ContextMenu",
         "dpad_up" => "ArrowUp",
         "dpad_down" => "ArrowDown",
         "dpad_left" => "ArrowLeft",
         "dpad_right" => "ArrowRight",
         "dpad_center" | "enter" => "Enter",
         "delete" => "Backspace",
-        "play_pause" => "MediaPlayPause",
-        "next" => "MediaTrackNext",
-        "previous" => "MediaTrackPrevious",
         other if !other.is_empty() && other.chars().all(|c| c.is_ascii_alphanumeric()) => other,
         other => return Err(JidrError::usage(format!("unknown key {other:?}"))),
     };

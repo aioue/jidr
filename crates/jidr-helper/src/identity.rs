@@ -193,13 +193,7 @@ pub fn render_table(table: &Table, apps: &[(String, u32)], android_id: &str) -> 
 }
 
 fn run(r: &dyn Run, program: &str, args: &[&str]) -> Result<Output, Error> {
-    let out = r.run(program, args).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Error::unsupported(format!("{program} isn't on this image"))
-        } else {
-            Error::failed(format!("running {program}: {e}"))
-        }
-    })?;
+    let out = crate::netem::run(r, program, args)?;
     if out.status == 0 {
         Ok(out)
     } else {

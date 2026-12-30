@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Env, test_module_zip, zip_of};
+use common::{Env, test_module_zip, to_magisk, zip_of};
 use jidr_core::ErrorCode;
 use serde_json::json;
 
@@ -16,16 +16,7 @@ async fn magisk_device(env: &Env, name: &str) {
     env.call("device.start", json!({ "device": name }))
         .await
         .unwrap();
-    let entry = env
-        .call("cache.import", json!({ "path": env.apk }))
-        .await
-        .unwrap();
-    env.call(
-        "root.set",
-        json!({ "device": name, "mode": "magisk", "magisk_sha256": entry["sha256"] }),
-    )
-    .await
-    .unwrap();
+    to_magisk(env, name).await;
 }
 
 async fn plain_device(env: &Env, name: &str, mode: &str) {

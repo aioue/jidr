@@ -71,6 +71,25 @@ pub fn devices(json: &str) -> JidrResult<Vec<SimDevice>> {
     Ok(out)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawType {
+    identifier: String,
+    name: String,
+    #[serde(default)]
+    product_family: String,
+}
+
+impl From<RawType> for SimDeviceTypeInfo {
+    fn from(t: RawType) -> Self {
+        Self {
+            id: t.identifier,
+            name: t.name,
+            family: t.product_family,
+        }
+    }
+}
+
 /// A runtime with the device types it supports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Runtime {
@@ -80,14 +99,6 @@ pub struct Runtime {
 
 /// `simctl list runtimes -j`.
 pub fn runtimes(json: &str) -> JidrResult<Vec<Runtime>> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawType {
-        identifier: String,
-        name: String,
-        #[serde(default)]
-        product_family: String,
-    }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct RawRuntime {
@@ -128,11 +139,7 @@ pub fn runtimes(json: &str) -> JidrResult<Vec<Runtime>> {
                 device_types: r
                     .supported_device_types
                     .into_iter()
-                    .map(|t| SimDeviceTypeInfo {
-                        id: t.identifier,
-                        name: t.name,
-                        family: t.product_family,
-                    })
+                    .map(Into::into)
                     .collect(),
             }
         })
@@ -142,27 +149,11 @@ pub fn runtimes(json: &str) -> JidrResult<Vec<Runtime>> {
 /// `simctl list devicetypes -j`.
 pub fn device_types(json: &str) -> JidrResult<Vec<SimDeviceTypeInfo>> {
     #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawType {
-        identifier: String,
-        name: String,
-        #[serde(default)]
-        product_family: String,
-    }
-    #[derive(Deserialize)]
     struct List {
         devicetypes: Vec<RawType>,
     }
     let list: List = serde_json::from_str(json).map_err(|e| bad("device type list", e))?;
-    Ok(list
-        .devicetypes
-        .into_iter()
-        .map(|t| SimDeviceTypeInfo {
-            id: t.identifier,
-            name: t.name,
-            family: t.product_family,
-        })
-        .collect())
+    Ok(list.devicetypes.into_iter().map(Into::into).collect())
 }
 
 /// `iOS` from `com.apple.CoreSimulator.SimRuntime.iOS-26-1`; CoreSimulator

@@ -335,6 +335,14 @@ impl Targets {
         }
     }
 
+    /// Whether `name` is a host in `hosts.json`, served or not.
+    pub fn is_saved(&self, name: &str) -> bool {
+        self.saved
+            .as_ref()
+            .and_then(|s| self.reload(s).ok())
+            .is_some_and(|hosts| hosts.get(name).is_some())
+    }
+
     /// Whether this server serves this machine: not under `--host X`.
     pub fn serves_this_machine(&self) -> bool {
         self.local.is_some()
