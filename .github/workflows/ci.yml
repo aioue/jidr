@@ -15,9 +15,13 @@ env:
 
 jobs:
   # Full gate: fmt, clippy, tests, license-check. `xtask ci` builds
-  # jidr-fake-tool once and sets JIDR_FAKE_TOOL for the tests.
+  # jidr-fake-tool once and sets JIDR_FAKE_TOOL for the tests. Skipped, which
+  # branch protection counts as passed, when only the site or docs that no
+  # build or test reads change.
   check:
     name: fmt, clippy, tests, license-check (Linux)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.checked_docs == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      checked_docs: ${{ steps.release.outputs.checked_docs }}
       release: ${{ steps.release.outputs.release }}
     steps:
       - uses: actions/checkout@v4
@@ -80,6 +85,12 @@ jobs:
               - 'apps/jidr-gui/assets/windows/**'
               - '.github/workflows/release.yml'
               - '.github/workflows/ci.yml'
+            # The docs `cargo xtask ci` reads: the generated command reference,
+            # the design tokens the GUI builds from, and the skills.
+            checked_docs:
+              - 'docs/control-protocol.md'
+              - 'docs/design/**'
+              - 'skills/**'
 
   # macOS compile + lint gate for macOS-only code (VideoToolbox, Slint's
   # macOS backend, bundling). Hosted macOS can't boot the emulator and queues
