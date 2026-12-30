@@ -422,12 +422,16 @@ fn log_ended(device: &str, end: &Value) -> JidrError {
 /// the log ends by itself. Lines wait in memory while stdout is slow to take
 /// them (a pager, a busy pipe).
 async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
+    // One future from here to the end, polled first: a new one on each pass
+    // misses a Ctrl-C that comes while lines are waiting.
+    let mut ctrl_c = listen_for_ctrl_c().await;
     let mut rx = c.queued_events("logcat");
     let device = params["device"].as_str().unwrap_or_default().to_string();
-    let id = c.call("logcat.follow", params).await?["following"].clone();
-    // One future for the whole loop, polled first: a new one on each pass
-    // misses a Ctrl-C that comes while lines are waiting.
-    let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
+    let id = tokio::select! {
+        biased;
+        _ = ctrl_c.as_mut() => return Ok(()),
+        r = c.call("logcat.follow", params) => r?["following"].clone(),
+    };
     loop {
         tokio::select! {
             biased;
@@ -496,20 +500,31 @@ async fn until_ctrl_c(
     device: &str,
     params: Value,
 ) -> JidrResult<Value> {
-    let prepared = c.prepare_files(run.method, params).await?;
-    let started = match c.call(run.method, prepared.params().clone()).await {
+    let mut ctrl_c = listen_for_ctrl_c().await;
+    let prepared = tokio::select! {
+        biased;
+        r = c.prepare_files(run.method, params) => r?,
+        // Nothing runs yet.
+        _ = ctrl_c.as_mut() => return Err(jidr_core::cancel::cancelled()),
+    };
+    let start = c.call(run.method, prepared.params().clone());
+    let (started, stop_now) = match start_until_ctrl_c(start, ctrl_c.as_mut()).await {
         Ok(v) => v,
         Err(e) => {
-            prepared.discard(c).await;
+            after_ctrl_c(prepared.discard(c)).await;
             return Err(missing_provider(run.method, e));
         }
     };
-    if !out.json && !out.quiet {
+    if !stop_now && !out.json && !out.quiet {
         eprintln!("{}", run.hint);
     }
-    let ended = tokio::select! {
-        r = follow(c, out, started.clone(), None) => r,
-        _ = tokio::signal::ctrl_c() => stop_and_follow(c, out, run.stop, device, started).await,
+    let ended = if stop_now {
+        stop_and_follow(c, out, run.stop, device, started).await
+    } else {
+        tokio::select! {
+            r = follow(c, out, started.clone(), None) => r,
+            _ = ctrl_c => stop_and_follow(c, out, run.stop, device, started).await,
+        }
     };
     match ended {
         Ok(v) => prepared.finish(c, v).await,
@@ -517,18 +532,51 @@ async fn until_ctrl_c(
         // still be running.
         Err(e) if !c.is_connected() => Err(left_on_host(e, run.what, &prepared.server_outputs())),
         Err(e) => {
-            prepared.discard(c).await;
+            after_ctrl_c(prepared.discard(c)).await;
             Err(e)
         }
     }
 }
+
+/// A Ctrl-C from now on, whenever it is awaited. (`ctrl_c()` alone misses
+/// those before its first poll, or lets them kill the process.)
+async fn listen_for_ctrl_c() -> std::pin::Pin<Box<impl std::future::Future<Output = ()>>> {
+    let mut pressed = Box::pin(async {
+        let _ = tokio::signal::ctrl_c().await;
+    });
+    let _ = tokio::time::timeout(Duration::ZERO, pressed.as_mut()).await;
+    pressed
+}
+
+/// Waits for `start`, the call that starts a job, and tells whether Ctrl-C
+/// came meanwhile: the job may run by then, so its answer is still waited for
+/// and the caller has to stop it. A second Ctrl-C gives up.
+async fn start_until_ctrl_c(
+    start: impl std::future::Future<Output = JidrResult<Value>>,
+    ctrl_c: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
+) -> JidrResult<(Value, bool)> {
+    let mut start = std::pin::pin!(start);
+    tokio::select! {
+        biased;
+        r = start.as_mut() => Ok((r?, false)),
+        () = ctrl_c => match after_ctrl_c(start).await {
+            Some(r) => Ok((r?, true)),
+            None => Err(jidr_core::cancel::cancelled()),
+        },
+    }
+}
+
+/// Between two stops of a job that isn't stoppable yet.
+const STOP_AGAIN_AFTER: Duration = Duration::from_millis(200);
 
 /// Calls `stop` for `device` after a Ctrl-C, then follows the job it ends.
 ///
 /// A terminal's Ctrl-C also ends `ssh` (it is in this process group), so on a
 /// remote host `stop` usually meets a lost connection. It is sent again once
 /// the connection is back, unless the job has ended by then: another client
-/// may be using the device. A second Ctrl-C during that wait gives up.
+/// may be using the device. So is a stop that finds nothing to stop while the
+/// job is there: the job has started, but not got as far as to be stoppable.
+/// A second Ctrl-C during either wait gives up.
 async fn stop_and_follow(
     c: &Client,
     out: Out,
@@ -538,7 +586,21 @@ async fn stop_and_follow(
 ) -> JidrResult<Value> {
     let mut lost = false;
     loop {
-        match c.call(stop, json!({ "device": device })).await {
+        let answer = c.call(stop, json!({ "device": device })).await;
+        let nothing_to_stop = match &answer {
+            Ok(v) => v["stopped"] == false || v["disconnected"] == false,
+            Err(e) => e.code == ErrorCode::NotFound,
+        };
+        if nothing_to_stop
+            && let Ok(running) = c.call("jobs.list", json!({})).await
+            && lists_job(&running, &started["job"])
+        {
+            tokio::select! {
+                () = tokio::time::sleep(STOP_AGAIN_AFTER) => continue,
+                _ = tokio::signal::ctrl_c() => return Err(jidr_core::cancel::cancelled()),
+            }
+        }
+        match answer {
             Ok(_) => break,
             Err(e) if jidr_client::is_lost(&e) => {
                 if !lost {
@@ -824,8 +886,7 @@ async fn run(mut cli: Cli, out: Out) -> JidrResult<()> {
     {
         return forward::run(client, &paths, out, host, device, *port).await;
     }
-    // Runs until Ctrl-C and then stops the sync; `jidr shell` would take
-    // that Ctrl-C for itself and leave the sync running.
+    // Runs until Ctrl-C and then stops the sync. `jidr shell` doesn't take it.
     if client.is_remote()
         && let Cmd::Sync {
             cmd: cmd @ SyncCmd::Start { .. },
@@ -1078,9 +1139,7 @@ async fn remote_sync(
     local: &Path,
     opts: jidr_client::sync::SyncOptions,
 ) -> JidrResult<()> {
-    // Polled once now, so a Ctrl-C from here on is caught, not fatal.
-    let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
-    let _ = tokio::time::timeout(Duration::ZERO, ctrl_c.as_mut()).await;
+    let mut ctrl_c = listen_for_ctrl_c().await;
     let mut start = std::pin::pin!(jidr_client::sync::RemoteSync::start(c, device, local, opts));
     let started = tokio::select! {
         r = &mut start => Some(r),
@@ -1958,14 +2017,13 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                     no_wait,
                 },
         } => {
-            let v = c
-                .call(
-                    "input.gamepad.connect",
-                    json!({ "device": device, "controller": controller }),
-                )
-                .await
-                .map_err(|e| missing_provider("input.gamepad.connect", e))?;
+            let method = "input.gamepad.connect";
+            let start = c.call(
+                method,
+                json!({ "device": device, "controller": controller }),
+            );
             if no_wait {
+                let v = start.await.map_err(|e| missing_provider(method, e))?;
                 out.ok(&v, |v| {
                     format!(
                         "Controller job {}; stop it with `jidr gamepad disconnect {device}`",
@@ -1973,10 +2031,17 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                     )
                 });
             } else {
-                let v = tokio::select! {
-                    r = follow(c, out, v.clone(), None) => r?,
-                    _ = tokio::signal::ctrl_c() => {
-                        stop_and_follow(c, out, "input.gamepad.disconnect", &device, v).await?
+                let mut ctrl_c = listen_for_ctrl_c().await;
+                let (v, stop_now) = start_until_ctrl_c(start, ctrl_c.as_mut())
+                    .await
+                    .map_err(|e| missing_provider(method, e))?;
+                let stop = "input.gamepad.disconnect";
+                let v = if stop_now {
+                    stop_and_follow(c, out, stop, &device, v).await?
+                } else {
+                    tokio::select! {
+                        r = follow(c, out, v.clone(), None) => r?,
+                        () = ctrl_c => stop_and_follow(c, out, stop, &device, v).await?,
                     }
                 };
                 out.ok(&v, output::gamepad);
@@ -2495,6 +2560,25 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a Ctrl-C before the answer to the call that starts a
+    /// recording or a route was lost in `jidr shell`, and the job ran on.
+    #[tokio::test]
+    async fn a_ctrl_c_before_the_job_has_started_still_stops_it() {
+        let after = |ms| tokio::time::sleep(Duration::from_millis(ms));
+        let start = async {
+            after(300).await;
+            Ok(json!({ "job": 1 }))
+        };
+        let ctrl_c = std::pin::pin!(after(20));
+        let (v, stop_now) = start_until_ctrl_c(start, ctrl_c).await.unwrap();
+        assert_eq!((v, stop_now), (json!({ "job": 1 }), true));
+
+        let ctrl_c = std::pin::pin!(after(60_000));
+        let start = async { Ok(json!({ "job": 2 })) };
+        let (v, stop_now) = start_until_ctrl_c(start, ctrl_c).await.unwrap();
+        assert_eq!((v, stop_now), (json!({ "job": 2 }), false));
+    }
 
     /// Regression (W9, Q19): `daemon stop` returned once the daemon's
     /// endpoint closed while its process still ran, so the MSI's uninstall
