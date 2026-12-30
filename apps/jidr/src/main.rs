@@ -420,13 +420,18 @@ fn log_ended(device: &str, end: &Value) -> JidrError {
 
 /// `logcat.follow` with `params`: prints each line until Ctrl-C, or fails when
 /// the log ends by itself. Lines wait in memory while stdout is slow to take
-/// them (a pager, a busy pipe).
+/// them (a pager, a busy pipe). A follow ends with its connection, so when a
+/// remote host's comes back this asks for the log again.
 async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
     // One future from here to the end, polled first: a new one on each pass
     // misses a Ctrl-C that comes while lines are waiting.
     let mut ctrl_c = listen_for_ctrl_c().await;
     let mut rx = c.queued_events("logcat");
+    let mut reconnects = c.subscribe_reconnects();
     let device = params["device"].as_str().unwrap_or_default().to_string();
+    // From the last line on: the ones before it are printed already.
+    let mut again = params.clone();
+    again["lines"] = json!(1);
     let id = tokio::select! {
         biased;
         _ = ctrl_c.as_mut() => return Ok(()),
@@ -452,6 +457,22 @@ async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
                     return Err(JidrError::unexpected(format!(
                         "the log of {device} ended: the connection to the daemon was lost"
                     )));
+                }
+            },
+            // After `rx`: what came before the break is printed first.
+            Ok(()) = reconnects.changed() => {
+                let followed = tokio::select! {
+                    biased;
+                    _ = ctrl_c.as_mut() => break,
+                    r = c.call("logcat.follow", again.clone()) => r,
+                };
+                match followed {
+                    Ok(_) => eprintln!(
+                        "Reconnected; what {device} logged in the meantime may be missing."
+                    ),
+                    // Gone again: the next reconnect asks once more.
+                    Err(e) if jidr_client::is_lost(&e) => {}
+                    Err(e) => return Err(e),
                 }
             }
         }

@@ -1,7 +1,7 @@
 //! Commands that move files or follow a job on a remote host, also through a
 //! dropped ssh connection (#170): `phone record`, `audio inject`, `device
 //! start --timeout`, `gps route`, `screenshot` and `root module install`
-//! (#168). The laptop's `jidr` reaches a `TestDaemon` over a fake `ssh`
+//! (#168), and `logcat -f`. The laptop's `jidr` reaches a `TestDaemon` over a fake `ssh`
 //! that dies when a test creates its stop file.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
@@ -157,6 +157,9 @@ impl CommandProvider for FakeDevice {
 /// until `rec.stop` exists, which `pkill` creates.
 fn adb(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
     match (call.arg(0), call.arg(1)) {
+        ("devices", _) if dir.join("unplugged").exists() => {
+            reply.out("List of devices attached\n\n");
+        }
         ("devices", _) => reply.out(format!(
             "List of devices attached\n{PHONE} device usb:1-1 model:Pixel_8 transport_id:3\n\n"
         )),
@@ -169,6 +172,13 @@ fn adb(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
         }
         ("shell", "pkill -2 screenrecord") => {
             std::fs::write(dir.join("rec.stop"), b"").unwrap();
+        }
+        // Each follow logs its arguments, then runs until its reader is gone.
+        ("logcat", _) => {
+            let args = call.args.join(" ");
+            let (_, args) = args.split_once("logcat ").unwrap();
+            reply.out(format!("follow {args}\n"));
+            reply.wait(WITHIN);
         }
         ("pull", _) => std::fs::write(call.arg(2), b"fake mp4\n").unwrap(),
         _ => {}
@@ -356,6 +366,18 @@ impl Running {
                 Err(e) => panic!("jidr never said {text:?}: {e}"),
             }
         }
+    }
+
+    /// Its stdout, line by line as it comes.
+    fn stdout_lines(&mut self) -> mpsc::Receiver<String> {
+        let stdout = self.child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        lines
     }
 
     /// Ctrl-C at a terminal: the whole process group gets it, `ssh` too.
@@ -714,4 +736,50 @@ fn a_route_without_waiting_prints_its_job() {
         text.starts_with("Route job ") && text.contains("`jidr gps stop Pixel`"),
         "{text}"
     );
+}
+
+/// Regression: after a dropped connection `logcat -f` ran on and never printed
+/// another line, because the follow had ended with the old connection.
+#[test]
+fn a_followed_log_goes_on_after_a_dropped_connection() {
+    let rig = rig();
+    let mut running = rig.spawn(&["phone", "logcat", PHONE, "-f", "-n", "5"]);
+    let lines = running.stdout_lines();
+    assert_eq!(
+        lines.recv_timeout(WITHIN).as_deref(),
+        Ok("follow -v threadtime -T 5")
+    );
+
+    // Twice: every reconnect needs it.
+    for _ in 0..2 {
+        rig.drop_link();
+        // Only the last line again, not the five or the whole buffer.
+        assert_eq!(
+            lines.recv_timeout(WITHIN).as_deref(),
+            Ok("follow -v threadtime -T 1")
+        );
+        running.says("may be missing");
+    }
+
+    running.interrupt();
+    let status = running.child.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+}
+
+/// The phone is unplugged while the host is away: an error, not silence.
+#[test]
+fn a_followed_log_ends_when_the_phone_is_gone_after_a_reconnect() {
+    let rig = rig();
+    let mut running = rig.spawn(&["--json", "phone", "logcat", PHONE, "-f"]);
+    let lines = running.stdout_lines();
+    lines.recv_timeout(WITHIN).unwrap();
+
+    std::fs::write(rig.path("unplugged"), b"").unwrap();
+    rig.drop_link();
+
+    let last = lines.recv_timeout(WITHIN).unwrap();
+    let v: Value = serde_json::from_str(&last).unwrap();
+    assert_eq!(v["error"]["code"], "not_found", "{v}");
+    let status = running.child.wait().unwrap();
+    assert_eq!(status.code(), Some(3));
 }
