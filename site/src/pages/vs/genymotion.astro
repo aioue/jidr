@@ -1,43 +1,82 @@
 ---
-// Jidr vs Genymotion Desktop. Every Jidr status comes from docs/parity.md
-// (backed by tests); Genymotion's tiers come from its public docs and pricing
-// page, checked on the date below. Text only, no logos (clean-room rules).
-// Update this page whenever parity.md or Genymotion's plans change.
+// Jidr vs Genymotion Desktop. Every Jidr status comes from docs/parity.md;
+// Genymotion's come from its public docs (the "license: paid" badges) and its
+// pricing page, read on the date below. Text only, no logos (clean-room
+// rules). Update this page whenever parity.md or Genymotion's plans change.
 import Base from "../../layouts/Base.astro";
-import Nav from "../../components/Nav.astro";
 import Footer from "../../components/Footer.astro";
 import Icon from "../../components/Icon.astro";
-import { links, phase } from "../../config";
+import PageHero from "../../components/PageHero.astro";
+import { links } from "../../config";
 
-const checked = "14 October 2026";
+const checked = "30 December 2026";
 const issue = (n: number) => `${links.repo}/issues/${n}`;
+const geny = (path: string) => `https://docs.genymotion.com/${path}/`;
 
 type Status = { kind: "yes" | "partly" | "planned" | "no"; note?: string; issue?: number };
-// `source`: the Genymotion page that shows that tier, for rows people dispute.
-const rows: { feature: string; genymotion: string; source?: string; jidr: Status }[] = [
-  { feature: "Create, clone and delete devices", genymotion: "Free", jidr: { kind: "yes" } },
-  { feature: "Quick boot", genymotion: "Paid plan", jidr: { kind: "yes" } },
-  { feature: "CLI automation", genymotion: "Paid plan", jidr: { kind: "yes", note: "every action, with --json" } },
-  { feature: "Root toggle (Android 12+)", genymotion: "Paid plan", source: "https://docs.genymotion.com/features/root/", jidr: { kind: "yes", note: "Shell root (adb root)" } },
-  { feature: "Full root with Magisk, verified", genymotion: "Not offered", jidr: { kind: "yes", note: "one click, revertible" } },
-  { feature: "GPS and GPX/KML route replay", genymotion: "Paid plan (routes)", jidr: { kind: "yes" } },
-  { feature: "Network speed and delay profiles", genymotion: "Paid plan", jidr: { kind: "yes" } },
-  { feature: "Network packet loss and bad DNS", genymotion: "Paid plan", jidr: { kind: "yes", note: "Shell or Full root, Android 12+" } },
-  { feature: "Calls, SMS and signal bars", genymotion: "Free / Paid plan", jidr: { kind: "yes" } },
-  { feature: "Operator and SIM identity", genymotion: "Paid plan", jidr: { kind: "planned", issue: 16 } },
-  { feature: "Device identifiers (Android ID, IMEI)", genymotion: "Free", jidr: { kind: "planned", issue: 19 } },
-  { feature: "Build properties (model, brand, fingerprint)", genymotion: "Free", jidr: { kind: "yes", note: "Full-root devices" } },
-  { feature: "Disk I/O limits", genymotion: "Free", jidr: { kind: "planned", issue: 20 } },
-  { feature: "Camera injection", genymotion: "Paid plan", jidr: { kind: "partly", note: "host webcam; image and video files planned", issue: 21 } },
-  { feature: "Biometrics", genymotion: "Paid plan", jidr: { kind: "yes", note: "fingerprint: recognized, unrecognized, dirty, partial, insufficient, too fast; no root needed" } },
-  { feature: "Gamepad", genymotion: "Paid plan", jidr: { kind: "planned", issue: 23 } },
-  { feature: "Device Link", genymotion: "Free", jidr: { kind: "no" } },
-  { feature: "Screenshots and screen recording", genymotion: "Free", jidr: { kind: "yes" } },
-  { feature: "Snapshots tagged with their root mode", genymotion: "Not offered", jidr: { kind: "yes" } },
-  { feature: "MCP server for AI agents", genymotion: "Not offered", jidr: { kind: "yes", note: "screenshot, tap, type, UI tree, logs" } },
-  { feature: "iOS simulators, slimmed to about 1 GB each", genymotion: "Not offered", jidr: { kind: "partly", note: "on a Mac with Xcode; slim needs iOS 18.5+" } },
+// `source`: the Genymotion page behind a cell that people might dispute.
+type Row = { feature: string; genymotion: string; source?: string; jidr: Status };
+const groups: { name: string; rows: Row[] }[] = [
+  {
+    name: "Devices",
+    rows: [
+      { feature: "Create, clone and delete devices", genymotion: "Free", jidr: { kind: "yes" } },
+      { feature: "Quick boot", genymotion: "Paid plan, off by default", source: geny("usage/desktop/vd_settings"), jidr: { kind: "yes" } },
+      { feature: "Snapshots tagged with their root mode", genymotion: "Not offered", jidr: { kind: "yes" } },
+      { feature: "Devices on another computer", genymotion: "Its cloud service, billed separately", jidr: { kind: "partly", note: "your own Mac or Linux machine, over ssh or TLS" } },
+      { feature: "iOS simulators, slimmed to about 1 GB each", genymotion: "Not offered", jidr: { kind: "partly", note: "on a Mac with Xcode; slim needs iOS 18.5 or later" } },
+    ],
+  },
+  {
+    name: "Root",
+    rows: [
+      { feature: "Root on and off (Android 12 and later)", genymotion: "Paid plan; older images come rooted", source: geny("features/root"), jidr: { kind: "yes", note: "Shell root (adb root)" } },
+      { feature: "Full root with Magisk, verified", genymotion: "Not offered", jidr: { kind: "yes", note: "one click, revertible" } },
+      { feature: "Build properties (model, brand, fingerprint)", genymotion: "Free", jidr: { kind: "yes", note: "Full-root devices" } },
+      { feature: "Android ID and IMEI", genymotion: "Free", source: geny("features/identifiers"), jidr: { kind: "partly", note: "changes the Android ID on rooted devices; the IMEI is read only" } },
+    ],
+  },
+  {
+    name: "Simulation",
+    rows: [
+      { feature: "GPS position", genymotion: "Free", jidr: { kind: "yes" } },
+      { feature: "GPX and KML routes", genymotion: "Paid plan", source: geny("features/gps"), jidr: { kind: "yes" } },
+      { feature: "Network speed and delay", genymotion: "Paid plan", source: geny("features/network"), jidr: { kind: "yes" } },
+      { feature: "Packet loss and bad DNS", genymotion: "Paid plan", jidr: { kind: "yes", note: "rooted devices, Android 12 or later" } },
+      { feature: "Calls and SMS", genymotion: "Free", jidr: { kind: "yes" } },
+      { feature: "Signal strength", genymotion: "Paid plan", source: geny("features/baseband"), jidr: { kind: "yes" } },
+      { feature: "Operator and SIM identity", genymotion: "Paid plan", jidr: { kind: "planned", issue: 16 } },
+      { feature: "Fingerprint", genymotion: "Paid plan, Android 13 or later", source: geny("features/biometrics"), jidr: { kind: "yes", note: "recognized, wrong, dirty, partial and more" } },
+      { feature: "Motion sensors", genymotion: "Paid plan", source: geny("features/sensors"), jidr: { kind: "partly", note: "rotation and presets, no free 3D movement" } },
+      { feature: "Motion from a real phone (Device Link)", genymotion: "Paid plan", source: geny("features/sensors"), jidr: { kind: "no" } },
+      { feature: "Camera", genymotion: "Webcam free; images and videos in a paid plan", source: geny("features/media_injection"), jidr: { kind: "partly", note: "webcam; images and videos planned", issue: 21 } },
+      { feature: "Game controller", genymotion: "Paid plan", source: geny("features/gamepad"), jidr: { kind: "partly", note: "works in our tests, not yet tried with a real controller" } },
+      { feature: "Slow disk", genymotion: "Free", source: geny("features/disk_io"), jidr: { kind: "no" } },
+    ],
+  },
+  {
+    name: "Debugging and automation",
+    rows: [
+      { feature: "Screenshots and screen recording", genymotion: "Free", jidr: { kind: "yes" } },
+      { feature: "D-pad, volume and media keys", genymotion: "Paid plan", source: geny("features/android_controls"), jidr: { kind: "yes" } },
+      { feature: "Show taps, layout bounds and other developer switches", genymotion: "Paid plan", source: geny("features/advanced_tools"), jidr: { kind: "yes" } },
+      { feature: "Command line", genymotion: "Paid plan (GMTool)", source: geny("tools/desktop/gmtool"), jidr: { kind: "yes", note: "every action, with --json" } },
+      { feature: "MCP server for AI agents", genymotion: "Not offered", jidr: { kind: "yes", note: "screenshot, tap, type, UI tree, logs" } },
+      { feature: "Agent skills", genymotion: "Open source; they drive GMTool", source: geny("tools/desktop/scripts_and_agents"), jidr: { kind: "yes", note: "open source" } },
+    ],
+  },
+  {
+    name: "Getting it",
+    rows: [
+      { feature: "Platforms", genymotion: "Windows, macOS, Linux", jidr: { kind: "yes", note: "macOS 14 or later on Apple Silicon, x86_64 Linux, Windows 11 on x64" } },
+      { feature: "Licence", genymotion: "Proprietary", jidr: { kind: "yes", note: "open source: Apache-2.0, desktop app GPL-3.0" } },
+      { feature: "Price", genymotion: "Free for personal use; $239.99 a year for individuals, $479.99 per company user", source: "https://www.genymotion.com/pricing/", jidr: { kind: "yes", note: "free, for work too" } },
+    ],
+  },
 ];
 const label = { yes: "Yes", partly: "Partly", planned: "Planned", no: "No" };
+// Rows that describe rather than answer yes or no.
+const plain = new Set(["Platforms", "Licence", "Price"]);
 
 const faq: [string, string][] = [
   ["Is Jidr free?", "Yes. Jidr is free and open source, with no paid tier and no account. The desktop app is GPL-3.0-only and everything else is Apache-2.0. Sponsorships fund the work."],
@@ -45,7 +84,8 @@ const faq: [string, string][] = [
   ["Which Android images does Jidr use?", "Google's official Android Emulator system images (API 29 to 37; arm64 on a Mac, x86_64 on Linux and Windows), downloaded to your computer under the Android SDK License. Jidr runs them with the AOSP emulator and never modifies Android Studio's SDK."],
   ["Can Jidr root a device like Genymotion's root toggle?", "Yes, two ways: Shell root (adb root) on images that allow it, and Full root, which patches Magisk into a per-device copy of the ramdisk and verifies it with su -c id. Both revert in one step."],
   ["Can I use Jidr in CI or from an AI agent?", "Yes. Every action is a jidr CLI command with --json output and stable exit codes, and jidr mcp is an MCP server that lets Claude and other agents see and drive a device."],
-  ["What does Genymotion do that Jidr doesn't?", "Today: a signed Windows installer (Jidr's MSI is unsigned), operator and SIM identity, IMEI changes, disk I/O limits, gamepad passthrough, Device Link and file-based camera injection. Most of these are planned; the issue links in the table track them."],
+  ["What does Genymotion do that Jidr doesn't?", "It has a signed Windows installer, cloud devices and commercial support. It can also change the operator, the SIM and the IMEI, slow down the disk, use images and videos as the camera, and take motion from a real phone (Device Link). The operator, the SIM and camera files are on Jidr's list; IMEI changes, disk limits and Device Link aren't."],
+  ["Can AI agents use both?", "Yes, in different ways. Genymotion has an open-source agent skill that drives its command-line tools. Jidr has an MCP server, so an agent gets the screen, taps, typing, the UI tree and the log as tools, and it has agent skills too."],
 ];
 const faqLd = {
   "@context": "https://schema.org",
@@ -55,81 +95,66 @@ const faqLd = {
 
 const title = "Jidr vs Genymotion Desktop: a free, open-source alternative";
 const description =
-  "How Jidr compares with Genymotion Desktop: features, root, automation, platforms and price, including what Jidr doesn't do yet.";
+  "How Jidr compares with Genymotion Desktop 3.12: features, root, automation, AI agents, platforms and price, including what Jidr doesn't do yet.";
 ---
 
 <Base title={title} description={description}>
   <script slot="head" type="application/ld+json" set:html={JSON.stringify(faqLd)} />
-  <div class="site jidr-dark" dir="ltr" lang="en">
-    <div class="wrap">
-      <Nav />
-      <main id="main">
-        <section class="lp-hero">
-          <h1>Jidr vs Genymotion Desktop</h1>
-          <p>Jidr is a free, open-source alternative to Genymotion Desktop for Mac, Linux and Windows, with one-click rooted devices, a CLI and an MCP server for AI agents. Here's how they compare, including what Jidr doesn't do yet.</p>
-          <div class="cta">
-            {phase === "launch"
-              ? <a class="btn btn-primary btn-lg" href="/#download"><Icon name="download" class="ic i16" />Download Jidr</a>
-              : <a class="btn btn-primary btn-lg" href={links.repo}><Icon name="star" class="ic i16" />Star on GitHub</a>}
-            <a class="btn btn-lg" href="/">About Jidr</a>
+  <div class="site w-page jidr-dark" dir="ltr" lang="en">
+    <PageHero title="Jidr vs Genymotion Desktop" lead="A free, open-source alternative for Mac, Linux and Windows. Here's how they compare, including what Jidr doesn't do yet.">
+      <div class="f-actions">
+        <a class="btn btn-lg v-get" href="/#download"><Icon name="download" class="ic i16" />Download Jidr</a>
+      </div>
+    </PageHero>
+    <main id="main">
+      <section class="w-light jidr-light">
+        <div class="wrap w-pair">
+          <div>
+            <h2 class="w-title">Choose Jidr if</h2>
+            <p>You want rooted devices (Magisk included), CLI or CI automation, or an AI agent driving the device, without a paid plan or an account. Or you build for iOS too: on a Mac with Xcode, Jidr drives your iOS simulators and slims them to about 1 GB of RAM each.</p>
           </div>
-        </section>
-
-        <section class="lp-sec">
-          <h2 class="lp-h2">The short answer</h2>
-          <div class="fgrid">
-            <div class="feat">
-              <h4 aria-level="3">Choose Jidr if</h4>
-              <p>You want rooted devices (including Magisk), CLI or CI automation, or an AI agent driving the device, without a paid plan or an account. Or you build for iOS too: on a Mac with Xcode, Jidr drives your iOS simulators and slims them to about 1 GB of RAM each.</p>
-            </div>
-            <div class="feat">
-              <h4 aria-level="3">Choose Genymotion if</h4>
-              <p>You need a signed Windows installer, a tested Windows 10 setup, cloud devices, commercial support, or one of the features Jidr hasn't built yet: operator and SIM identity, IMEI changes, disk I/O limits, gamepad or Device Link.</p>
-            </div>
+          <div>
+            <h2 class="w-title">Choose Genymotion if</h2>
+            <p>You need a signed Windows installer, a tested Windows 10 setup, cloud devices, commercial support, or something Jidr doesn't have: operator and SIM identity, IMEI changes, disk limits, images and videos as the camera, or Device Link.</p>
           </div>
-        </section>
-
-        <section class="lp-sec">
-          <h2 class="lp-h2">Feature by feature</h2>
-          <div class="tblbox">
+        </div>
+      </section>
+      <section class="w-light jidr-light">
+        <div class="wrap w-flow">
+          <h2 class="w-title">Feature by feature</h2>
+          <div class="tblbox f-table v-table" tabindex="0" role="region" aria-label="Feature by feature">
             <table class="cmpt">
               <thead><tr><th scope="col">Feature</th><th scope="col">Genymotion Desktop</th><th scope="col">Jidr</th></tr></thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr>
-                    <td>{r.feature}</td>
-                    <td>
-                      <span class="paid">{r.genymotion}</span>
-                      {r.source && <a class="doc-link" href={r.source}> · source</a>}
-                    </td>
-                    <td>
-                      {r.jidr.kind === "yes"
-                        ? <span class="yes"><Icon name="check" class="ic i14" />{label.yes}</span>
-                        : <span class="paid">{label[r.jidr.kind]}</span>}
-                      {r.jidr.note && <span class="paid"> · {r.jidr.note}</span>}
-                      {r.jidr.issue && <a class="doc-link" href={issue(r.jidr.issue)}> #{r.jidr.issue}</a>}
-                    </td>
-                  </tr>
-                ))}
-                <tr><td>Platforms</td><td><span class="paid">Windows, macOS, Linux</span></td><td><span class="paid">macOS 14+ on Apple Silicon; Linux x86_64; Windows 11 x64</span></td></tr>
-                <tr><td>Licence</td><td><span class="paid">Proprietary</span></td><td><span class="paid">Open source (Apache-2.0, app GPL-3.0)</span></td></tr>
-                <tr><td>Price</td><td><span class="paid">Free tier and paid plans</span></td><td><span class="yes"><Icon name="check" class="ic i14" />Free</span></td></tr>
-              </tbody>
+              {groups.map((group) => (
+                <tbody>
+                  <tr class="v-group"><th scope="rowgroup" colspan="3">{group.name}</th></tr>
+                  {group.rows.map((r) => (
+                    <tr>
+                      <th scope="row">{r.feature}</th>
+                      <td>{r.genymotion}{r.source && <> <a class="doc-link" href={r.source} aria-label={`Source for Genymotion: ${r.feature}`}>source</a></>}</td>
+                      <td>
+                        {!plain.has(r.feature) && <b class={`v-${r.jidr.kind}`}>{label[r.jidr.kind]}</b>}
+                        {r.jidr.note && <span>{r.jidr.note}</span>}
+                        {r.jidr.issue && <a class="doc-link" href={issue(r.jidr.issue)}>#{r.jidr.issue}</a>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              ))}
             </table>
           </div>
-          <p class="fine" style="margin:0">Genymotion tiers checked {checked} against genymotion.com and docs.genymotion.com; see there for current plans. Jidr statuses come from <a class="doc-link" href={links.doc("docs/parity.md")}>the parity table</a>, where every “Yes” cites a test. Genymotion is a trademark of its owner. Jidr is not affiliated with Genymotion or Google.</p>
-        </section>
-
-        <section class="lp-sec">
-          <h2 class="lp-h2">Questions</h2>
-          <div class="fgrid">
-            {faq.map(([q, a]) => (
-              <div class="feat"><h4 aria-level="3">{q}</h4><p>{a}</p></div>
-            ))}
-          </div>
-        </section>
-      </main>
-      <Footer />
-    </div>
+          <p class="fine">Genymotion Desktop 3.12, read on {checked} at docs.genymotion.com and genymotion.com; see there for current plans and prices. "Not offered" means its docs don't mention it. Jidr's side follows <a class="doc-link" href={links.doc("docs/parity.md")}>the parity table</a>, which names the test behind each feature. Genymotion is a trademark of its owner. Jidr is not affiliated with Genymotion or Google.</p>
+        </div>
+      </section>
+      <section class="f-band f-mist jidr-light">
+        <div class="wrap">
+          <h2 class="w-title">Questions</h2>
+          <dl class="f-items v-faq">
+            {faq.map(([q, a]) => <div><dt>{q}</dt><dd>{a}</dd></div>)}
+          </dl>
+        </div>
+      </section>
+    </main>
+    <div class="w-soil"><div class="wrap"><Footer /></div></div>
   </div>
 </Base>

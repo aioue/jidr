@@ -1596,6 +1596,46 @@ body {
   gap: 10px;
 }
 
+/* The comparison with Genymotion */
+.v-get {
+  --bg: var(--jidr-color-text-on-accent);
+  --fg: var(--jidr-web-sky-1);
+  border-color: transparent;
+  background: var(--jidr-color-text-on-accent);
+  color: var(--jidr-web-sky-1);
+}
+
+.v-table .v-group th {
+  padding-top: 32px;
+  font-size: 19px;
+  letter-spacing: -0.01em;
+}
+
+.v-table tbody th[scope="row"] {
+  width: 34%;
+}
+
+.v-table td {
+  width: 33%;
+  line-height: 1.5;
+}
+
+.v-table td :is(b, span) {
+  margin-inline-end: 6px;
+}
+
+.v-table .v-yes {
+  color: var(--jidr-color-positive);
+}
+
+.v-table a {
+  white-space: nowrap;
+}
+
+.v-faq {
+  grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr));
+}
+
 /* Releases */
 .w-page .r-list {
   margin-inline: auto;
