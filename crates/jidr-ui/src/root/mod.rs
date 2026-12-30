@@ -353,8 +353,12 @@ fn short_error(e: &JidrError) -> String {
 }
 
 /// The failure explanation when the error says more than the step does:
-/// a boot timeout names how long Jidr waited.
+/// a boot timeout names how long Jidr waited, and a refusal says what to do
+/// (the step's own text would blame the connection).
 fn detail(name: &str, e: &JidrError) -> String {
+    if e.code == ErrorCode::Usage {
+        return e.message.clone();
+    }
     if e.code == ErrorCode::BootTimeout {
         let waited = e
             .message
@@ -919,6 +923,27 @@ mod tests {
             sheet_vm(&s, Some(&info), now).state,
             RootSheetState::Unverified
         );
+    }
+
+    /// Regression: a chosen Magisk APK that left the download cache was shown
+    /// as a failed download, with the advice to check the connection.
+    #[test]
+    fn a_refused_setup_shows_the_daemons_reason() {
+        let info = pixel();
+        let e = JidrError::usage("the Magisk 28.1 APK isn't in the download cache any more");
+        let s = Sheet {
+            device: Some(info.device.id),
+            outcome: Some(Outcome::Failed {
+                failure: steps::failure(&e, steps::DOWNLOAD),
+                secs: 0,
+                detail: detail("Pixel", &e),
+            }),
+            ..Sheet::default()
+        };
+        let vm = sheet_vm(&s, Some(&info), Instant::now());
+        assert_eq!(vm.state, RootSheetState::Failed);
+        assert_eq!(vm.reason, "setup couldn't start");
+        assert_eq!(vm.detail, e.message);
     }
 
     #[test]
