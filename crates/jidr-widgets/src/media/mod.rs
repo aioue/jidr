@@ -136,7 +136,7 @@ const SCREEN_WITHIN: Duration = Duration::from_secs(5);
 
 /// The screen's size and rotation ([`jidr_adb::Adb::screen`]), unless Android
 /// takes longer than `within`.
-async fn shown_screen(adb: &jidr_adb::Adb, within: Duration) -> Option<((u32, u32), u8)> {
+async fn shown_screen(adb: &jidr_adb::Adb, within: Duration) -> Option<((u32, u32), Option<u8>)> {
     tokio::time::timeout(within, adb.screen()).await.ok()?.ok()
 }
 
@@ -185,7 +185,9 @@ pub async fn call(
             // an upright device): turn the image to match, so that a point in
             // it is the point input.tap taps.
             let screen = shown_screen(&t.adb(), SCREEN_WITHIN).await;
-            let turn = screen.map_or(0, |(_, shown)| turn_to(shown, &format));
+            let turn = screen
+                .and_then(|(_, shown)| shown)
+                .map_or(0, |shown| turn_to(shown, &format));
             if turn != 0 && !png.is_empty() {
                 (png, w, h) = jidr_core::shot::turn_png(&png, turn)?;
             }
@@ -532,6 +534,20 @@ mod tests {
         let screen = shown_screen(&jidr_adb::Adb::new(adb), Duration::from_millis(300)).await;
         assert_eq!(screen, None);
         assert!(asked.elapsed() < Duration::from_secs(20), "it waited");
+    }
+
+    /// An unknown rotation isn't an upright one: the image of a device held
+    /// sideways would be turned away from what it shows.
+    #[tokio::test]
+    async fn an_unknown_rotation_is_not_taken_for_upright() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = json!([
+            { "args": ["shell", "wm size"], "stdout": "Physical size: 720x1280\n" },
+            { "exit": 1 }
+        ]);
+        let adb = jidr_testkit::install_fake(dir.path(), "adb", &rules).unwrap();
+        let screen = shown_screen(&jidr_adb::Adb::new(adb), Duration::from_secs(20)).await;
+        assert_eq!(screen, Some(((720, 1280), None)));
     }
 
     #[test]

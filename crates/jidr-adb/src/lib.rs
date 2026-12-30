@@ -249,8 +249,8 @@ impl Adb {
     }
 
     /// [`screen_size`](Self::screen_size) and the rotation it has applied, in
-    /// quarter turns (`ROTATION_90` is 1).
-    pub async fn screen(&self) -> JidrResult<((u32, u32), u8)> {
+    /// quarter turns (`ROTATION_90` is 1); `None` when Android doesn't say.
+    pub async fn screen(&self) -> JidrResult<((u32, u32), Option<u8>)> {
         let wm = self.shell("wm size").await?;
         let (w, h) = parse_wm_size(&wm).ok_or_else(|| {
             JidrError::unexpected(format!("can't read the screen size from {:?}", wm.trim()))
@@ -261,7 +261,7 @@ impl Adb {
             .await
             .unwrap_or_default();
         let quarter = match window_rotation(&window) {
-            Some(quarter) => quarter,
+            Some(quarter) => Some(quarter),
             // A window manager that doesn't say: the input dispatcher's
             // `SurfaceOrientation` (gone on API 37).
             None => surface_orientation(
@@ -271,7 +271,8 @@ impl Adb {
                     .unwrap_or_default(),
             ),
         };
-        let size = if quarter % 2 == 1 { (h, w) } else { (w, h) };
+        let turned = quarter.is_some_and(|q| q % 2 == 1);
+        let size = if turned { (h, w) } else { (w, h) };
         Ok((size, quarter))
     }
 
@@ -684,14 +685,13 @@ pub fn parse_wm_size(text: &str) -> Option<(u32, u32)> {
     pick("Override size:").or_else(|| pick("Physical size:"))
 }
 
-/// `SurfaceOrientation: 1` in `dumpsys input`, in quarter turns; 0 without it.
-pub fn surface_orientation(dumpsys_line: &str) -> u8 {
+/// `SurfaceOrientation: 1` in `dumpsys input`, in quarter turns.
+pub fn surface_orientation(dumpsys_line: &str) -> Option<u8> {
     dumpsys_line
         .split(':')
         .nth(1)
         .and_then(|o| o.trim().parse::<u8>().ok())
         .filter(|o| *o < 4)
-        .unwrap_or(0)
 }
 
 /// The default display's rotation in quarter turns, from `dumpsys window
@@ -787,11 +787,11 @@ mod tests {
 
     #[test]
     fn surface_orientation_in_quarter_turns() {
-        assert_eq!(surface_orientation("    SurfaceOrientation: 0"), 0);
-        assert_eq!(surface_orientation("    SurfaceOrientation: 1"), 1);
-        assert_eq!(surface_orientation("    SurfaceOrientation: 2"), 2);
-        assert_eq!(surface_orientation("    SurfaceOrientation: 3"), 3);
-        assert_eq!(surface_orientation(""), 0);
+        for q in 0..4 {
+            let line = format!("    SurfaceOrientation: {q}");
+            assert_eq!(surface_orientation(&line), Some(q));
+        }
+        assert_eq!(surface_orientation(""), None);
     }
 
     #[test]
