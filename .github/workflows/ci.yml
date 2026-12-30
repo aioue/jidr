@@ -307,9 +307,11 @@ jobs:
       - name: Build the fingerprint scenario injector (D52)
         run: cargo xtask fingerprint-dex
       - name: Build the emulator test binaries
+        # Only the emulator tests' binaries go into the archive: every shard
+        # downloads it. The filter covers what the shards' filters can select.
         run: |
           mkdir -p "$RUNNER_TEMP/emulator-tests"
-          cargo nextest archive --workspace --features emulator --archive-file "$RUNNER_TEMP/emulator-tests/tests.tar.zst"
+          cargo nextest archive --workspace --features emulator -E 'binary(~_emulator) | binary(agent_tasks)' --archive-file "$RUNNER_TEMP/emulator-tests/tests.tar.zst"
           # A tar keeps the executable bits an artifact would drop.
           tar -cf "$RUNNER_TEMP/emulator-tests/extras.tar" -C target \
             debug/jidr-fake-tool jidr-helper/x86_64/jidr-helper jidr-helper/jidr-fingerprint.dex
