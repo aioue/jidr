@@ -59,6 +59,9 @@ const ADB_TIMEOUT: Duration = Duration::from_secs(600);
 /// about a minute.
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
+/// How many files in a row may fail to copy before the rest of a round waits
+/// for the next one: on a full device each would cost an `adb push`.
+const GIVE_UP_AFTER: usize = 3;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -858,6 +861,36 @@ struct Failed {
     /// Those of `paths` that must overwrite the device's copy: a folder is
     /// otherwise re-sent with only what is newer than the device's files.
     overwrite: BTreeSet<PathBuf>,
+    /// Those of `paths` that were given up on without a try. They go first,
+    /// so files that never copy can't keep them waiting.
+    untried: BTreeSet<PathBuf>,
+}
+
+impl Failed {
+    /// What the next retry sends.
+    fn next(&self) -> BTreeSet<PathBuf> {
+        if self.untried.is_empty() {
+            self.paths.clone()
+        } else {
+            self.untried.clone()
+        }
+    }
+
+    /// Takes the outcome of sending `sent` (with all that is in its folders):
+    /// of those paths, only `failed` are still to be sent.
+    fn update(&mut self, sent: &BTreeSet<PathBuf>, failed: Failed) {
+        let left = |p: &PathBuf| !p.ancestors().any(|a| sent.contains(a));
+        self.paths.retain(left);
+        self.overwrite.retain(left);
+        self.untried.retain(left);
+        self.extend(failed);
+    }
+
+    fn extend(&mut self, other: Failed) {
+        self.paths.extend(other.paths);
+        self.overwrite.extend(other.overwrite);
+        self.untried.extend(other.untried);
+    }
 }
 
 /// What one copy did.
@@ -903,7 +936,7 @@ impl Run {
     ) -> StopReason {
         let mut retry = Retry::default();
         let sent = self.mirror(&mirror).await;
-        self.settle(&mut retry, sent);
+        self.settle(&mut retry, &BTreeSet::new(), sent);
         let mut pending = Debouncer::default();
         loop {
             let due = [pending.deadline(), retry.at]
@@ -925,20 +958,25 @@ impl Run {
                 },
                 () = tokio::time::sleep_until(tokio::time::Instant::from_std(due)) => {
                     let now = Instant::now();
-                    let changed = pending.take(now);
-                    if changed.is_none() && retry.at.is_none_or(|at| at > now) {
-                        continue;
-                    }
+                    // New changes go alone: what failed before has its own
+                    // timer, so a file that doesn't fit can't hold them up.
+                    let paths = match pending.take(now) {
+                        Some(changed) => changed,
+                        None if retry.at.is_some_and(|at| at <= now) => {
+                            retry.at = None;
+                            retry.failed.next()
+                        }
+                        None => continue,
+                    };
                     if !self.root.is_dir() {
                         return StopReason::FolderGone;
                     }
-                    // What failed before goes with the next batch.
-                    let mut paths = changed.unwrap_or_default();
-                    paths.extend(retry.failed.paths.iter().cloned());
                     match self.apply(&paths, &retry.failed.overwrite).await {
-                        Some(sent) => self.settle(&mut retry, sent),
+                        Some(sent) => self.settle(&mut retry, &paths, sent),
                         // What had failed is nothing to send any more.
-                        None if retry.at.is_some() => self.settle(&mut retry, Sent::default()),
+                        None if !retry.failed.paths.is_empty() => {
+                            self.settle(&mut retry, &paths, Sent::default());
+                        }
                         None => {}
                     }
                 }
@@ -946,28 +984,28 @@ impl Run {
         }
     }
 
-    /// Records a copy's outcome and schedules what failed to be sent again.
-    fn settle(&self, retry: &mut Retry, sent: Sent) {
-        match sent.error {
-            None => {
-                *retry = Retry::default();
-                self.finish(sent.pushed, sent.removed);
-            }
-            Some(e) => {
-                let delay = retry.delay.map_or(RETRY_FIRST, |d| (d * 2).min(RETRY_MAX));
-                *retry = Retry {
-                    failed: sent.failed,
-                    at: Some(Instant::now() + delay),
-                    delay: Some(delay),
-                };
-                {
-                    let mut info = lock(&self.info);
-                    info.state = SyncState::Watching;
-                    info.pushed += sent.pushed;
-                    info.removed += sent.removed;
-                }
-                self.error(&e);
-            }
+    /// Records the outcome of sending `paths`. What failed is sent again when
+    /// `retry.at` comes; that is set here unless it is still ahead.
+    fn settle(&self, retry: &mut Retry, paths: &BTreeSet<PathBuf>, sent: Sent) {
+        retry.failed.update(paths, sent.failed);
+        if retry.failed.paths.is_empty() {
+            *retry = Retry::default();
+            self.finish(sent.pushed, sent.removed);
+            return;
+        }
+        if retry.at.is_none() {
+            let delay = retry.delay.map_or(RETRY_FIRST, |d| (d * 2).min(RETRY_MAX));
+            retry.at = Some(Instant::now() + delay);
+            retry.delay = Some(delay);
+        }
+        {
+            let mut info = lock(&self.info);
+            info.state = SyncState::Watching;
+            info.pushed += sent.pushed;
+            info.removed += sent.removed;
+        }
+        if let Some(e) = sent.error {
+            self.error(&e);
         }
     }
 
@@ -1008,6 +1046,9 @@ impl Run {
         let removed = ops.iter().filter(|o| matches!(o, Op::Remove(_))).count() as u64;
         let mut mkdirs = Vec::new();
         let mut batches = plan::file_batches(&self.root, &ops);
+        // Folders that can't be scanned: only they fail, not the batch.
+        let mut unscanned = Failed::default();
+        let mut scan_error = None;
         for o in &ops {
             if let Op::PushDir(rel) = o {
                 let (root, dir, ignore, max) = (
@@ -1024,14 +1065,11 @@ impl Run {
                 let m = match scanned {
                     Ok(m) => m,
                     Err(e) => {
-                        return Some(Sent {
-                            failed: Failed {
-                                paths: changed.clone(),
-                                overwrite: overwrite.clone(),
-                            },
-                            error: Some(e.message),
-                            ..Default::default()
-                        });
+                        scan_error.get_or_insert(e.message);
+                        unscanned.paths.insert(rel.clone());
+                        let inside = overwrite.iter().filter(|o| o.starts_with(rel));
+                        unscanned.overwrite.extend(inside.cloned());
+                        continue;
                     }
                 };
                 mkdirs.extend(m.mkdirs);
@@ -1044,8 +1082,8 @@ impl Run {
             }
         }
         let prepare = plan::prepare(&self.remote, &ops, &mkdirs);
-        Some(
-            self.run_batches(
+        let mut sent = self
+            .run_batches(
                 &prepare,
                 &batches,
                 Phase::Change,
@@ -1053,8 +1091,10 @@ impl Run {
                 overwrite,
                 removed,
             )
-            .await,
-        )
+            .await;
+        sent.failed.extend(unscanned);
+        sent.error = sent.error.or(scan_error);
+        Some(sent)
     }
 
     /// The first copy.
@@ -1072,7 +1112,8 @@ impl Run {
     }
 
     /// Runs the shell commands, then the pushes, reporting progress. A push
-    /// that fails doesn't stop the others. `changed` and `overwrite` are what
+    /// that fails doesn't stop the others, unless [`GIVE_UP_AFTER`] in a row
+    /// do or adb can't reach the device. `changed` and `overwrite` are what
     /// to send again if the device couldn't be prepared, `removed` what the
     /// commands delete.
     async fn run_batches(
@@ -1114,31 +1155,51 @@ impl Run {
         }
         let total: u64 = batches.iter().map(|b| b.files).sum();
         let mut done = 0;
+        let mut in_a_row = 0;
         for b in batches {
             let dest = format!("{}/", plan::remote_path(&self.remote, &b.dir));
-            let mut lost = Vec::new();
+            // The sources that aren't on the device, and whether each was tried.
+            let mut lost: Vec<(&PathBuf, bool)> = Vec::new();
             for chunk in b.sources.chunks(plan::PUSH_CHUNK) {
-                let Err(e) = self.adb.push_many(chunk, &dest, b.newer_only).await else {
-                    continue;
-                };
-                // adb stops at the first file it can't copy, so send the
-                // chunk's sources one by one. Only when adb ran and said no:
-                // after a timeout or a lost device each would fail too.
-                let one_by_one = e.code == ErrorCode::Sdk && chunk.len() > 1;
-                sent.error.get_or_insert(e.message);
-                if !one_by_one {
-                    lost.extend_from_slice(chunk);
+                if in_a_row >= GIVE_UP_AFTER {
+                    lost.extend(chunk.iter().map(|s| (s, false)));
                     continue;
                 }
+                let Err(e) = self.adb.push_many(chunk, &dest, b.newer_only).await else {
+                    in_a_row = 0;
+                    continue;
+                };
+                let refused = e.code == ErrorCode::Sdk;
+                sent.error.get_or_insert(e.message);
+                if !refused {
+                    // A timeout or a lost device: every other push would fail too.
+                    in_a_row = GIVE_UP_AFTER;
+                    lost.extend(chunk.iter().map(|s| (s, true)));
+                    continue;
+                }
+                if chunk.len() == 1 {
+                    in_a_row += 1;
+                    lost.extend(chunk.iter().map(|s| (s, true)));
+                    continue;
+                }
+                // adb stops at the first file it can't copy, so send the
+                // chunk's sources one by one.
                 for source in chunk {
+                    if in_a_row >= GIVE_UP_AFTER {
+                        lost.push((source, false));
+                        continue;
+                    }
                     let one = std::slice::from_ref(source);
-                    if self.adb.push_many(one, &dest, b.newer_only).await.is_err() {
-                        lost.push(source.clone());
+                    if self.adb.push_many(one, &dest, b.newer_only).await.is_ok() {
+                        in_a_row = 0;
+                    } else {
+                        in_a_row += 1;
+                        lost.push((source, true));
                     }
                 }
             }
             let mut lost_files = 0;
-            for source in lost {
+            for (source, tried) in lost {
                 let Ok(rel) = source.strip_prefix(&self.root) else {
                     continue;
                 };
@@ -1148,6 +1209,9 @@ impl Run {
                     1
                 };
                 sent.failed.paths.insert(rel.to_path_buf());
+                if !tried {
+                    sent.failed.untried.insert(rel.to_path_buf());
+                }
                 if !b.newer_only {
                     sent.failed.overwrite.insert(rel.to_path_buf());
                 }

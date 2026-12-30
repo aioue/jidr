@@ -330,7 +330,7 @@ To keep a mistake from copying a huge tree, `.git`, `node_modules` and `.DS_Stor
 
 A sync lasts as long as its device runs. Stopping, hibernating or deleting the device (or a crash) ends it, and it doesn't resume at the next start or after the daemon restarts: run `sync start` again; its first copy sends the whole folder again.
 
-A copy that fails (a full device, say) doesn't stop the rest of its batch. What didn't arrive is sent again after 1 s, then 2, 4 and so on up to once a minute, and with the next change; `sync list` shows the last error until everything has arrived.
+A copy that fails (a full device, say) doesn't stop the rest of its batch. What didn't arrive is sent again after 1 s, then 2, 4 and so on up to once a minute; new changes don't wait for it. After three files in a row that fail, the rest of that try waits for the next one. `sync list` shows the last error until everything has arrived.
 
 Under the hood these are the `file.sync.*` protocol commands, with `file.sync.*` events for progress and errors.
 
