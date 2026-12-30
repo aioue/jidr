@@ -333,6 +333,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
                 .to_string()
                 .into(),
         );
+        c.app.set_save_device_name(name.into());
         c.app.set_save_root_kind(root_kind(mode));
         c.app.set_save_root_tag(
             tr!(
@@ -494,6 +495,7 @@ mod tests {
             d.device.status = jidr_core::DeviceStatus::Running;
         }
         let (a, b) = (devices[0].device.id, devices[1].device.id);
+        let name = devices[0].device.name.clone();
         ctx.state.borrow_mut().data.insert(
             HostKey::Local,
             crate::bridge::Data {
@@ -512,8 +514,13 @@ mod tests {
         app.invoke_snapshot_save_request();
         assert!(app.get_save_open());
         crate::launcher::open_tab(&ctx, (HostKey::Local, b));
+        assert_eq!(app.get_save_device_name(), name.as_str());
         assert_eq!(REFUSED.get(), Some((a, mode)));
         assert_eq!(SAVING.get(), Some(a));
+        // The buttons take what was noted, and act once.
+        app.invoke_refuse_act();
+        app.invoke_snapshot_save("Now".into());
+        assert_eq!((REFUSED.get(), SAVING.get()), (None, None));
     }
 
     fn list() -> Value {

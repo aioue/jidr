@@ -143,6 +143,8 @@ export component AppWindow inherits Window {
     in-out property <bool> snap-can-save: true;
     in-out property <bool> save-open;
     in-out property <string> save-name;
+    /// The device the dialog was opened for, whichever is selected now.
+    in-out property <string> save-device-name;
     in-out property <RootKind> save-root-kind;
     in-out property <string> save-root-tag;
     in-out property <string> save-hint;
@@ -621,7 +623,7 @@ export component AppWindow inherits Window {
         y: titlebar.height;
         height: root.height - titlebar.height;
         name: root.save-name;
-        device-name: root.selected >= 0 ? root.devices[root.selected].name : "";
+        device-name: root.save-device-name;
         root-kind: root.save-root-kind;
         root-tag: root.save-root-tag;
         sizes-hint: root.save-hint;
