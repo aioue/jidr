@@ -1,9 +1,7 @@
 ---
 // The whole page, in the locale of the route that renders it (D33).
 import Base from "../layouts/Base.astro";
-import Nav from "./Nav.astro";
 import Hero from "./Hero.astro";
-import AppShot from "./AppShot.astro";
 import RootShowcase from "./RootShowcase.astro";
 import Features from "./Features.astro";
 import Compare from "./Compare.astro";
@@ -11,6 +9,7 @@ import Agents from "./Agents.astro";
 import Simulators from "./Simulators.astro";
 import Ci from "./Ci.astro";
 import Docs from "./Docs.astro";
+import Download from "./Download.astro";
 import Sponsors from "./Sponsors.astro";
 import Footer from "./Footer.astro";
 import { links, phase } from "../config";
@@ -20,22 +19,23 @@ const t = strings(Astro.currentLocale);
 ---
 
 <Base>
-  <div class="site jidr-dark" dir={t.dir} lang={t.lang}>
-    <div class="wrap">
-      <Nav />
-      <main id="main">
-        <Hero />
-        <AppShot />
-        <RootShowcase />
-        <Features />
-        <Simulators />
-        <Compare />
-        {phase === "launch" && <Agents />}
-        {phase === "launch" && <Ci />}
-        {phase === "launch" && <Docs />}
-        {links.sponsors && <Sponsors />}
-      </main>
-      <Footer />
-    </div>
+  <div class="site w-page jidr-dark" dir={t.dir} lang={t.lang}>
+    <main id="main">
+      <Hero />
+      <RootShowcase />
+      <Features />
+      <Simulators />
+      <Compare />
+      {phase === "launch" && (
+        <div class="w-dark">
+          <Agents />
+          <Ci />
+        </div>
+      )}
+      {phase === "launch" && <Docs />}
+      {links.sponsors && <div class="wrap"><Sponsors /></div>}
+      {phase === "launch" && <Download />}
+    </main>
+    <div class="w-soil"><div class="wrap"><Footer /></div></div>
   </div>
 </Base>

@@ -1,26 +1,103 @@
 ---
-// From the Workbench landing design (D41, concept 8A).
+// The ground: each device's roots go as deep as its root mode. The full
+// root grows with the scroll (the script at the end) and is drawn whole
+// without JavaScript or with reduced motion. Violet is root and nothing else.
 import Icon from "./Icon.astro";
 import { strings } from "../i18n";
 
 const t = strings(Astro.currentLocale);
+const r = t.root;
+
+// Each path grows between two points of the scroll through the drawing.
+const roots: [d: string, width: number, from: number, to: number][] = [
+  ["M200 0V440", 12, 0, 1],
+  ["M200 26C200 98 128 86 100 152S66 226 58 290", 11, 0.06, 0.7],
+  ["M200 26C200 98 272 86 300 152S334 226 342 290", 11, 0.06, 0.7],
+  ["M105 142C70 160 34 158 6 206", 7, 0.4, 0.68],
+  ["M295 142C330 160 366 158 394 206", 7, 0.4, 0.68],
+  ["M75 214C52 236 34 250 28 292", 5, 0.58, 0.8],
+  ["M325 214C348 236 366 250 372 292", 5, 0.58, 0.8],
+  ["M200 154C200 220 158 226 140 322", 7, 0.36, 0.82],
+  ["M200 154C200 220 242 226 260 322", 7, 0.36, 0.82],
+  ["M165 248C142 270 118 284 108 330", 4, 0.68, 0.9],
+  ["M235 248C258 270 282 284 292 330", 4, 0.68, 0.9],
+  ["M200 262C200 312 180 330 172 384", 5, 0.6, 0.95],
+  ["M200 262C200 312 220 330 228 384", 5, 0.6, 0.95],
+];
+const shell: typeof roots = [
+  ["M200 0V112", 12, 0, 1],
+  ["M200 0C200 52 150 42 128 98", 11, 0, 0.9],
+  ["M200 0C200 52 250 42 272 98", 11, 0, 0.9],
+];
 ---
 
-<section class="lp-sec" id="root">
-  <span class="eyebrow">{t.root.eyebrow}</span>
-  <h2 class="lp-h2">{t.root.title}</h2>
-  <p class="lead">{t.root.lead}</p>
-  <div class="rshow">
-    <div class="rseq2" role="list">
-      {t.root.stepsHtml.map((step, i) => (
-        <div role="listitem"><Icon name="check" class="ic i16 ok" /><span set:html={step} /><span class="r">{t.root.step(i + 1)}</span></div>
-      ))}
+<section class="w-earth" id="root">
+  <div class="w-yard w-under">
+    <div class="w-none"><b>{r.modes.none[0]}</b><p>{r.modes.none[1]}</p></div>
+    <svg class="w-roots" viewBox="0 0 400 440" aria-hidden="true" data-grow>
+      {roots.map(([d, width, from, to]) => <path pathLength="1" d={d} stroke-width={width} style={`--from:${from};--to:${to}`} />)}
+    </svg>
+    <div class="w-shell">
+      <svg class="w-roots" viewBox="100 0 200 120" aria-hidden="true" data-grow>
+        {shell.map(([d, width, from, to]) => <path pathLength="1" d={d} stroke-width={width} style={`--from:${from};--to:${to}`} />)}
+      </svg>
+      <b>{r.modes.shell[0]}</b><p>{r.modes.shell[1]}</p>
     </div>
-    <div class="rres">
-      <span class="rb p-root-strong shape-solid" lang="en"><Icon name="rooted" class="ic" />Rooted · Magisk 30.7</span>
-      <span class="num mut" style="font-size:13px" lang="en">verified 14:02 · uid=0(root)</span>
-      <p class="mut" style="margin:0;font-size:15px;line-height:24px">{t.root.failure}</p>
-      <div class="banner p-warning"><Icon name="shieldAlert" class="ic i14" /><span>{t.root.integrity}</span></div>
+  </div>
+  <div class="w-deep">
+    <div class="w-bend" aria-hidden="true" data-grow></div>
+    <div class="w-trunk" aria-hidden="true" data-grow></div>
+    <div class="w-climb">
+    <div class="w-say"><h2 class="w-title">{r.title}</h2><p>{r.lead}</p></div>
+    <ol class="w-steps">
+      {r.steps.map(([title, body]) => (
+        <li data-grow><i aria-hidden="true"><Icon name="check" class="ic i14" /></i><b>{title}</b>{body && <span set:html={body} />}</li>
+      ))}
+    </ol>
+    </div>
+    <div class="w-sheet jidr-dark" role="img" aria-label={r.sheetLabel} lang="en" dir="ltr">
+      <div class="w-sheet-h"><b>Full root · Pixel-ish 6.1</b><span class="num">emulator-5556</span></div>
+      <div class="w-sheet-b">
+        <span class="w-plate"><Icon name="rooted" class="ic i32" /></span>
+        <strong>Rooted</strong>
+        <span class="rb p-root-strong shape-solid"><Icon name="rooted" class="ic" />Rooted · Magisk 30.7 · verified just now</span>
+        <dl class="proof">
+          <dt>Check</dt><dd>su -c id → uid=0(root) gid=0(root)</dd>
+          <dt>Magisk</dt><dd>30.7 · app installed</dd>
+          <dt>Boot image</dt><dd>patched · original kept</dd>
+          <dt>Took</dt><dd>58 s · 5 of 5 steps</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="w-notes">
+      <p>{r.failure}</p>
+      <p><Icon name="shieldAlert" class="ic i16" />{r.integrity}</p>
     </div>
   </div>
 </section>
+
+<script>
+  // The roots grow down to a line at 72% of the window's height: each part
+  // gets how much of it is above that line, from 0 to 1, in --grown.
+  const parts = [...document.querySelectorAll<HTMLElement>("[data-grow]")];
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let queued = false;
+  const grow = () => {
+    queued = false;
+    const line = innerHeight * 0.72;
+    const grown = parts.map((part) => {
+      if (still.matches) return 1;
+      const { top, height } = part.getBoundingClientRect();
+      return Math.min(1, Math.max(0, (line - top) / height));
+    });
+    parts.forEach((part, i) => part.style.setProperty("--grown", grown[i].toFixed(4)));
+  };
+  const queue = () => {
+    if (!queued) requestAnimationFrame(grow);
+    queued = true;
+  };
+  addEventListener("scroll", queue, { passive: true });
+  addEventListener("resize", queue);
+  still.addEventListener("change", queue);
+  grow();
+</script>

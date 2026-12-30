@@ -12,7 +12,7 @@ Direction **Workbench**: one IDE-like window, dark-first, soft cards, devices op
 | Product brief | `PRODUCT.md` |
 | Brand (icon, symbol, web set) | `../../assets/brand/` |
 
-Chosen concepts: launcher **1A** (sidebar device list and device detail), device window **4A** (docked widget panel), landing page **8A** (headline over the app).
+Chosen concepts: launcher **1A** (sidebar device list and device detail), device window **4A** (docked widget panel), landing page **Roots** (devices on the ground line, their roots as deep as their root mode, then colour tiles), which replaced 8A (headline over the app).
 
 ## Implementation rules (D41)
 

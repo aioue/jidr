@@ -9,10 +9,9 @@ import { strings } from "../i18n";
 const t = strings(Astro.currentLocale);
 ---
 
-<section class="lp-sec" id="agents">
-  <span class="eyebrow">{t.agents.eyebrow}</span>
-  <h2 class="lp-h2">{t.agents.title}</h2>
-  <p class="lead">{t.agents.lead}</p>
+<section class="wrap w-flow w-agents" id="agents">
+  <h2 class="w-title">{t.agents.title}</h2>
+  <p class="w-lead">{t.agents.lead}</p>
   <div class="agent">
     <div class="j-col" style="gap:14px">
       <div class="tools" role="list">

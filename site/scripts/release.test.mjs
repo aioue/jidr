@@ -17,11 +17,11 @@ const releases = [
   // Tagged a minute ago: release.yml hasn't uploaded the DMG yet.
   { tag_name: "v0.3.0", draft: false, prerelease: false, assets: [] },
   { tag_name: "v0.2.1-rc.1", draft: false, prerelease: true, assets: [asset("Jidr-0.2.1-rc.1-arm64.dmg"), asset("SHA256SUMS.txt")] },
-  { tag_name: "v0.2.0", draft: false, prerelease: false, assets: [asset("Jidr-0.2.0-arm64.dmg", 21969767), asset("SHA256SUMS.txt")] },
+  { tag_name: "v0.2.0", draft: false, prerelease: false, assets: [asset("Jidr-0.2.0-arm64.dmg", 21969767), asset("jidr-0.2.0-x86_64.msi", 27922432), asset("jidr_0.2.0_amd64.deb"), asset("SHA256SUMS.txt")] },
   { tag_name: "v0.1.0", draft: false, prerelease: false, assets: [asset("Jidr-0.1.0-arm64.dmg"), asset("SHA256SUMS.txt")] },
 ];
 
-const sums = `${SHA_020}  Jidr-0.2.0-arm64.dmg\n94977513a2c2944f5d968af70ce3df4b02dc39bf4a0a7226d8e6c5c237a49eab  jidr-mcp-0.2.0-darwin-arm64.mcpb\n`;
+const sums = `${SHA_020}  Jidr-0.2.0-arm64.dmg\n${SHA_010}  jidr-0.2.0-x86_64.msi\n94977513a2c2944f5d968af70ce3df4b02dc39bf4a0a7226d8e6c5c237a49eab  jidr-mcp-0.2.0-darwin-arm64.mcpb\n`;
 
 test("skips releases whose files aren't uploaded yet, drafts and prereleases", () => {
   assert.equal(pickRelease(releases)?.version, "0.2.0");
@@ -39,7 +39,7 @@ test("sizes are decimal megabytes", () => {
   assert.equal(sizeMb(21931184), "21.9");
 });
 
-test("reads the release and its checksum from GitHub", async () => {
+test("reads the installers a release carries, each with its checksum", async () => {
   const seen = [];
   const fetch = async (url, init) => {
     seen.push({ url, auth: init?.headers?.Authorization });
@@ -49,9 +49,10 @@ test("reads the release and its checksum from GitHub", async () => {
   const r = await latestRelease("https://github.com/o/r", { fetch, token: "t" });
   assert.deepEqual(r, {
     version: "0.2.0",
-    sizeMb: "22.0",
-    sha256: SHA_020,
-    dmg: "https://github.com/o/r/releases/download/x/Jidr-0.2.0-arm64.dmg",
+    files: {
+      dmg: { url: "https://github.com/o/r/releases/download/x/Jidr-0.2.0-arm64.dmg", sizeMb: "22.0", sha256: SHA_020 },
+      msi: { url: "https://github.com/o/r/releases/download/x/jidr-0.2.0-x86_64.msi", sizeMb: "27.9", sha256: SHA_010 },
+    },
   });
   assert.equal(seen[0].url, "https://api.github.com/repos/o/r/releases?per_page=10");
   assert.equal(seen[0].auth, "Bearer t");

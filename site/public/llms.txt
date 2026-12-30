@@ -1,12 +1,12 @@
 # Jidr (جذر)
 
-> Jidr is a free, open-source Android emulator manager for Apple Silicon Macs, written in Rust: an open-source alternative to Genymotion Desktop. It creates and runs virtual Android phones and tablets from Google's emulator images, roots them in one click (Shell root with `adb root`, or Full root with Magisk, verified with `su -c id`), and ships a desktop app, a CLI with JSON output and an MCP server for AI agents. On a Mac with Xcode it also drives iOS simulators and can slim them to about 1 GB of RAM each, so one tool covers Android and iOS. No accounts, no telemetry, no paid tier.
+> Jidr is a free, open-source Android emulator manager for Mac, Linux and Windows, written in Rust: an open-source alternative to Genymotion Desktop. It creates and runs virtual Android phones and tablets from Google's emulator images, roots them in one click (Shell root with `adb root`, or Full root with Magisk, verified with `su -c id`), and ships a desktop app, a CLI with JSON output and an MCP server for AI agents. On a Mac with Xcode it also drives iOS simulators and can slim them to about 1 GB of RAM each, so one tool covers Android and iOS. No accounts, no telemetry, no paid tier.
 
 Jidr is not affiliated with Google or Genymotion. Site: https://jidr.ly · Source: https://github.com/jidr-dev/jidr · X: https://x.com/Jidr_ly (@Jidr_ly)
 
 ## What it does
 
-- Devices: create, clone, start, stop and delete virtual devices (API 29–36, arm64). Jidr keeps its own SDK copy and never modifies Android Studio's SDK or AVDs.
+- Devices: create, clone, start, stop and delete virtual devices (API 29–37; arm64 on Apple Silicon, x86_64 on Linux and Windows). Jidr keeps its own SDK copy and never modifies Android Studio's SDK or AVDs.
 - Root: None, Shell root (`adb root`) or Full root (Magisk patched into a per-device copy of the ramdisk, then verified). Revert at any time. Play Store images get a guided beta.
 - Widgets: battery, rotation and motion sensors, network (Wi-Fi, mobile data, speed and delay profiles), calls, SMS and signal bars, GPS with GPX/KML route replay, fingerprint, the host webcam as the camera, clipboard, developer toggles.
 - Media and state: PNG screenshots, MP4 recordings, snapshots tagged with the root mode they were taken in.
@@ -21,16 +21,18 @@ Full comparison: https://jidr.ly/vs/genymotion/
 
 - Free and open source (Apache-2.0; the desktop app is GPL-3.0-only).
 - Includes features Genymotion sells in paid plans: CLI automation, network speed and delay profiles, GPS route replay, quick boot and a root toggle.
-- Uses Google's official emulator images and the AOSP emulator, run locally on the Mac.
-- macOS 14 or later on Apple Silicon, and x86_64 Linux; on x86_64 Windows 11 a preview of the command line only, as a zip on GitHub releases from the first release after Windows support landed (check the release's assets; no desktop app there yet).
+- Uses Google's official emulator images and the AOSP emulator, run locally on your computer.
+- Runs on macOS 14 or later on Apple Silicon, x86_64 Linux with KVM, and x86_64 Windows 11: the same desktop app, CLI and MCP server on all three. iOS simulators need a Mac.
 - Some Genymotion features are planned but not built yet, such as operator and SIM identity, IMEI changes, disk speed limits and gamepad passthrough.
 
 ## Install
 
-Requirements: macOS 14 or later on Apple Silicon, and about 10 GB of free disk space for the SDK and one system image. iOS simulators also need full Xcode with an iOS runtime (iOS 18.5 or later for slim simulators).
+Requirements: macOS 14 or later on Apple Silicon, x86_64 Linux with KVM and glibc 2.35 or later, or Windows 11 on x64 with the Windows Hypervisor Platform on; and about 10 GB of free disk space for the SDK and one system image. iOS simulators need a Mac with full Xcode with an iOS runtime (iOS 18.5 or later for slim simulators).
 
 - Homebrew: `brew install --cask abdurahmanalmehdi/tap/jidr` installs Jidr.app and puts the `jidr` CLI on your PATH. Update with `brew upgrade --cask jidr`.
 - DMG: download `Jidr-<version>-arm64.dmg` from the latest release (https://github.com/jidr-dev/jidr/releases/latest) and drag Jidr to Applications. The CLI is at `/Applications/Jidr.app/Contents/Helpers/jidr`.
+- Linux: `Jidr-<version>-x86_64.AppImage`, `jidr_<version>_amd64.deb` or a tarball from the latest release. Steps: https://github.com/jidr-dev/jidr/blob/main/docs/cli.md#linux
+- Windows: `jidr-<version>-x86_64.msi` from the latest release, a per-user installer. It isn't signed, so check its SHA-256 first. Steps: https://github.com/jidr-dev/jidr/blob/main/docs/cli.md#windows
 - MCP: `claude mcp add jidr -- jidr mcp` for Claude Code; for Claude Desktop, open the `.mcpb` from the latest release. Jidr is in the MCP Registry as `io.github.jidr-dev/jidr`.
 
 ## Docs
