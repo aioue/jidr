@@ -156,12 +156,13 @@ pub async fn call(
                 .await
                 .map_err(grpc_err("getScreenshot"))?
                 .into_inner();
+            // Both forms: an empty file is not a screenshot either.
+            if img.image.is_empty() {
+                return Err(JidrError::unexpected(
+                    "the display is off (empty screenshot); press the power key to wake it",
+                ));
+            }
             if p.inline {
-                if img.image.is_empty() {
-                    return Err(JidrError::unexpected(
-                        "the display is off (empty screenshot); press the power key to wake it",
-                    ));
-                }
                 let screen = match p.max_size {
                     Some(_) => t.adb().screen_size().await.ok(),
                     None => None,

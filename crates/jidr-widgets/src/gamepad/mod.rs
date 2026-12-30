@@ -100,13 +100,16 @@ async fn write_line<W: AsyncWrite + Unpin>(w: &mut W, v: &Value) -> std::io::Res
 }
 
 /// Replays `rx` into `hid` on `w`, one report per change, until a stop,
-/// a cancel (an error), the controller going away or `w` closing. Returns
-/// why it ended and how many reports it sent.
+/// a cancel (an error), the controller going away, `w` closing or `gone`
+/// saying that `hid` has ended (an untouched controller writes nothing, so a
+/// stopped device wouldn't show otherwise). Returns why it ended and how many
+/// reports it sent.
 pub async fn forward<W: AsyncWrite + Unpin>(
     rx: &mut mpsc::Receiver<PadEvent>,
     w: &mut W,
     stop: &AtomicBool,
     cancel: &Cancel,
+    mut gone: impl FnMut() -> bool,
 ) -> JidrResult<(Ended, u64)> {
     let mut pad = Pad::default();
     let mut sent = 0;
@@ -114,6 +117,9 @@ pub async fn forward<W: AsyncWrite + Unpin>(
         cancel.check()?;
         if stop.load(Ordering::Relaxed) {
             return Ok((Ended::Disconnected, sent));
+        }
+        if gone() {
+            return Ok((Ended::DeviceStopped, sent));
         }
         let ev = match tokio::time::timeout(TICK, rx.recv()).await {
             Err(_) => continue,
@@ -197,7 +203,8 @@ async fn connect(ctx: &CallCtx, pads: &Pads, p: ConnectParams) -> JidrResult<Val
     }
 
     ctx.report(None, &format!("{} → {name}", controller.name));
-    let (ended, reports) = forward(&mut rx, &mut stdin, &reg.flag, &ctx.cancel).await?;
+    let hid_ended = || matches!(child.try_wait(), Ok(Some(_)));
+    let (ended, reports) = forward(&mut rx, &mut stdin, &reg.flag, &ctx.cancel, hid_ended).await?;
     // EOF ends `hid`, and the guest removes the controller.
     drop(stdin);
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
@@ -256,7 +263,8 @@ mod tests {
             tx.send(ev).await.unwrap();
         }
         let mut out = Vec::new();
-        let (ended, sent) = forward(&mut rx, &mut out, &AtomicBool::new(false), &Cancel::new())
+        let stop = AtomicBool::new(false);
+        let (ended, sent) = forward(&mut rx, &mut out, &stop, &Cancel::new(), || false)
             .await
             .unwrap();
         assert_eq!((ended, sent), (Ended::Unplugged, 2));
@@ -271,17 +279,30 @@ mod tests {
     async fn stops_on_disconnect_and_on_cancel() {
         let (_tx, mut rx) = mpsc::channel::<PadEvent>(1);
         let stop = AtomicBool::new(true);
-        let (ended, sent) = forward(&mut rx, &mut Vec::new(), &stop, &Cancel::new())
+        let (ended, sent) = forward(&mut rx, &mut Vec::new(), &stop, &Cancel::new(), || false)
             .await
             .unwrap();
         assert_eq!((ended, sent), (Ended::Disconnected, 0));
 
         let cancel = Cancel::new();
         cancel.cancel();
-        let e = forward(&mut rx, &mut Vec::new(), &AtomicBool::new(false), &cancel)
+        let stop = AtomicBool::new(false);
+        let e = forward(&mut rx, &mut Vec::new(), &stop, &cancel, || false)
             .await
             .unwrap_err();
         assert!(jidr_core::cancel::is_cancelled(&e));
+    }
+
+    /// Regression: with the controller untouched nothing was written, so the
+    /// job went on after its device had stopped.
+    #[tokio::test]
+    async fn an_ended_hid_ends_the_job_without_any_input() {
+        let (_tx, mut rx) = mpsc::channel::<PadEvent>(1);
+        let stop = AtomicBool::new(false);
+        let (cancel, mut w) = (Cancel::new(), Vec::new());
+        let done = forward(&mut rx, &mut w, &stop, &cancel, || true);
+        let done = tokio::time::timeout(Duration::from_secs(5), done).await;
+        assert_eq!(done.unwrap().unwrap(), (Ended::DeviceStopped, 0));
     }
 
     #[tokio::test]
@@ -293,7 +314,8 @@ mod tests {
         let (w, r) = tokio::io::duplex(64);
         drop(r);
         let mut w = w;
-        let (ended, sent) = forward(&mut rx, &mut w, &AtomicBool::new(false), &Cancel::new())
+        let stop = AtomicBool::new(false);
+        let (ended, sent) = forward(&mut rx, &mut w, &stop, &Cancel::new(), || false)
             .await
             .unwrap();
         assert_eq!((ended, sent), (Ended::DeviceStopped, 0));
