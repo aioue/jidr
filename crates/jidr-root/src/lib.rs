@@ -55,8 +55,7 @@ pub struct RootProvider {
     /// How long a Full-root setup waits for the granted shell `su` to answer
     /// before it cold-boots once more.
     su_settle: Duration,
-    /// The releases the boot hook knows as pinned, the one to update to
-    /// first; `None`: `assets/magisk-pins.toml` (tests replace it).
+    /// The pinned releases, the one to install and update to first; `None`: `assets/magisk-pins.toml` (tests replace it).
     pins: Option<Vec<MagiskPin>>,
 }
 
@@ -78,12 +77,19 @@ impl RootProvider {
         }
     }
 
-    /// A provider whose boot hook takes `pins` as the pinned releases
+    /// A provider that takes `pins` as the pinned releases
     /// (tests: no offline test has the real one).
     pub fn with_pins(pins: Vec<MagiskPin>) -> Self {
         Self {
             pins: Some(pins),
             ..Self::default()
+        }
+    }
+
+    fn pins(&self) -> JidrResult<Vec<MagiskPin>> {
+        match &self.pins {
+            Some(pins) => Ok(pins.clone()),
+            None => magisk::pins::pins(),
         }
     }
 }
@@ -97,7 +103,8 @@ pub struct SetParams {
     pub mode: RootMode,
     /// SHA-256 of a Magisk APK already in the download cache (the CLI imports
     /// it with `--magisk <path>` before calling this); overrides the pinned
-    /// release (D30, offline).
+    /// release (D30, offline). Without it, a device that is in Full root with
+    /// an APK chosen this way keeps it.
     #[serde(default)]
     pub magisk_sha256: Option<String>,
 }
@@ -218,7 +225,7 @@ impl CommandProvider for RootProvider {
                 ensure_running(&device)?;
                 to_value(verify::verify(ctx, &device).await?)
             }
-            "root.set" => set(ctx, parse_params(params)?, self.su_settle).await,
+            "root.set" => set(ctx, parse_params(params)?, &self.pins()?, self.su_settle).await,
             "root.writable_system" => writable::set(ctx, parse_params(params)?).await,
             "root.module.install" => {
                 let p: ModuleInstallParams = parse_params(params)?;
@@ -260,11 +267,7 @@ impl CommandProvider for RootProvider {
                 writable::on_booted(ctx, device).await
             }
             RootMode::Magisk => {
-                let pins = match &self.pins {
-                    Some(pins) => pins.clone(),
-                    None => magisk::pins::pins().unwrap_or_default(),
-                };
-                magisk::on_booted(ctx, device, &pins).await
+                magisk::on_booted(ctx, device, &self.pins().unwrap_or_default()).await
             }
             RootMode::None => Ok(()),
         }
@@ -307,7 +310,12 @@ pub(crate) fn ensure_running(device: &Device) -> JidrResult<()> {
     }
 }
 
-async fn set(ctx: &CallCtx, p: SetParams, su_settle: Duration) -> JidrResult<Value> {
+async fn set(
+    ctx: &CallCtx,
+    p: SetParams,
+    pins: &[MagiskPin],
+    su_settle: Duration,
+) -> JidrResult<Value> {
     let device = ctx.daemon.device(&p.device).await?;
     if p.mode == RootMode::Adb && !device.image.allows_adb_root() {
         return Err(JidrError::usage(format!(
@@ -321,7 +329,7 @@ async fn set(ctx: &CallCtx, p: SetParams, su_settle: Duration) -> JidrResult<Val
         writable::drop_overlay_live(ctx, &device).await;
     }
     if p.mode == RootMode::Magisk {
-        return magisk::to_magisk(ctx, &device, p.magisk_sha256.as_deref(), su_settle).await;
+        return magisk::to_magisk(ctx, &device, p.magisk_sha256, pins, su_settle).await;
     }
 
     let changed = device.root.mode != p.mode;

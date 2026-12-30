@@ -41,7 +41,7 @@ fn exec_rule(home: &str, ssh_home: &str) -> Value {
 fn hosted() -> Hosted {
     let server = Env::new();
     let mut client = Env::new();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let home = server.home.to_str().unwrap().to_owned();
     let ssh_home = server
         .home
@@ -231,7 +231,7 @@ fn a_remote_protocol_mismatch_says_which_side_to_upgrade_and_never_restarts() {
     const DIAL: &str = r#"{"jsonrpc":"2.0","method":"dial","params":{"ssh_client":"10.0.0.2 5000 22","ssh_connection":"10.0.0.2 5000 10.0.0.1 22"}}"#;
 
     let mut h = hosted();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let socket = tmp.path().join("stale.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let server = std::thread::spawn(move || {
@@ -471,7 +471,7 @@ fn files_under(dir: &std::path::Path) -> Vec<PathBuf> {
 #[test]
 fn install_on_a_host_uploads_the_apk_and_deletes_it_afterwards() {
     let h = hosted_with_mini();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     h.server.ok(&["device", "create", "Pixel", "--image", "35"]);
     h.server.ok(&["device", "start", "Pixel"]);
     let server_log = logging_adb(&h.server, tmp.path());
@@ -492,7 +492,7 @@ fn install_on_a_host_uploads_the_apk_and_deletes_it_afterwards() {
     assert_eq!(files_under(&transfers), Vec::<PathBuf>::new());
 
     // The same command on this machine's own daemon moves nothing.
-    let local_log_dir = tempfile::tempdir().unwrap();
+    let local_log_dir = jidr_testkit::short_tempdir().unwrap();
     h.client.ok(&["device", "create", "Phone", "--image", "35"]);
     h.client.ok(&["device", "start", "Phone"]);
     let client_log = logging_adb(&h.client, local_log_dir.path());
@@ -512,7 +512,7 @@ fn install_on_a_host_uploads_the_apk_and_deletes_it_afterwards() {
 #[test]
 fn a_file_a_command_writes_on_a_host_is_downloaded_to_the_local_path() {
     let h = hosted_with_mini();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     h.server.ok(&["device", "create", "Pixel", "--image", "35"]);
     let zip = tmp.path().join("logs.zip");
 

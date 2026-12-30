@@ -122,6 +122,8 @@ const PLIST_GOLDEN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   </dict>
   <key>AbandonProcessGroup</key>
   <true/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
 </dict>
 </plist>
 "#;

@@ -225,11 +225,19 @@ pub(crate) async fn cold_boot(ctx: &CallCtx, device: &Device) -> JidrResult<Devi
 pub(crate) async fn to_magisk(
     ctx: &CallCtx,
     device: &Device,
-    magisk_sha256: Option<&str>,
+    magisk_sha256: Option<String>,
+    pins: &[MagiskPin],
     su_settle: Duration,
 ) -> JidrResult<Value> {
     let changed = device.root.mode != RootMode::Magisk;
-    match to_magisk_inner(ctx, device, changed, magisk_sha256, su_settle).await {
+    let pin = pins
+        .first()
+        .ok_or_else(|| JidrError::unexpected("no Magisk release is pinned"))?;
+    let sha256 = match magisk_sha256 {
+        Some(sha) => Some(sha),
+        None => kept_apk(ctx, device, pins)?,
+    };
+    match to_magisk_inner(ctx, device, changed, pin, sha256.as_deref(), su_settle).await {
         Ok(v) => Ok(v),
         Err(e) => {
             let _ = ctx
@@ -241,18 +249,53 @@ pub(crate) async fn to_magisk(
     }
 }
 
+/// The SHA-256 of the APK a Full-root device was set up from, if it is none
+/// of `pins`: the user chose it (`--magisk`).
+fn chosen_apk(device: &Device, pins: &[MagiskPin]) -> Option<String> {
+    device
+        .root
+        .patched_ramdisk_path
+        .as_deref()
+        .and_then(patch::read_provenance)
+        .and_then(|p| p.apk_sha256)
+        .filter(|sha| pins.iter().all(|p| p.sha256 != *sha))
+}
+
+/// The [`chosen_apk`] of a device that is set up again, as after a data
+/// reset: installing the pinned release instead would swap its Magisk
+/// unasked. An error when the download cache no longer has it.
+fn kept_apk(ctx: &CallCtx, device: &Device, pins: &[MagiskPin]) -> JidrResult<Option<String>> {
+    if device.root.mode != RootMode::Magisk {
+        return Ok(None);
+    }
+    let Some(sha) = chosen_apk(device, pins) else {
+        return Ok(None);
+    };
+    let cache = DownloadCache::new(ctx.daemon.paths().downloads());
+    if cache.get_verified(&sha)?.is_none() {
+        let version = device.root.magisk_version.as_deref().unwrap_or_default();
+        let name = &device.name;
+        return Err(JidrError::usage(format!(
+            "the Magisk {version} APK chosen for {name} isn't in the download cache any more: \
+             name it with `jidr root set {name:?} magisk --magisk <apk>`, or run \
+             `jidr root set {name:?} none` first to switch to the pinned release"
+        )));
+    }
+    Ok(Some(sha))
+}
+
 async fn to_magisk_inner(
     ctx: &CallCtx,
     device: &Device,
     changed: bool,
+    pin: &MagiskPin,
     magisk_sha256: Option<&str>,
     su_settle: Duration,
 ) -> JidrResult<Value> {
-    let pin = pins::default_pin()?;
     let adb_root_allowed = device.image.allows_adb_root();
 
     ctx.report(None, "Resolving the Magisk release");
-    let (apk, apk_sha, version) = resolve_apk(ctx, &pin, magisk_sha256).await?;
+    let (apk, apk_sha, version) = resolve_apk(ctx, pin, magisk_sha256).await?;
 
     let patched = ensure_patched(ctx, device, &version, &apk, &apk_sha).await?;
     let device = ctx
@@ -418,14 +461,7 @@ pub(crate) async fn on_booted(
     // Re-patch only from an APK that is already cached; never fetch here
     // (a boot must not block on, or be slowed by, the network).
     let cache = DownloadCache::new(ctx.daemon.paths().downloads());
-    let chosen = device
-        .root
-        .patched_ramdisk_path
-        .as_deref()
-        .and_then(patch::read_provenance)
-        .and_then(|p| p.apk_sha256)
-        .filter(|sha| pins.iter().all(|p| p.sha256 != *sha));
-    let release = match chosen {
+    let release = match chosen_apk(device, pins) {
         // Pruned from the cache: the patch stays as it is.
         Some(sha) => cache.get_verified(&sha).ok().flatten().and_then(|apk| {
             let version = patch::version_from_apk(&apk).ok()?;

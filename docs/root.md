@@ -72,7 +72,10 @@ set up with `--magisk` from another APK keeps that APK.
 `jidr device reset` wipes `/data`, and with it the Magisk app, its environment
 and the `su` grants. The device stays in Full-root mode with health
 `unverified`, and `root status` says so. Run `jidr root set <device> magisk`
-again to set it up.
+again to set it up. A device set up with `--magisk` gets the same APK again; if
+that is no longer in the download cache, the command says to name it with
+`--magisk <apk>`. To switch such a device to the pinned release, run
+`jidr root set <device> none` first.
 
 ## Offline Magisk
 

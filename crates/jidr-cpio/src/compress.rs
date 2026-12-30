@@ -189,8 +189,6 @@ fn read_limited<R: Read>(reader: &mut R, format: &'static str) -> Result<Vec<u8>
     Ok(out)
 }
 
-// ---- gzip (RFC 1952) -------------------------------------------------------
-
 const FHCRC: u8 = 0x02;
 const FEXTRA: u8 = 0x04;
 const FNAME: u8 = 0x08;
@@ -323,8 +321,6 @@ fn lz4_legacy_compress(data: &[u8], level: i32) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
-
-// ---- xz ----------------------------------------------------------------------
 
 fn xz_decompress(bytes: &[u8]) -> Result<(Vec<u8>, usize)> {
     let stream = liblzma::stream::Stream::new_stream_decoder(XZ_MEMLIMIT, 0)

@@ -47,7 +47,7 @@ async fn mcp_with_a_down_host(root: &std::path::Path) -> (TestDaemon, Mcp) {
 
 #[tokio::test]
 async fn hosts_list_has_this_machine_and_the_host_that_is_down() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (local, mcp) = mcp_with_a_down_host(tmp.path()).await;
 
     let list = mcp.ok("hosts_list", json!({})).await;
@@ -74,7 +74,7 @@ async fn hosts_list_has_this_machine_and_the_host_that_is_down() {
 
 #[tokio::test]
 async fn calls_reach_this_machine_and_name_the_host_that_is_down() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (local, mcp) = mcp_with_a_down_host(tmp.path()).await;
 
     mcp.ok(

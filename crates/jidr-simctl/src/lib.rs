@@ -301,8 +301,6 @@ impl Simctl {
         }
     }
 
-    // ---- listing --------------------------------------------------------
-
     pub async fn devices(&self) -> JidrResult<Vec<SimDevice>> {
         let out = self.run(&["list", "devices", "-j"]).await?;
         parse::devices(&out.stdout)
@@ -317,8 +315,6 @@ impl Simctl {
         let out = self.run(&["list", "devicetypes", "-j"]).await?;
         parse::device_types(&out.stdout)
     }
-
-    // ---- lifecycle ------------------------------------------------------
 
     /// `simctl create`: returns the new UDID.
     pub async fn create(&self, name: &str, device_type: &str, runtime: &str) -> JidrResult<String> {
@@ -365,8 +361,6 @@ impl Simctl {
         }
     }
 
-    // ---- screen ---------------------------------------------------------
-
     /// The screen as a PNG. Written to a temp file: on Xcode 27.1 `-` makes
     /// a file named `-` instead of writing to stdout.
     pub async fn screenshot_png(&self, udid: &str) -> JidrResult<Vec<u8>> {
@@ -390,8 +384,6 @@ impl Simctl {
         self.spawn(&["io", udid, "recordVideo", "--codec=h264", "--force", p])
             .await
     }
-
-    // ---- apps -----------------------------------------------------------
 
     /// Installs a simulator `.app` (not an App Store `.ipa`).
     pub async fn install(&self, udid: &str, app: &Path) -> JidrResult<()> {
@@ -472,8 +464,6 @@ impl Simctl {
         }
         Ok(PathBuf::from(p))
     }
-
-    // ---- environment ----------------------------------------------------
 
     /// Opens a URL. `Ok(false)` when simctl timed out waiting for the
     /// simulator to confirm: on a busy Mac the URL still opens (seen with
@@ -596,8 +586,6 @@ impl Simctl {
             .map(drop)
     }
 
-    // ---- slimming (D51) -------------------------------------------------
-
     /// The labels turned off in the simulator's system domain
     /// (`launchctl print-disabled system`). Retried while `launchd_sim` is
     /// still starting or tearing down (its error 124).
@@ -624,12 +612,7 @@ impl Simctl {
         let target = format!("system/{label}");
         let verb = if disabled { "disable" } else { "enable" };
         let args = ["spawn", udid, "launchctl", verb, &target];
-        let out = self.raw(&args).await?;
-        if out.success() {
-            Ok(())
-        } else {
-            Err(classify(&args, &out))
-        }
+        self.run(&args).await.map(drop)
     }
 
     /// Disables then enables labels, [`LAUNCHCTL_WORKERS`] at a time; the

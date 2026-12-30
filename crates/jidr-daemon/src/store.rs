@@ -1,6 +1,6 @@
 //! The device registry (`devices.json`): Jidr's metadata for every AVD it owns.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use jidr_core::{Device, ErrorCode, JidrError, JidrResult, ResultExt};
 use uuid::Uuid;
@@ -26,10 +26,6 @@ impl DeviceStore {
             }
         };
         Ok(Self { path, devices })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     fn save(&self) -> JidrResult<()> {

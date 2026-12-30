@@ -17,7 +17,9 @@ use tokio_stream::wrappers::IntervalStream;
 
 use crate::crash::{CrashKind, CrashReport};
 use crate::screen::{DeviceInput, FrameStream, INPUT_QUEUE, InputSink, RawFrame};
-use crate::{Backend, BootProgress, BootStage, InstanceInfo, LaunchOptions, LaunchSpec};
+use crate::{
+    Backend, BootProgress, BootStage, InstanceInfo, LaunchOptions, LaunchSpec, StopOutcome,
+};
 
 /// The fake device's own size until [`FakeBackend::set_screen`]: small, so
 /// tests encode its frames quickly.
@@ -33,11 +35,17 @@ struct FakeState {
     launches: Vec<(String, LaunchOptions)>,
     specs: Vec<LaunchSpec>,
     fail_next: Option<JidrError>,
+    fail_next_stop: Option<JidrError>,
+    /// Every instance started, for [`Backend::adopt`].
+    instances: Vec<InstanceInfo>,
     footprints: HashMap<String, u64>,
     /// Snapshots saved: (AVD, name).
     saves: Vec<(String, String)>,
     /// `save_snapshot` writes an empty `ram.bin` (a failed save).
     empty_saves: bool,
+    /// `stop` kills the instance, leaving a half-written `default_boot` in
+    /// this AVD folder.
+    cut_short_stop: Option<std::path::PathBuf>,
     /// Instances stopped without the exit save.
     unsaved_stops: Vec<String>,
     /// Instances waited on to power off (an Android shutdown).
@@ -92,6 +100,11 @@ impl FakeBackend {
         self.lock().fail_next = Some(err);
     }
 
+    /// The next graceful stop fails with `err`, leaving the instance running.
+    pub fn fail_next_stop(&self, err: JidrError) {
+        self.lock().fail_next_stop = Some(err);
+    }
+
     /// Simulates the emulator `pid` dying.
     pub fn crash(&self, pid: u32) {
         let mut s = self.lock();
@@ -118,6 +131,12 @@ impl FakeBackend {
     /// From now on `save_snapshot` leaves an empty `ram.bin`.
     pub fn fail_saves(&self) {
         self.lock().empty_saves = true;
+    }
+
+    /// From now on `stop` reports it killed the emulator while it was saving
+    /// `default_boot` into `avd_dir`.
+    pub fn cut_short_stops(&self, avd_dir: &Path) {
+        self.lock().cut_short_stop = Some(avd_dir.to_path_buf());
     }
 
     /// Every `save_snapshot` so far: (AVD, snapshot name).
@@ -290,7 +309,7 @@ impl Backend for FakeBackend {
         let console = 5554 + 2 * s.next;
         s.running.insert(pid, spec.avd.clone());
         s.crashes.insert(pid, Arc::new(Notify::new()));
-        Ok(InstanceInfo {
+        let info = InstanceInfo {
             avd: spec.avd.clone(),
             pid,
             console_port: console,
@@ -300,12 +319,28 @@ impl Backend for FakeBackend {
             grpc_token: format!("fake-token-{pid}"),
             started_at: Utc::now(),
             log_path: None,
-        })
+        };
+        s.instances.push(info.clone());
+        Ok(info)
     }
 
-    async fn stop(&self, instance: &InstanceInfo) -> JidrResult<()> {
-        self.lock().running.remove(&instance.pid);
-        Ok(())
+    async fn stop(&self, instance: &InstanceInfo) -> JidrResult<StopOutcome> {
+        let mut s = self.lock();
+        if let Some(err) = s.fail_next_stop.take() {
+            return Err(err);
+        }
+        s.running.remove(&instance.pid);
+        let Some(avd_dir) = &s.cut_short_stop else {
+            return Ok(StopOutcome::Clean);
+        };
+        // What a kill mid-save leaves behind.
+        let dir = avd_dir.join("snapshots").join("default_boot");
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(dir.join("ram.bin"), vec![1; 4096]))
+            .and_then(|()| std::fs::write(dir.join("snapshot.pb"), [0; 11]))
+            .and_then(|()| std::fs::write(dir.join("textures.bin"), []))
+            .map_err(|e| JidrError::unexpected(format!("fake cut-short stop: {e}")))?;
+        Ok(StopOutcome::CutShort)
     }
 
     async fn is_alive(&self, instance: &InstanceInfo) -> bool {
@@ -313,7 +348,12 @@ impl Backend for FakeBackend {
     }
 
     async fn adopt(&self, _avd_home: &Path) -> Vec<InstanceInfo> {
-        Vec::new()
+        let s = self.lock();
+        s.instances
+            .iter()
+            .filter(|i| s.running.contains_key(&i.pid))
+            .cloned()
+            .collect()
     }
 
     async fn save_snapshot(

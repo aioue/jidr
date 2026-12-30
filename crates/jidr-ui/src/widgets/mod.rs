@@ -11,6 +11,7 @@ use crate::WidgetsVm;
 use crate::app::{Ctx, toast};
 use crate::bridge::HostKey;
 use crate::i18n::tr;
+use crate::player::active_id;
 
 pub mod gps;
 pub mod identity;
@@ -249,11 +250,6 @@ pub fn merge(vm: &mut WidgetsVm, method: &str, v: &Value) {
     }
 }
 
-/// The active tab's host and device.
-fn active(ctx: &Ctx) -> Option<(HostKey, Uuid)> {
-    ctx.state.borrow().active_tab().cloned()
-}
-
 fn call_and_merge(ctx: &Rc<Ctx>, device: Uuid, method: &'static str, mut params: Value) {
     let Some(b) = ctx.bridge_of(device) else {
         return;
@@ -282,7 +278,9 @@ fn call_and_merge(ctx: &Rc<Ctx>, device: Uuid, method: &'static str, mut params:
 
 /// Loads the panels' values for the active device.
 pub fn load(ctx: &Rc<Ctx>) {
-    let Some((_, id)) = active(ctx) else { return };
+    let Some((_, id)) = active_id(ctx) else {
+        return;
+    };
     for m in [
         "battery.get",
         "network.get",
@@ -301,7 +299,7 @@ pub fn load(ctx: &Rc<Ctx>) {
 /// A daemon event the panels follow (UI thread): `file.sync.*` for the
 /// active device's synced folders, from that device's `host`.
 pub fn on_event(ctx: &Rc<Ctx>, host: &HostKey, ev: &jidr_core::rpc::Event) {
-    if let Some((on, id)) = active(ctx)
+    if let Some((on, id)) = active_id(ctx)
         && on == *host
         && ev.topic.starts_with("file.sync.")
     {
@@ -313,7 +311,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
     ctx.app.set_widgets(default_vm());
     let c = ctx.clone();
     ctx.app.on_widget_action(move |action, value| {
-        let Some((_, id)) = active(&c) else { return };
+        let Some((_, id)) = active_id(&c) else { return };
         if gps_action(&c, id, &action, &value)
             || identity::action(&c, id, &action, &value)
             || gamepad_action(&c, id, &action, &value)
@@ -333,7 +331,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
     ctx.app.on_widget_tab(move |_| load(&c));
     let c = ctx.clone();
     ctx.app.on_gps_map_click(move |x, y| {
-        if let Some((_, id)) = active(&c) {
+        if let Some((_, id)) = active_id(&c) {
             gps::map_click(&c, id, x, y);
         }
     });

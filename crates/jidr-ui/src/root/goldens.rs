@@ -10,10 +10,11 @@ use serde_json::json;
 use slint::ComponentHandle;
 
 use super::steps::{self, LogEntry};
-use super::{Outcome, Sheet, apply, sheet_vm, tools_vm};
+use super::{Outcome, Sheet, apply, apply_tools, sheet_vm, tools_vm};
 use crate::RootUi;
 use crate::fixtures;
 use crate::goldens::{Case, Variant, device_tab, shot};
+use crate::launcher::models;
 
 /// Device fixtures: 0 is "Pixel-ish 6.1" (google_apis, rooted, running);
 /// 2 is "Play Store test" (Play Store image, booting at 62%).
@@ -58,13 +59,7 @@ fn sheet(
     if s.pending {
         infos[device].root_job = false;
     }
-    let clock = fixtures::clock();
-    app.set_devices(slint::ModelRc::new(slint::VecModel::from(
-        infos
-            .iter()
-            .map(|i| crate::model::device_vm(i, &clock))
-            .collect::<Vec<_>>(),
-    )));
+    app.set_devices(models(fixtures::vms(&infos)));
     let info = infos.swap_remove(device);
     let s = Sheet {
         device: Some(info.device.id),
@@ -220,16 +215,7 @@ fn certs_shot(v: Variant) -> Result<slint::SharedPixelBuffer<slint::Rgba8Pixel>,
     let info = fixtures::device_infos().remove(PIXEL);
     let vm = tools_vm(Some(&info), None, fixtures::now());
     let ui = app.global::<RootUi>();
-    ui.set_tools_visible(vm.visible);
-    ui.set_tools_kind(vm.kind);
-    ui.set_tools_badge(vm.badge);
-    ui.set_tools_beta(vm.beta);
-    ui.set_tools_full(vm.full);
-    ui.set_tools_running(vm.running);
-    ui.set_tools_busy(vm.busy);
-    ui.set_tools_verified(vm.verified);
-    ui.set_tools_failed(vm.failed);
-    ui.set_tools_auto_grant(vm.auto_grant);
+    apply_tools(&ui, vm);
     ui.set_tools_auto_grant_supported(true);
     ui.set_certs_supported(true);
     let row = |file: &str, subject: &str, trusted| crate::CertRow {
@@ -265,16 +251,7 @@ fn props_shot(
     info.device.launch.force_cold_boot = true;
     let fill = |ui: &RootUi| {
         let vm = tools_vm(Some(&info), None, fixtures::now());
-        ui.set_tools_visible(vm.visible);
-        ui.set_tools_kind(vm.kind);
-        ui.set_tools_badge(vm.badge);
-        ui.set_tools_beta(vm.beta);
-        ui.set_tools_full(vm.full);
-        ui.set_tools_running(vm.running);
-        ui.set_tools_busy(vm.busy);
-        ui.set_tools_verified(vm.verified);
-        ui.set_tools_failed(vm.failed);
-        ui.set_tools_auto_grant(vm.auto_grant);
+        apply_tools(ui, vm);
         ui.set_tools_auto_grant_supported(true);
         ui.set_props_supported(true);
     };
@@ -334,26 +311,11 @@ fn devtools(
     if failed {
         let mut infos = fixtures::device_infos();
         infos[device] = info.clone();
-        let clock = fixtures::clock();
-        app.set_devices(slint::ModelRc::new(slint::VecModel::from(
-            infos
-                .iter()
-                .map(|i| crate::model::device_vm(i, &clock))
-                .collect::<Vec<_>>(),
-        )));
+        app.set_devices(models(fixtures::vms(&infos)));
     }
     let vm = tools_vm(Some(&info), failure.as_ref(), fixtures::now());
     let ui = app.global::<RootUi>();
-    ui.set_tools_visible(vm.visible);
-    ui.set_tools_kind(vm.kind);
-    ui.set_tools_badge(vm.badge);
-    ui.set_tools_beta(vm.beta);
-    ui.set_tools_full(vm.full);
-    ui.set_tools_running(vm.running);
-    ui.set_tools_busy(vm.busy);
-    ui.set_tools_verified(vm.verified);
-    ui.set_tools_failed(vm.failed);
-    ui.set_tools_auto_grant(vm.auto_grant);
+    apply_tools(&ui, vm);
     ui.set_tools_auto_grant_supported(auto_grant);
     shot(&app, 1440, 900)
 }

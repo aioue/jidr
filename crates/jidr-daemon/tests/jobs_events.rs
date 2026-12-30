@@ -5,18 +5,8 @@ mod common;
 
 use std::time::Duration;
 
-use common::Harness;
-use serde_json::{Value, json};
-
-/// Reads notifications until one with `topic` arrives.
-async fn next_event(c: &mut common::Conn, topic: &str) -> Value {
-    loop {
-        let v = c.read().await;
-        if v["method"] == "event" && v["params"]["topic"] == topic {
-            return v["params"]["data"].clone();
-        }
-    }
-}
+use common::{Harness, next_event};
+use serde_json::json;
 
 #[tokio::test]
 async fn cancelling_a_boot_leaves_the_device_stopped() {

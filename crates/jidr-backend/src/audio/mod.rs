@@ -17,8 +17,6 @@ pub mod wav;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use std::future::Future;
-
 use jidr_core::{Cancel, ErrorCode, JidrError, JidrResult};
 use jidr_proto::Controller;
 use jidr_proto::control as pb;
@@ -72,7 +70,6 @@ pub fn format_pb(clip: &Clip) -> pb::AudioFormat {
 pub struct Playback {
     /// Start again at the end, until stopped.
     pub repeat: bool,
-    pub packet_ms: u32,
     pub lead: Duration,
 }
 
@@ -80,7 +77,6 @@ impl Default for Playback {
     fn default() -> Self {
         Self {
             repeat: false,
-            packet_ms: PACKET_MS,
             lead: LEAD,
         }
     }
@@ -129,7 +125,7 @@ pub async fn feed(
     cancel: &Cancel,
     progress: &(dyn Fn(Duration, u32) + Send + Sync),
 ) -> JidrResult<Played> {
-    let chunk = clip.packet_bytes(play.packet_ms).max(clip.frame_bytes());
+    let chunk = clip.packet_bytes(PACKET_MS).max(clip.frame_bytes());
     let frame = clip.frame_bytes().max(1) as u64;
     let mut start = Instant::now();
     let mut frames = 0u64;
@@ -434,7 +430,6 @@ mod tests {
         let play = Playback {
             repeat: true,
             lead: ms(60_000),
-            ..Playback::default()
         };
         let (r, packets) = collect(&c, play, stop, Cancel::new(), Some(10)).await;
         let r = r.unwrap();
@@ -453,7 +448,6 @@ mod tests {
         let play = Playback {
             repeat: true,
             lead: ms(60_000),
-            ..Playback::default()
         };
         // 2 packets per pass: stop after 5 passes.
         let (r, packets) = collect(&c, play, Arc::default(), Cancel::new(), Some(10)).await;

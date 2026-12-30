@@ -86,7 +86,7 @@ impl Run for System {
     }
 }
 
-fn run(r: &dyn Run, program: &str, args: &[&str]) -> Result<Output, Error> {
+pub(crate) fn run(r: &dyn Run, program: &str, args: &[&str]) -> Result<Output, Error> {
     r.run(program, args).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Error::unsupported(format!("{program} isn't on this image"))

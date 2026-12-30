@@ -28,7 +28,8 @@ tracing = { workspace = true, optional = true }
 jidr-testkit = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-rustix.workspace = true
+# Not the workspace's: the guest binary needs none of its `pty` and `termios`.
+rustix = { version = "1.1", features = ["net", "process"] }
 
 [dev-dependencies]
 tempfile.workspace = true
