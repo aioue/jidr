@@ -264,6 +264,32 @@ mod tests {
     }
 
     #[test]
+    fn every_documented_key_name_has_events() {
+        for k in [
+            "back",
+            "home",
+            "recents",
+            "volume_up",
+            "volume_down",
+            "mute",
+            "power",
+            "menu",
+            "dpad_up",
+            "dpad_down",
+            "dpad_left",
+            "dpad_right",
+            "dpad_center",
+            "play_pause",
+            "next",
+            "previous",
+            "enter",
+            "delete",
+        ] {
+            assert!(key_events(k).is_ok(), "{k}");
+        }
+    }
+
+    #[test]
     fn key_names_map_to_w3c() {
         assert_eq!(key_name("home").unwrap(), "GoHome");
         assert_eq!(key_name("dpad_left").unwrap(), "ArrowLeft");
