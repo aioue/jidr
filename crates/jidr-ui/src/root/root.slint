@@ -828,7 +828,12 @@ export component RootDevTools inherits VerticalLayout {
             enabled: RootUi.tools-auto-grant-supported && !RootUi.tools-busy;
             // Toggle has no disabled look of its own.
             opacity: self.enabled ? 1.0 : 0.4;
-            toggled(v) => { RootUi.tools-action("auto-grant", v ? "true" : "false"); }
+            // It moves once the daemon has stored the change, so a refused
+            // one leaves it where it was.
+            toggled(v) => {
+                self.checked = self.value;
+                RootUi.tools-action("auto-grant", v ? "true" : "false");
+            }
         }
         T {
             x: 0px;

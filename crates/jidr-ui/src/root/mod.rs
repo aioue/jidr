@@ -705,7 +705,7 @@ fn tools_action(ctx: &Rc<Ctx>, action: &str, value: &str) {
                             Err(e) => e.message,
                         },
                     );
-                    // Show the stored flag again (it stays put on an error).
+                    // Show the stored flag (unchanged on an error).
                     let _ = slint::invoke_from_event_loop(|| {
                         if let Some(c) = crate::app::ctx() {
                             sync(&c);
