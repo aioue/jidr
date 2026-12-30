@@ -26,10 +26,9 @@ const en = {
   nav: {
     label: "Site",
     features: "Features",
-    root: "Root",
-    ios: "iOS",
-    agents: "Agents",
+    releases: "Releases",
     docs: "Docs",
+    blog: "Blog",
     star: "Star",
     language: "Language",
   },
@@ -76,6 +75,7 @@ const en = {
     sensors: ["Sensors", "Battery, rotation, light, fingerprint, clipboard and microphone, set by hand or by script."],
     network: ["Bad networks on demand", "Speed and delay from LTE down to GSM. On rooted devices with Android 12 or later, packet loss and bad DNS too."],
     snapshots: ["Snapshots", "Save and restore states. Each snapshot remembers the root mode it was taken in."],
+    more: "All features",
     commands: ["Every button is a command", "Create, boot, test and destroy devices headless in CI. Every command has <code>--json</code>, and agents get the same actions as MCP tools."],
   },
   simulators: {
@@ -135,18 +135,18 @@ const en = {
     sha: "SHA-256",
     setup: "Setup steps",
     brew: "Or with Homebrew",
-    all: "All releases and notes on GitHub",
+    all: "What's new in each release",
   },
   copy: { label: "Copy", done: "Copied" },
   docs: {
     title: "Docs",
     note: "",
     items: [
-      ["docs/cli.md#quick-start", "Getting started", "Install, accept the SDK license, create your first device."],
-      ["docs/root.md", "Root modes", "None, Shell root, Full root, and what Play Integrity means for you."],
-      ["docs/cli.md", "CLI reference", "Every command, flag and JSON shape."],
-      ["docs/mcp.md", "MCP tools", "Connect Claude and other agents. Tool list and examples."],
-      ["docs/cli.md#ios-simulators", "iOS simulators", "Lease, drive and slim Xcode's simulators."],
+      ["/docs/getting-started/", "Getting started", "Install, accept the SDK license, create your first device."],
+      ["/docs/root/", "Root modes", "None, Shell root, Full root, and what Play Integrity means for you."],
+      ["/docs/cli/", "CLI reference", "Every command, flag and JSON shape."],
+      ["/docs/mcp/", "MCP tools", "Connect Claude and other agents. Tool list and examples."],
+      ["/docs/ios-simulators/", "iOS simulators", "Lease, drive and slim Xcode's simulators."],
     ],
   },
   sponsors: {
@@ -201,10 +201,9 @@ const ar: Strings = {
   nav: {
     label: "الموقع",
     features: "الميزات",
-    root: "الجذر",
-    ios: "iOS",
-    agents: "الوكلاء",
+    releases: "الإصدارات",
     docs: "التوثيق",
+    blog: "المدونة",
     star: "نجمة",
     language: "اللغة",
   },
@@ -250,6 +249,7 @@ const ar: Strings = {
     sensors: ["الحسّاسات", "البطارية والتدوير والإضاءة والبصمة والحافظة والميكروفون، يدويًا أو بسكربت."],
     network: ["شبكة سيئة عند الطلب", "سرعة وتأخير من LTE حتى GSM. وعلى الأجهزة ذات صلاحيات الجذر بأندرويد 12 فأحدث، فقدان الحزم وأعطال DNS أيضًا."],
     snapshots: ["اللقطات", "احفظ حالات الجهاز واستعدها. كل لقطة تتذكر وضع الجذر الذي التُقطت فيه."],
+    more: "كل الميزات",
     commands: ["كل زر هو أمر", "أنشئ الأجهزة وشغّلها واختبرها واحذفها دون واجهة في CI. كل أمر يقبل <code>--json</code>، وللوكلاء الأفعال نفسها كأدوات MCP."],
   },
   simulators: {
@@ -309,18 +309,18 @@ const ar: Strings = {
     sha: "SHA-256",
     setup: "خطوات الإعداد",
     brew: "أو عبر Homebrew",
-    all: "كل الإصدارات وملاحظاتها على GitHub",
+    all: "الجديد في كل إصدار",
   },
   copy: { label: "نسخ", done: "نُسخ" },
   docs: {
     title: "التوثيق",
     note: "التوثيق بالإنجليزية حاليًا.",
     items: [
-      ["docs/cli.md#quick-start", "البدء", "التثبيت، وقبول رخصة SDK، وإنشاء أول جهاز."],
-      ["docs/root.md", "أوضاع الجذر", "بلا جذر، وجذر Shell، وجذر كامل، وما يعنيه Play Integrity لك."],
-      ["docs/cli.md", "مرجع سطر الأوامر", "كل أمر وخيار وبنية JSON."],
-      ["docs/mcp.md", "أدوات MCP", "اربط Claude والوكلاء الآخرين. قائمة الأدوات وأمثلة."],
-      ["docs/cli.md#ios-simulators", "محاكيات iOS", "احجز محاكيات Xcode وتحكّم بها وخفّفها."],
+      ["/docs/getting-started/", "البدء", "التثبيت، وقبول رخصة SDK، وإنشاء أول جهاز."],
+      ["/docs/root/", "أوضاع الجذر", "بلا جذر، وجذر Shell، وجذر كامل، وما يعنيه Play Integrity لك."],
+      ["/docs/cli/", "مرجع سطر الأوامر", "كل أمر وخيار وبنية JSON."],
+      ["/docs/mcp/", "أدوات MCP", "اربط Claude والوكلاء الآخرين. قائمة الأدوات وأمثلة."],
+      ["/docs/ios-simulators/", "محاكيات iOS", "احجز محاكيات Xcode وتحكّم بها وخفّفها."],
     ],
   },
   sponsors: {
@@ -364,5 +364,14 @@ export function strings(locale: string | undefined): Strings {
   return all[(locale as Locale) ?? "en"] ?? en;
 }
 
-/** Whether the page at `path` exists in every language: only the home page does. */
-export const translated = (path: string) => locales.some((l) => strings(l).home === path);
+// The pages that exist in every language, relative to each language's home.
+const translatedPages = ["", "features/", "releases/"];
+
+/** The page at `path` in every language, or nothing when it's English-only. */
+export function versions(path: string) {
+  const page = translatedPages.find((p) => locales.some((l) => strings(l).home + p === path));
+  return page === undefined ? [] : locales.map((l) => ({ lang: l, href: strings(l).home + page }));
+}
+
+/** Every translated page's versions, for the sitemap. */
+export const translations = translatedPages.map((p) => versions(en.home + p));

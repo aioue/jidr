@@ -3,16 +3,16 @@
 // A file the release doesn't carry is left out. Requirements are README.md's.
 import Icon from "./Icon.astro";
 import Terminal from "./Terminal.astro";
-import { links, release } from "../config";
+import { release } from "../config";
 import { strings } from "../i18n";
 
 const t = strings(Astro.currentLocale);
 const d = t.download;
 type Kind = keyof typeof d.files;
 const platforms = [
-  { id: "mac", kinds: ["dmg"], setup: "docs/cli.md#quick-start" },
-  { id: "linux", kinds: ["appimage", "deb"], setup: "docs/cli.md#linux" },
-  { id: "windows", kinds: ["msi"], setup: "docs/cli.md#windows" },
+  { id: "mac", kinds: ["dmg"], setup: "/docs/getting-started/" },
+  { id: "linux", kinds: ["appimage", "deb"], setup: "/docs/linux/" },
+  { id: "windows", kinds: ["msi"], setup: "/docs/windows/" },
 ] as const;
 const files = (kinds: readonly Kind[]) =>
   kinds.flatMap((kind) => {
@@ -44,12 +44,12 @@ const files = (kinds: readonly Kind[]) =>
                 </details>
               ))}
             </div>
-            <a class="doc-link" href={links.doc(setup)}>{d.setup}</a>
+            <a class="doc-link" href={setup}>{d.setup}</a>
           </div>
         );
       })}
     </div>
     {release.homebrew && <div class="w-brew jidr-dark"><Terminal title={d.brew} lines={["brew install --cask abdurahmanalmehdi/tap/jidr"]} /></div>}
-    <p><a href={links.releases}>{d.all}</a></p>
+    <p><a href={`${t.home}releases/`}>{d.all}</a></p>
   </div>
 </section>

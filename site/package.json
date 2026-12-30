@@ -7,10 +7,10 @@
     "node": ">=20.3.0"
   },
   "scripts": {
-    "styles": "node scripts/build-styles.mjs",
-    "predev": "node scripts/build-styles.mjs",
+    "generate": "node scripts/build-docs.mjs && node scripts/build-styles.mjs",
+    "predev": "npm run generate",
     "dev": "astro dev",
-    "prebuild": "node scripts/build-styles.mjs",
+    "prebuild": "npm run generate",
     "build": "astro build",
     "preview": "astro preview",
     "test": "node --test \"scripts/*.test.mjs\"",

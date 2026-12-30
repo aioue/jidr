@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { countDownloads, latestRelease, pickRelease, popularity, shaFor, sizeMb } from "./release.mjs";
+import { countDownloads, latestRelease, parseNotes, pickRelease, popularity, releaseHistory, shaFor, sizeMb } from "./release.mjs";
 
 const SHA_020 = "55a59a7e832ddbcbf6aef6875950ef7df3975a751a6040d90c5abdf5c3f1e924";
 const SHA_010 = "13b49341c3ff2c860cfdfbd4bfcef4324e6524134f99d4f1fe119dc4a58fbac6";
@@ -60,15 +60,36 @@ test("reads the installers a release carries, each with its checksum", async () 
 
 test("counts installs, not checksum files", async () => {
   const files = [
-    { assets: [{ name: "Jidr-0.2.0-arm64.dmg", download_count: 7 }, { name: "SHA256SUMS.txt", download_count: 100 }] },
-    { assets: [{ name: "jidr_0.1.0_amd64.deb", download_count: 2 }, { name: "jidr_0.1.0_amd64.deb.sha256", download_count: 50 }] },
+    { tag_name: "v0.2.0", assets: [{ name: "Jidr-0.2.0-arm64.dmg", download_count: 7 }, { name: "SHA256SUMS.txt", download_count: 100 }] },
+    { tag_name: "v0.1.0", assets: [{ name: "jidr_0.1.0_amd64.deb", download_count: 2 }, { name: "jidr_0.1.0_amd64.deb.sha256", download_count: 50 }] },
   ];
   assert.equal(countDownloads(files), 9);
   const fetch = async (url) => Response.json(url.includes("/releases") ? files : { stargazers_count: 28 });
-  assert.deepEqual(await popularity("https://github.com/o/r", { fetch, token: "" }), { downloads: 9, stars: 28 });
+  const { downloads, stars, history } = await popularity("https://github.com/o/r", { fetch, token: "" });
+  assert.deepEqual([downloads, stars, history.map((r) => r.version)], [9, 28, ["0.2.0"]]);
 });
 
 test("a failed lookup throws, so the build fails and the last deploy stays up", async () => {
   const fetch = async () => new Response("rate limited", { status: 403 });
   await assert.rejects(latestRelease("https://github.com/o/r", { fetch, token: "" }), /HTTP 403/);
+});
+
+test("reads a release's notes without commit links, internal references and project-only changes", () => {
+  const body = [
+    "## [0.2.0](https://github.com/o/r/compare/v0.1.0...v0.2.0) (2026-10-18)",
+    "### Features",
+    "* **cli:** jidr remote &lt;host&gt; ([#136](https://github.com/o/r/issues/136), D53) ([1a2b3c4](https://github.com/o/r/commit/1a2b3c4))",
+    "* **cli:** jidr remote &lt;host&gt; ([5d6e7f8](https://github.com/o/r/commit/5d6e7f8))",
+    "* **site:** a new page ([9a8b7c6](https://github.com/o/r/commit/9a8b7c6))",
+    "### Bug Fixes",
+    "* keep the log open ([0f1e2d3](https://github.com/o/r/commit/0f1e2d3)), closes [#9](https://github.com/o/r/issues/9)",
+  ].join("\n");
+  assert.deepEqual(parseNotes(body), {
+    features: [{ scope: "cli", text: "jidr remote <host>" }],
+    fixes: [{ scope: "", text: "keep the log open" }],
+  });
+});
+
+test("lists published releases that have their files, newest first", () => {
+  assert.deepEqual(releaseHistory(releases).map((r) => r.version), ["0.2.0", "0.1.0"]);
 });

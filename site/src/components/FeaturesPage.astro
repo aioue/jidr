@@ -1,0 +1,95 @@
+---
+// The Features page, in the locale of the route that renders it. The pictures
+// are the app's own (crates/jidr-ui/tests/golden).
+import Base from "../layouts/Base.astro";
+import Footer from "./Footer.astro";
+import Icon from "./Icon.astro";
+import PageHero from "./PageHero.astro";
+import Terminal from "./Terminal.astro";
+import library from "../assets/library.webp";
+import logcat from "../assets/logcat.webp";
+import gps from "../assets/panel-gps.webp";
+import network from "../assets/panel-network.webp";
+import sensors from "../assets/panel-sensors.webp";
+import pool from "../assets/pool.webp";
+import rooted from "../assets/rooted.webp";
+import { features } from "../features";
+import { strings, type Locale } from "../i18n";
+
+const t = strings(Astro.currentLocale);
+const f = features[t.lang as Locale];
+const s = f.sections;
+const p = f.platforms;
+const panels = { gps, network, sensors };
+const bands = [
+  { id: "devices", section: s.devices, band: "w-light jidr-light", image: library, alt: t.features.libraryAlt },
+  { id: "root", section: s.root, band: "f-soil jidr-dark", image: rooted, alt: s.root.imageAlt, note: s.root.note },
+  { id: "simulation", section: s.simulate, band: "f-mist jidr-light" },
+  { id: "debugging", section: s.capture, band: "w-light jidr-light", image: logcat, alt: s.capture.imageAlt },
+  { id: "ios", section: s.ios, band: "w-ios jidr-light" },
+  { id: "automation", section: s.automate, band: "f-dark jidr-dark", image: pool, alt: s.automate.imageAlt },
+];
+---
+
+<Base title={f.title} description={f.description}>
+  <div class="site w-page jidr-dark" dir={t.dir} lang={t.lang}>
+    <PageHero title={f.heading} lead={f.lead}>
+      <nav class="f-jump" aria-label={f.jump}>
+        {bands.map(({ id, section }) => <a href={`#${id}`}>{section.menu}</a>)}
+        <a href="#platforms">{p.menu}</a>
+      </nav>
+    </PageHero>
+    <main id="main">
+      {bands.map(({ id, section, band, image, alt, note }) => (
+        <section class={`f-band ${band}`} id={id}>
+          <div class="wrap">
+            <div class:list={["f-head", { "f-two": image }]}>
+              <div>
+                <h2 class="w-title">{section.title}</h2>
+                <p class="w-lead">{section.lead}</p>
+                <a class="f-more" href={section.more[1]}>{section.more[0]}</a>
+              </div>
+              {image && <img src={image.src} width={image.width} height={image.height} alt={alt} loading={id === "devices" ? "eager" : "lazy"} decoding={id === "devices" ? "sync" : "async"} />}
+              {id === "simulation" && (
+                <div class="f-panels">
+                  {(["gps", "network", "sensors"] as const).map((name) => (
+                    <img src={panels[name].src} width={panels[name].width} height={panels[name].height} alt={s.simulate.panels[name]} loading="lazy" decoding="async" />
+                  ))}
+                </div>
+              )}
+            </div>
+            <dl class="f-items">
+              {section.items.map(([name, text]) => <div><dt>{name}</dt><dd>{text}</dd></div>)}
+            </dl>
+            {id === "automation" && (
+              <div class="f-setup">
+                <Terminal title="Claude Code" lines={["claude mcp add jidr -- jidr mcp"]} />
+                <Terminal title={t.cli.terminal} lines={["npx skills add jidr-dev/jidr"]} />
+              </div>
+            )}
+            {note && <p class="w-note"><Icon name="shieldAlert" class="ic i16" /><span>{note}</span></p>}
+          </div>
+        </section>
+      ))}
+      <section class="f-band w-light jidr-light" id="platforms">
+        <div class="wrap w-flow">
+          <h2 class="w-title">{p.title}</h2>
+          <div class="tblbox f-table" tabindex="0" role="region" aria-label={p.title}>
+            <table class="cmpt">
+              <thead><tr>{p.head.map((h) => (h ? <th scope="col">{h}</th> : <td></td>))}</tr></thead>
+              <tbody>
+                {p.rows.map(([name, ...cells]) => <tr><th scope="row">{name}</th>{cells.map((c) => <td>{c}</td>)}</tr>)}
+              </tbody>
+            </table>
+          </div>
+          <p>{p.note}</p>
+          <div class="f-actions">
+            <a class="btn btn-primary btn-lg" href={`${t.home}#download`}><Icon name="download" class="ic i16" />{p.get}</a>
+            <a class="btn btn-lg" href="/vs/genymotion/">{p.compare}</a>
+          </div>
+        </div>
+      </section>
+    </main>
+    <div class="w-soil"><div class="wrap"><Footer /></div></div>
+  </div>
+</Base>

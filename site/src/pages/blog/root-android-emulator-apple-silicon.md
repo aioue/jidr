@@ -70,6 +70,6 @@ Snapshots taken with one root mode can't be restored under another, because the 
 
 ## Further reading
 
-- [Root modes in the Jidr docs](https://github.com/jidr-dev/jidr/blob/main/docs/root.md): the full Magisk flow, auto-grant, build properties, offline Magisk
+- [Root modes in the Jidr docs](/docs/root/): the full Magisk flow, auto-grant, build properties, offline Magisk
 - [Magisk's installation docs](https://topjohnwu.github.io/Magisk/install.html)
 - [Jidr vs Genymotion Desktop](/vs/genymotion/)

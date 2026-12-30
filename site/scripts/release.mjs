@@ -7,6 +7,8 @@
 // Set GITHUB_TOKEN (read-only) where the site builds to stay clear of the
 // API's limit of 60 unauthenticated requests an hour per IP.
 
+import { dropInternalRefs } from "./refs.mjs";
+
 /** The newest non-draft, non-prerelease release with its DMG and checksums. */
 export function pickRelease(releases) {
   for (const r of releases) {
@@ -46,7 +48,46 @@ function headers(token) {
   return token ? { ...h, Authorization: `Bearer ${token}` } : h;
 }
 
-/** `{ downloads, stars }` of `https://github.com/<owner>/<repo>`. */
+// Commits that change the project rather than the app a visitor installs.
+const INTERNAL = new Set(["site", "scripts", "ci", "docs", "release", "spike", "xtask", "testkit"]);
+
+/** A release-please body as `{ features, fixes }`, each a list of
+ * `{ scope, text }`, without commit links, internal references and duplicates. */
+export function parseNotes(body) {
+  const notes = { features: [], fixes: [] };
+  let list = null;
+  for (const line of body.split(/\r?\n/)) {
+    const heading = /^### (.+)$/.exec(line)?.[1];
+    if (heading) list = { Features: notes.features, "Bug Fixes": notes.fixes }[heading] ?? null;
+    const entry = /^\* (?:\*\*([^*]+):\*\* )?(.+)$/.exec(line);
+    if (!list || !entry) continue;
+    const scope = entry[1] ?? "";
+    if (scope && scope.split(",").every((s) => INTERNAL.has(s.trim()))) continue;
+    const plain = entry[2]
+      .replace(/,? closes .*$/, "")
+      .replace(/\s*\(\[[0-9a-f]{7,}\]\([^)]+\)\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">");
+    const text = dropInternalRefs(plain).trim();
+    if (!list.some((n) => n.text === text)) list.push({ scope, text });
+  }
+  return notes;
+}
+
+/** The published releases that have their files, newest first. */
+export function releaseHistory(releases) {
+  return releases
+    .filter((r) => pickRelease([r]))
+    .map((r) => ({
+      version: r.tag_name.replace(/^v/, ""),
+      date: r.published_at,
+      url: r.html_url,
+      ...parseNotes(r.body ?? ""),
+    }));
+}
+
+/** `{ downloads, stars, history }` of `https://github.com/<owner>/<repo>`. */
 export async function popularity(repo, { fetch = globalThis.fetch, token = process.env.GITHUB_TOKEN } = {}) {
   const api = `https://api.github.com/repos${new URL(repo).pathname}`;
   const [about, releases] = await Promise.all(
@@ -56,7 +97,7 @@ export async function popularity(repo, { fetch = globalThis.fetch, token = proce
       return res.json();
     }),
   );
-  return { downloads: countDownloads(releases), stars: about.stargazers_count };
+  return { downloads: countDownloads(releases), stars: about.stargazers_count, history: releaseHistory(releases) };
 }
 
 /** The installers in a release, by the names release.yml gives them. */

@@ -31,16 +31,19 @@ Requirements: macOS 14 or later on Apple Silicon, x86_64 Linux with KVM and glib
 
 - Homebrew: `brew install --cask abdurahmanalmehdi/tap/jidr` installs Jidr.app and puts the `jidr` CLI on your PATH. Update with `brew upgrade --cask jidr`.
 - DMG: download `Jidr-<version>-arm64.dmg` from the latest release (https://github.com/jidr-dev/jidr/releases/latest) and drag Jidr to Applications. The CLI is at `/Applications/Jidr.app/Contents/Helpers/jidr`.
-- Linux: `Jidr-<version>-x86_64.AppImage`, `jidr_<version>_amd64.deb` or a tarball from the latest release. Steps: https://github.com/jidr-dev/jidr/blob/main/docs/cli.md#linux
-- Windows: `jidr-<version>-x86_64.msi` from the latest release, a per-user installer. It isn't signed, so check its SHA-256 first. Steps: https://github.com/jidr-dev/jidr/blob/main/docs/cli.md#windows
+- Linux: `Jidr-<version>-x86_64.AppImage`, `jidr_<version>_amd64.deb` or a tarball from the latest release. Steps: https://jidr.ly/docs/linux/
+- Windows: `jidr-<version>-x86_64.msi` from the latest release, a per-user installer. It isn't signed, so check its SHA-256 first. Steps: https://jidr.ly/docs/windows/
 - MCP: `claude mcp add jidr -- jidr mcp` for Claude Code; for Claude Desktop, open the `.mcpb` from the latest release. Jidr is in the MCP Registry as `io.github.jidr-dev/jidr`.
 
 ## Docs
 
 - [README](https://github.com/jidr-dev/jidr#readme): overview, install, quick start, build from source
-- [CLI reference](https://github.com/jidr-dev/jidr/blob/main/docs/cli.md)
-- [MCP tools](https://github.com/jidr-dev/jidr/blob/main/docs/mcp.md)
-- [Root modes](https://github.com/jidr-dev/jidr/blob/main/docs/root.md)
+- [Getting started](https://jidr.ly/docs/getting-started/): install on each platform, first device
+- [CLI reference](https://jidr.ly/docs/cli/) (Markdown: https://github.com/jidr-dev/jidr/blob/main/docs/cli.md)
+- [MCP tools](https://jidr.ly/docs/mcp/) (Markdown: https://github.com/jidr-dev/jidr/blob/main/docs/mcp.md)
+- [Root modes](https://jidr.ly/docs/root/) (Markdown: https://github.com/jidr-dev/jidr/blob/main/docs/root.md)
+- [Remote hosts](https://jidr.ly/docs/remote-hosts/) (Markdown: https://github.com/jidr-dev/jidr/blob/main/docs/remote.md)
+- [Features](https://jidr.ly/features/) and [releases](https://jidr.ly/releases/)
 - [Control protocol](https://github.com/jidr-dev/jidr/blob/main/docs/control-protocol.md)
 - [Feature parity with Genymotion Desktop](https://github.com/jidr-dev/jidr/blob/main/docs/parity.md)
 

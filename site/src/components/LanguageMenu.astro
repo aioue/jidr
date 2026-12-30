@@ -2,7 +2,7 @@
 // The languages the site exists in, from `locales`. A <details>, so the links
 // work without JavaScript; the script adds Escape and closing from outside.
 import Icon from "./Icon.astro";
-import { locales, strings, translated } from "../i18n";
+import { locales, strings, versions } from "../i18n";
 
 const t = strings(Astro.currentLocale);
 const path = Astro.url.pathname;
@@ -11,7 +11,7 @@ const languages = locales.map(strings).map(({ lang, name, home }) => ({
   name,
   current: lang === t.lang,
   // On an English-only page, English is this page and the others go home.
-  href: lang === t.lang && !translated(path) ? path : home,
+  href: versions(path).find((v) => v.lang === lang)?.href ?? (lang === t.lang ? path : home),
 }));
 ---
 
