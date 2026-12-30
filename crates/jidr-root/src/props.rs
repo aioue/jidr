@@ -152,7 +152,7 @@ impl BuildProps {
         for (name, value) in self.properties() {
             s.push_str(&format!(
                 "\"$1/magisk\" resetprop -n {name} {}\n",
-                quote(value)
+                jidr_adb::shell_quote(value)
             ));
         }
         s
@@ -172,11 +172,6 @@ pub fn rc() -> String {
 /// Names inside `overlay.d` (the script goes under `overlay.d/sbin`).
 pub const RC: &str = "jidr-props.rc";
 pub const SCRIPT: &str = "jidr-props.sh";
-
-/// Single-quotes `v` for `sh`.
-fn quote(v: &str) -> String {
-    format!("'{}'", v.replace('\'', r"'\''"))
-}
 
 fn check(field: &str, v: &str) -> JidrResult<()> {
     let bad = |why: &str| {

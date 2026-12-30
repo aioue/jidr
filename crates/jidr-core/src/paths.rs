@@ -201,13 +201,6 @@ impl JidrPaths {
     pub fn device_logs(&self, device: &str) -> PathBuf {
         self.logs.join("devices").join(device)
     }
-
-    /// True if `path` is inside one of Jidr's own directories.
-    pub fn owns(&self, path: &Path) -> bool {
-        [&self.data, &self.cache, &self.logs]
-            .iter()
-            .any(|root| path.starts_with(root))
-    }
 }
 
 /// `<dir>/<name> 2026-10-13 at 14.02.07.<ext>`, made unique: where
@@ -270,8 +263,6 @@ mod tests {
             p.endpoint(),
             Endpoint::Unix(PathBuf::from("/tmp/j/data/daemon.sock"))
         );
-        assert!(p.owns(Path::new("/tmp/j/cache/downloads/x")));
-        assert!(!p.owns(Path::new("/Users/me/Library/Android/sdk")));
     }
 
     /// Regression (D54): on Windows `data_local_dir()` and `cache_dir()` are

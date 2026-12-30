@@ -16,16 +16,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use jidr_core::rpc::{
-    EVENT_METHOD, Event, HelloResult, PAIR_METHOD, PROTOCOL_VERSION, Response, RpcError,
-};
+use jidr_core::rpc::{EVENT_METHOD, Event, HelloResult, PAIR_METHOD, PROTOCOL_VERSION, Response};
 use jidr_core::stream::StreamOpenParams;
 use jidr_core::{Endpoint, ErrorCode, JidrError, JidrPaths, JidrResult, Job, JobState, ResultExt};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{Mutex, broadcast, oneshot, watch};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -212,6 +210,57 @@ type SshSlot = Arc<std::sync::Mutex<Option<ssh::Ssh>>>;
 /// The topic lists of the `subscribe` calls, sent again after a reconnect.
 type Subscriptions = Arc<std::sync::Mutex<Vec<Vec<String>>>>;
 
+/// Where the events of a connection go.
+#[derive(Clone)]
+struct Events {
+    /// For [`Client::subscribe`] and [`Client::events`]: a receiver that falls
+    /// behind loses the oldest.
+    broadcast: broadcast::Sender<Event>,
+    /// For [`Client::queued_events`]: loses nothing.
+    queues: Arc<std::sync::Mutex<Vec<Queue>>>,
+}
+
+struct Queue {
+    topic: String,
+    tx: mpsc::UnboundedSender<Event>,
+}
+
+impl Events {
+    fn new(capacity: usize) -> Self {
+        Self {
+            broadcast: broadcast::channel(capacity).0,
+            queues: Arc::default(),
+        }
+    }
+
+    fn queue(&self, topic: &str) -> mpsc::UnboundedReceiver<Event> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.queues
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Queue {
+                topic: topic.to_owned(),
+                tx,
+            });
+        rx
+    }
+
+    fn send(&self, ev: Event) {
+        self.queues
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|q| {
+                if ev.topic.starts_with(&q.topic) {
+                    q.tx.send(ev.clone()).is_ok()
+                } else {
+                    !q.tx.is_closed()
+                }
+            });
+        // An error only says that nobody listens.
+        let _ = self.broadcast.send(ev);
+    }
+}
+
 /// Why a remote connection is down: the error of the last reconnect attempt,
 /// and whether a retry can't fix it (a refused key, an untrusted host key, a
 /// server without `jidr` or too old, a changed TLS server key, a revoked TLS
@@ -227,7 +276,7 @@ type FailureSlot = Arc<watch::Sender<Option<Failure>>>;
 pub struct Client {
     writer: SharedWriter,
     pending: Pending,
-    events: broadcast::Sender<Event>,
+    events: Events,
     next: AtomicU64,
     reader: JoinHandle<()>,
     hello: HelloResult,
@@ -302,7 +351,7 @@ impl Dialer {
         paths: &JidrPaths,
         name: &str,
         client: &str,
-        events: &broadcast::Sender<Event>,
+        events: &Events,
     ) -> JidrResult<Dialed> {
         match self {
             Self::Ssh { target, opts, .. } => {
@@ -401,10 +450,7 @@ impl Remote {
     /// one a retry can't fix (a refused key, an untrusted host key, no
     /// `jidr`, a server that is too old, a changed TLS server key, a revoked
     /// TLS client) ends the reconnecting: `None`.
-    async fn redial(
-        &self,
-        events: &broadcast::Sender<Event>,
-    ) -> Option<BufReader<transport::Reader>> {
+    async fn redial(&self, events: &Events) -> Option<BufReader<transport::Reader>> {
         let (mut delay, max) = self.dialer.opts().backoff();
         loop {
             tokio::time::sleep(delay).await;
@@ -423,10 +469,7 @@ impl Remote {
         }
     }
 
-    async fn dial(
-        &self,
-        events: &broadcast::Sender<Event>,
-    ) -> JidrResult<BufReader<transport::Reader>> {
+    async fn dial(&self, events: &Events) -> JidrResult<BufReader<transport::Reader>> {
         let Dialed {
             mut r, mut w, ssh, ..
         } = self
@@ -480,7 +523,7 @@ async fn exchange(
     id: u64,
     method: &str,
     params: Value,
-    events: &broadcast::Sender<Event>,
+    events: &Events,
 ) -> JidrResult<Value> {
     let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
     let mut line = serde_json::to_string(&req).ctx(ErrorCode::Unexpected, "encoding request")?;
@@ -513,7 +556,7 @@ async fn exchange(
 }
 
 /// Sends `v` to `events` when it is an event notification; says whether it was.
-fn forward_event(v: &Value, events: &broadcast::Sender<Event>) -> bool {
+fn forward_event(v: &Value, events: &Events) -> bool {
     if v.get("method").and_then(Value::as_str) != Some(EVENT_METHOD) {
         return false;
     }
@@ -521,7 +564,7 @@ fn forward_event(v: &Value, events: &broadcast::Sender<Event>) -> bool {
         .get("params")
         .and_then(|p| serde_json::from_value::<Event>(p.clone()).ok())
     {
-        let _ = events.send(ev);
+        events.send(ev);
     }
     true
 }
@@ -548,7 +591,7 @@ impl Client {
             )
             .with_data(json!({ "unavailable": is_unavailable(&e) }))
         })?;
-        let (events, _) = broadcast::channel(1024);
+        let events = Events::new(1024);
         let (r, w, hello) = Self::hello(r, w, client, false, &events).await?;
         let origin = Origin::Local {
             endpoint: endpoint.clone(),
@@ -598,7 +641,7 @@ impl Client {
                 }
             }
         };
-        let (events, _) = broadcast::channel(1024);
+        let events = Events::new(1024);
         let Dialed { r, w, hello, ssh } = dialer.open(paths, name, client, &events).await?;
         dialer.keep(ssh);
         let origin = Origin::Remote {
@@ -622,7 +665,7 @@ impl Client {
         mut w: transport::Writer,
         client: &str,
         remote: bool,
-        events: &broadcast::Sender<Event>,
+        events: &Events,
     ) -> JidrResult<(BufReader<transport::Reader>, transport::Writer, HelloResult)> {
         let mut r = BufReader::new(r);
         let params = hello_params(client, remote);
@@ -637,7 +680,7 @@ impl Client {
         r: BufReader<transport::Reader>,
         w: transport::Writer,
         hello: HelloResult,
-        events: broadcast::Sender<Event>,
+        events: Events,
         remote: Option<RemoteSetup>,
         origin: Origin,
     ) -> Self {
@@ -725,7 +768,7 @@ impl Client {
         params: StreamOpenParams,
         screen: bool,
     ) -> JidrResult<stream::Stream> {
-        let (events, _) = broadcast::channel(1);
+        let events = Events::new(1);
         let params = serde_json::to_value(params).ctx(ErrorCode::Unexpected, "encoding params")?;
         let (hold, host, server, (mut r, mut w)) = match &self.origin {
             Origin::Local { endpoint, client } => {
@@ -1010,7 +1053,7 @@ impl Client {
     /// Subscribes to events whose topic starts with any of `topics` (all if
     /// empty) and returns a receiver for them.
     pub async fn subscribe(&self, topics: &[&str]) -> JidrResult<broadcast::Receiver<Event>> {
-        let rx = self.events.subscribe();
+        let rx = self.events.broadcast.subscribe();
         self.call("events.subscribe", json!({ "topics": topics }))
             .await?;
         let topics: Vec<String> = topics.iter().map(|t| (*t).to_owned()).collect();
@@ -1024,7 +1067,14 @@ impl Client {
     /// A receiver for events on this connection (after `subscribe` or
     /// `logcat.follow`).
     pub fn events(&self) -> broadcast::Receiver<Event> {
-        self.events.subscribe()
+        self.events.broadcast.subscribe()
+    }
+
+    /// The events on this connection whose topic starts with `topic`, from now
+    /// on. Unlike [`events`](Self::events) it never drops one: those not read
+    /// yet are kept in memory, without a limit.
+    pub fn queued_events(&self, topic: &str) -> mpsc::UnboundedReceiver<Event> {
+        self.events.queue(topic)
     }
 }
 
@@ -1070,7 +1120,7 @@ pub async fn pair_host(
     let target = tls::TlsTarget::new(paths, &host, port, token.pin)?;
     let (r, mut w) = target.connect(name).await?;
     let mut r = BufReader::new(r);
-    let (events, _) = broadcast::channel(1);
+    let events = Events::new(1);
     let mut params = json!({ "secret": hex::encode(token.secret) });
     if let Some(client_name) = client_name {
         params["name"] = json!(client_name);
@@ -1128,7 +1178,7 @@ struct RemoteSetup {
 async fn read_loop(
     mut r: BufReader<transport::Reader>,
     pending: Pending,
-    events: broadcast::Sender<Event>,
+    events: Events,
     connected: Arc<watch::Sender<bool>>,
     remote: Option<Remote>,
 ) {
@@ -1154,11 +1204,7 @@ async fn read_loop(
 }
 
 /// Routes the lines of one connection until it ends.
-async fn pump(
-    r: &mut BufReader<transport::Reader>,
-    pending: &Pending,
-    events: &broadcast::Sender<Event>,
-) {
+async fn pump(r: &mut BufReader<transport::Reader>, pending: &Pending, events: &Events) {
     let mut line = String::new();
     loop {
         line.clear();
@@ -1330,16 +1376,34 @@ fn untrusted_overrides(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<s
         .collect()
 }
 
-/// Turns a raw JSON-RPC error into a `JidrError` (for callers that speak
-/// the protocol themselves).
-pub fn error_from_rpc(e: &RpcError) -> JidrError {
-    e.to_jidr()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{bundled_jidr, first_release, older_than, untrusted_overrides};
+    use super::{Events, bundled_jidr, first_release, older_than, untrusted_overrides};
     use std::path::Path;
+
+    #[test]
+    fn a_queue_loses_no_event_and_goes_with_its_receiver() {
+        let events = Events::new(1);
+        let send = |topic: &str, n: usize| {
+            events.send(jidr_core::rpc::Event {
+                topic: topic.into(),
+                data: serde_json::json!(n),
+            });
+        };
+        let mut log = events.queue("logcat");
+        for n in 0..5000 {
+            send("job.progress", n);
+            send("logcat", n);
+        }
+        for n in 0..5000 {
+            let ev = log.try_recv().unwrap();
+            assert_eq!((ev.topic.as_str(), ev.data), ("logcat", n.into()));
+        }
+        assert!(log.try_recv().is_err());
+        drop(log);
+        send("job.progress", 0);
+        assert!(events.queues.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn screen_streams_name_their_release_and_versions_compare_by_number() {

@@ -1,5 +1,73 @@
 # Changelog
 
+## [0.14.0](https://github.com/jidr-dev/jidr/compare/v0.13.0...v0.14.0) (2026-12-29)
+
+
+### Features
+
+* **mcp:** warn when proxy_set's host is a saved host's name ([558d03a](https://github.com/jidr-dev/jidr/commit/558d03af784485cb8cab91facce1c3508ef3296c))
+
+
+### Bug Fixes
+
+* check agent_owned edits over MCP and logcat filters ([60829b9](https://github.com/jidr-dev/jidr/commit/60829b91a0b5695dbf996453ad020bef94e81bc7))
+* **cli:** stop launchd from throttling the server daemon ([a7be652](https://github.com/jidr-dev/jidr/commit/a7be652168323ef21eb6f15c304bc405d3e3a6e0))
+* **cli:** write the MCP config backup with owner-only permissions ([2ae772b](https://github.com/jidr-dev/jidr/commit/2ae772b947461bdf2ccb561df4b18abfc7d49e46))
+* **daemon:** close an unpaired connection on its first invalid line ([774d6f8](https://github.com/jidr-dev/jidr/commit/774d6f829a289b3ec7d7f3450d1d8a464b61f382))
+* **mcp:** place on the next host when the first is lost before the lease ([679a005](https://github.com/jidr-dev/jidr/commit/679a0051530770ea0e43a7784671497984537623))
+* **mcp:** run a command on the device whose owner was checked ([3db2149](https://github.com/jidr-dev/jidr/commit/3db2149049076691a52fcc915a9c88e03140f0a0))
+* **scripts:** find a sibling worktree's target/ on Linux ([58b7c12](https://github.com/jidr-dev/jidr/commit/58b7c120457d8a31a319a7cca995607011c4d67b))
+* tighten checks in MCP, the daemon and uninstall ([a6db48e](https://github.com/jidr-dev/jidr/commit/a6db48edc4d0e904c18017762497ad6138b5f652))
+* **widgets:** let only a local client choose the host webcam ([16d8e7b](https://github.com/jidr-dev/jidr/commit/16d8e7b067407cd1d772773d754b7326d2fb730f))
+
+## [0.13.0](https://github.com/jidr-dev/jidr/compare/v0.12.0...v0.13.0) (2026-12-25)
+
+
+### Features
+
+* **cli:** install split APKs ([f9572e7](https://github.com/jidr-dev/jidr/commit/f9572e73428905505783cbf0c952f74680937af3))
+
+
+### Bug Fixes
+
+* **adb:** follow logcat past a line that isn't UTF-8 ([29e8d98](https://github.com/jidr-dev/jidr/commit/29e8d98766c5d9a0116a02f6f9a587f98190de7a))
+* **adb:** follow logcat past a line that isn't UTF-8 ([df9cddc](https://github.com/jidr-dev/jidr/commit/df9cddcadc04bcfdce50745b5c6efd7d9fe9a48b))
+* **adb:** install without -R where Android doesn't know it ([9478999](https://github.com/jidr-dev/jidr/commit/9478999676e6b9d4a9f34b65759e905874e68e04))
+* **adb:** read the screen rotation from the window manager ([8d5b841](https://github.com/jidr-dev/jidr/commit/8d5b84158aa38764c07b203b0c9c7487541ff613))
+* **adb:** refuse to replace with --no-replace and say why installs fail ([6ef28ee](https://github.com/jidr-dev/jidr/commit/6ef28ee7111c9a2f42be552cfbbfe1bb1ec1e4c4))
+* **adb:** take turns for UI dumps of one device ([dbda0e4](https://github.com/jidr-dev/jidr/commit/dbda0e47c12aed626a1552c8989bb676e404ad79))
+* **cli:** copy a local shell command's output as raw bytes ([9e5c868](https://github.com/jidr-dev/jidr/commit/9e5c868d94eb568184baf7394c4110c31e9bff14))
+* **cli:** describe blank arguments and point boot timeouts at device logs ([fd4b887](https://github.com/jidr-dev/jidr/commit/fd4b887a925605f921cb20b2cac4a216e78396a0))
+* **cli:** describe blank arguments and point boot timeouts at device logs ([2801f3a](https://github.com/jidr-dev/jidr/commit/2801f3a1f5fcf8fd39db891ff91cd14440b1285b))
+* **cli:** don't add the current device to a mistyped name in `jidr shell` ([6d3c2a2](https://github.com/jidr-dev/jidr/commit/6d3c2a20cc6eafa0fb36467d3177705eed6aec42))
+* **cli:** keep a local shell command's stdout when stderr is closed ([a584f28](https://github.com/jidr-dev/jidr/commit/a584f28fd545c966839351174d8ed5c9fdfec829))
+* **cli:** leave bases and leased clones out of `--all` ([c6d0f6d](https://github.com/jidr-dev/jidr/commit/c6d0f6da704f2e560ae5719362f8d0a44f087ddc))
+* **cli:** print one JSON document when a shell command fails ([c4fad9e](https://github.com/jidr-dev/jidr/commit/c4fad9e5a10e079087e95f18010899bf849a3fde))
+* **cli:** start logcat -f at the last lines given with -n ([51cf765](https://github.com/jidr-dev/jidr/commit/51cf765b9a12889dfea5c1b2b6f70896930393ef))
+* **daemon:** cold boot when an unfinished quick-boot state can't be removed ([c1adf3c](https://github.com/jidr-dev/jidr/commit/c1adf3c53fc17f9eeaf98234a4505af840bae6fe))
+* **daemon:** don't auto-hibernate a device while a command runs on it ([1c533c1](https://github.com/jidr-dev/jidr/commit/1c533c13b18ae130d7eed5d110591304d44ee9fb))
+* **daemon:** don't keep a quick-boot snapshot cut off by stop ([5541184](https://github.com/jidr-dev/jidr/commit/5541184eed3d5b65e07e8cadc1ca182569b138ee))
+* **daemon:** don't overflow the age in cache.prune ([70ad20d](https://github.com/jidr-dev/jidr/commit/70ad20df63cb42783e83f9a7845943d0dbefbac2))
+* **daemon:** don't overflow the age in cache.prune, and keep the fuzz test off real simulators ([a688f87](https://github.com/jidr-dev/jidr/commit/a688f87878df3614af8dde675a83bde325dbfae5))
+* **daemon:** don't read every phone's battery before each phone command ([d93dbc2](https://github.com/jidr-dev/jidr/commit/d93dbc2de02c16359e07d30d224f8d686e138d44))
+* **daemon:** keep a hibernated device hibernated across a daemon restart ([95283af](https://github.com/jidr-dev/jidr/commit/95283af92c755b77022acff6c777215d87cdf621))
+* **daemon:** keep pool leases across a daemon restart ([b0963ee](https://github.com/jidr-dev/jidr/commit/b0963eea8d66a9bc2c4a7b19f7b71cdd4b8dac6e))
+* **daemon:** keep saving the quick-boot state of a resumed device ([0c10573](https://github.com/jidr-dev/jidr/commit/0c10573f12c6b1dff19ee7dc16ef3784936011bc))
+* **daemon:** limit the remembered footprint in the RAM budget ([22735df](https://github.com/jidr-dev/jidr/commit/22735dfd18697864cd4af30d3e3ba2d7b399db01))
+* **daemon:** refuse reset and delete on bases and leased clones ([520f72b](https://github.com/jidr-dev/jidr/commit/520f72b84ccb9232bacb482806a8d80a368fbd16))
+* don't act on a device or phone that wasn't named ([2dd2d6a](https://github.com/jidr-dev/jidr/commit/2dd2d6ac90e205e1bad1885fdf45708d549f1fd6))
+* don't reload the app for every chunk of a download ([fc76e7b](https://github.com/jidr-dev/jidr/commit/fc76e7bf611adc74ad767a02a7e372e29511ba61))
+* don't start PowerShell for every RAM budget check on Windows ([5806196](https://github.com/jidr-dev/jidr/commit/58061964a981bcca5bf1edcdca2daf8b876f8565))
+* join 13 reviewed fixes from aioue ([f4b42a4](https://github.com/jidr-dev/jidr/commit/f4b42a44290a9ece11580040bc8f28705cdf721d))
+* **mcp:** keep a stopped device from falling back to a phone ([e310dbb](https://github.com/jidr-dev/jidr/commit/e310dbb7e176ecd70957ad228a6ca33b7f18e1b2))
+* **mcp:** never allow physical.shell through an agent-owned device's name ([a141053](https://github.com/jidr-dev/jidr/commit/a14105349111337752bce104120666d2ef89761c))
+* **mcp:** never allow physical.shell through an agent-owned device's name ([8709bb8](https://github.com/jidr-dev/jidr/commit/8709bb861fe8880fcffc3584c2b2318d76e2c43d))
+* **mcp:** read the screen size once per swipe ([7c05579](https://github.com/jidr-dev/jidr/commit/7c05579dc4f885799459b6b95896b1bb817d6985))
+* **mcp:** read the screen size once per swipe ([b24c09f](https://github.com/jidr-dev/jidr/commit/b24c09f0085e51c5ccbd5c81f6d08dc236da1718))
+* **ui:** apply the footprint limit in the app's cost model ([1431338](https://github.com/jidr-dev/jidr/commit/1431338f2b1bdc76c8824e60a92febe67b925804))
+* **ui:** stop the phone and simulator screens while the window is hidden ([2941f5a](https://github.com/jidr-dev/jidr/commit/2941f5a8fa46567215780b7727481d414d95a438))
+* **widgets:** launch an activity with a $ in its name ([a9fc0fe](https://github.com/jidr-dev/jidr/commit/a9fc0fe87775c62f3d59ed78545debcacb5deb02))
+
 ## [0.12.0](https://github.com/jidr-dev/jidr/compare/v0.11.0...v0.12.0) (2026-12-23)
 
 

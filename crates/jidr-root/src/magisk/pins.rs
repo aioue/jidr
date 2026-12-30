@@ -35,9 +35,6 @@ struct PinsFile {
 pub fn pins() -> JidrResult<Vec<MagiskPin>> {
     let file: PinsFile = toml::from_str(PINS)
         .map_err(|e| JidrError::unexpected(format!("parsing magisk-pins.toml: {e}")))?;
-    if file.magisk.is_empty() {
-        return Err(JidrError::unexpected("magisk-pins.toml has no entries"));
-    }
     Ok(file.magisk)
 }
 

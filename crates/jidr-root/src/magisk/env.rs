@@ -38,18 +38,6 @@ const ENV_ASSETS: &[&str] = &[
 /// ChromeOS flashing tools, in a subdirectory.
 const ENV_CHROMEOS: &[&str] = &["futility", "kernel_data_key.vbprivk", "kernel.keyblock"];
 
-fn read_entry(archive: &mut zip::ZipArchive<Cursor<Vec<u8>>>, name: &str) -> JidrResult<Vec<u8>> {
-    let mut f = archive
-        .by_name(name)
-        .map_err(|_| JidrError::sdk(format!("{name} is missing from the Magisk APK")))?;
-    let mut out = Vec::new();
-    f.read_to_end(&mut out).ctx(
-        ErrorCode::Sdk,
-        format!("reading {name} from the Magisk APK"),
-    )?;
-    Ok(out)
-}
-
 /// Extracts the files the manager app unpacks into `/data/adb/magisk`.
 ///
 /// The rule for native libraries is the app's own: `lib/<abi>/libmagisk.so`
@@ -101,7 +89,7 @@ pub fn environment_files(apk: &Path, abi: &str) -> JidrResult<Vec<EnvFile>> {
         )));
     }
     for asset in ENV_ASSETS {
-        let data = read_entry(&mut archive, asset)?;
+        let data = super::patch::read_entry(&mut archive, asset)?;
         files.push(EnvFile {
             name: asset.strip_prefix("assets/").unwrap_or(asset).to_string(),
             data,
@@ -109,7 +97,7 @@ pub fn environment_files(apk: &Path, abi: &str) -> JidrResult<Vec<EnvFile>> {
     }
     for tool in ENV_CHROMEOS {
         let path = format!("assets/chromeos/{tool}");
-        let data = read_entry(&mut archive, &path)?;
+        let data = super::patch::read_entry(&mut archive, &path)?;
         files.push(EnvFile {
             name: format!("chromeos/{tool}"),
             data,
@@ -173,16 +161,10 @@ pub async fn push_environment(adb: &Adb, files: &[EnvFile]) -> JidrResult<()> {
     ]
     .join(" && ");
 
-    let out = adb
-        .shell(&script)
+    adb.shell(&script)
         .await
         .map_err(|e| JidrError::root_failed(format!("installing Magisk's environment: {e}")))?;
-    if out.trim().is_empty() {
-        Ok(())
-    } else {
-        // `shell` only errors on non-zero exit; any stray output is noise.
-        Ok(())
-    }
+    Ok(())
 }
 
 #[cfg(test)]

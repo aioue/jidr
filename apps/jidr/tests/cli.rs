@@ -5,38 +5,111 @@ mod common;
 
 use common::Env;
 
-/// Regression: `logcat -f` dropped lines while its reader was slow.
-#[test]
-fn logcat_follow_loses_no_line_to_a_slow_reader() {
-    use std::io::BufRead;
-    const LINES: usize = 20_000;
-    let e = Env::new();
+const LOG_LINES: usize = 20_000;
+
+/// `jidr logcat -f` on a device that logs `line 1` to `line 20000` at once,
+/// left until the pipe is full and it waits for its reader.
+fn follow_a_long_log(e: &Env) -> std::process::Child {
     e.ok(&["device", "create", "P", "--image", "35"]);
     e.ok(&["device", "start", "P"]);
     jidr_testkit::install_fake_fn(&e.studio().join("platform-tools"), "adb", |call, reply| {
         if call.arg(0) == "logcat" {
-            let text: String = (1..=LINES).map(|n| format!("line {n}\n")).collect();
+            let text: String = (1..=LOG_LINES).map(|n| format!("line {n}\n")).collect();
             reply.out(text);
             reply.wait(std::time::Duration::from_secs(30));
         }
         0
     })
     .unwrap();
-    let mut child = e.spawn(&["logcat", "P", "-f"]);
-    let stdout = child.stdout.take().unwrap();
-    // The pipe fills up, and jidr waits for its reader.
+    let child = e.spawn(&["logcat", "P", "-f"]);
     std::thread::sleep(std::time::Duration::from_secs(2));
+    child
+}
+
+/// Reads the lines `child` prints until the last one or the end, checking that
+/// none is missing; returns how many came.
+fn read_log(child: &mut std::process::Child) -> usize {
+    use std::io::BufRead;
     let mut seen = 0;
-    for line in std::io::BufReader::new(stdout).lines() {
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
         seen += 1;
         assert_eq!(line.unwrap(), format!("line {seen}"));
-        if seen == LINES {
+        if seen == LOG_LINES {
             break;
         }
     }
+    seen
+}
+
+/// Regression: `logcat -f` dropped lines while its reader was slow.
+#[test]
+fn logcat_follow_loses_no_line_to_a_slow_reader() {
+    let e = Env::new();
+    let mut child = follow_a_long_log(&e);
+    let seen = read_log(&mut child);
     let _ = child.kill();
     let _ = child.wait();
-    assert_eq!(seen, LINES);
+    assert_eq!(seen, LOG_LINES);
+}
+
+/// Regression: a Ctrl-C was missed while lines were waiting to be printed.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_logcat_follow_with_lines_still_waiting() {
+    let e = Env::new();
+    let mut child = follow_a_long_log(&e);
+    let int = std::process::Command::new("kill")
+        .args(["-s", "INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(int.success());
+    // Nothing reads yet, so the signal is there before the next line is.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let seen = read_log(&mut child);
+    let _ = child.kill();
+    let status = child.wait().unwrap();
+    assert!(seen > 0 && seen < LOG_LINES, "{seen} lines after Ctrl-C");
+    assert!(status.success(), "{status}");
+}
+
+/// Regression: `-n` was dropped with `-f`, on a device and on a phone.
+#[test]
+fn logcat_follow_passes_the_number_of_lines() {
+    let e = Env::new();
+    e.ok(&["device", "create", "P", "--image", "35"]);
+    e.ok(&["device", "start", "P"]);
+    let (tx, calls) = std::sync::mpsc::channel();
+    jidr_testkit::install_fake_fn(
+        &e.studio().join("platform-tools"),
+        "adb",
+        move |call, reply| {
+            match call.arg(0) {
+                "devices" => {
+                    reply.out("List of devices attached\nPHONE1 device usb:1-1 model:Pixel_8\n\n")
+                }
+                "logcat" => {
+                    let _ = tx.send(call.line());
+                }
+                _ => {}
+            }
+            0
+        },
+    )
+    .unwrap();
+    for args in [
+        &["logcat", "P", "-f", "-n", "3"][..],
+        &["phone", "logcat", "PHONE1", "-f", "-n", "3"],
+    ] {
+        let mut child = e.spawn_quiet(args);
+        let line = calls.recv_timeout(std::time::Duration::from_secs(20));
+        let _ = child.kill();
+        let _ = child.wait();
+        let line = line.unwrap();
+        assert!(
+            line.ends_with("logcat -v threadtime -T 3"),
+            "{args:?}: {line}"
+        );
+    }
 }
 
 /// Regression: `logcat -f` hung for good when adb's logcat ended.
@@ -77,6 +150,15 @@ fn device_lifecycle_json() {
     std::fs::create_dir_all(&e.home).unwrap();
     std::fs::write(&apk, b"apk").unwrap();
     e.ok(&["install", "Phone", apk.to_str().unwrap()]);
+    let split = e.home.join("split_en.apk");
+    std::fs::write(&split, b"apk").unwrap();
+    e.ok(&[
+        "install",
+        "Phone",
+        apk.to_str().unwrap(),
+        split.to_str().unwrap(),
+        "--grant",
+    ]);
     let log = e.ok(&["logcat", "Phone", "-n", "5"]);
     assert!(log["text"].as_str().unwrap().contains("hello"));
     e.ok(&["logcat", "Phone", "--clear"]);
@@ -285,4 +367,45 @@ fn pool_base_budget_and_hibernate() {
     assert_eq!(h[0]["status"]["state"], "hibernated", "{h}");
     let s = e.ok(&["device", "start", "Src"]);
     assert_eq!(s[0]["status"]["state"], "running");
+}
+
+/// Regression: `start --all` stopped at a base, and `delete --all` took bases
+/// and leased clones with it.
+#[test]
+fn all_leaves_out_bases_and_leased_clones() {
+    let e = Env::new();
+    e.ok(&["device", "create", "Src", "--image", "35"]);
+    e.ok(&["device", "start", "Src"]);
+    e.ok(&["base", "create", "Src", "Base"]);
+    let clone = e.ok(&["pool", "get", "Base"]);
+    let clone = clone["device"]["name"].as_str().unwrap();
+    // Listed after the base.
+    e.ok(&["device", "create", "Zed", "--image", "35"]);
+
+    let started = e.ok(&["device", "start", "--all"]);
+    let names: Vec<_> = started
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Src", "Zed"]);
+
+    let deleted = e.ok(&["device", "delete", "--all", "--yes"]);
+    assert_eq!(deleted.as_array().unwrap().len(), 2, "{deleted}");
+    let left = e.ok(&["device", "list"]);
+    let left: Vec<_> = left
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(left, ["Base", clone]);
+
+    // Nothing left that `--all` takes: it says why, and succeeds.
+    let out = e.jidr(&["device", "delete", "--all", "--yes"]);
+    assert!(out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("Base (a base)"), "{err}");
+    assert!(err.contains("(a leased clone)"), "{err}");
 }

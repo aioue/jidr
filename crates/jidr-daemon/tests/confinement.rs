@@ -98,6 +98,40 @@ async fn an_apk_outside_the_folder_is_refused_and_one_inside_reaches_adb() {
 }
 
 #[tokio::test]
+async fn every_split_apk_must_be_inside_the_folder_too() {
+    let h = Harness::start().await;
+    let mut local = h.client().await;
+    running_device(&mut local, "P").await;
+    let log = logging_adb(&h);
+    let mut c = remote(&h).await;
+
+    let base = stored(&h, "base.apk");
+    let inside = stored(&h, "split_en.apk");
+    let elsewhere = h.tmp.path().join("split_arm64.apk");
+    std::fs::write(&elsewhere, b"apk").unwrap();
+    let r = c
+        .call(
+            "file.install",
+            json!({ "device": "P", "apk": base, "splits": [inside, elsewhere] }),
+        )
+        .await;
+    assert!(outside(&r["error"], "splits"), "{r}");
+    assert!(!adb_log(&log).contains("install"));
+
+    c.ok(
+        "file.install",
+        json!({ "device": "P", "apk": base, "splits": [inside] }),
+    )
+    .await;
+    let l = adb_log(&log);
+    assert!(
+        l.contains("install-multiple") && l.contains("split_en.apk"),
+        "{l}"
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
 async fn parent_components_and_relative_paths_are_refused() {
     let h = Harness::start().await;
     let mut local = h.client().await;

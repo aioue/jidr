@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::bridge::{Bridge, Bridges, Conn, Data, HostKey, Update};
 use crate::i18n::tr;
 use crate::model::{self, Clock, DeviceInfo};
-use crate::{AppWindow, ConnState, DeviceVm, HostVm, PhoneVm, SimVm, Theme};
+use crate::{AppWindow, ConnState, DeviceVm, HostVm, JobVm, PhoneVm, SimVm, Theme};
 
 /// UI-thread state. Devices, phones and simulators are keyed by their host
 /// and their id (D53): ids are only unique on one host.
@@ -265,6 +265,48 @@ pub fn lists(state: &State, clock: &Clock) -> Lists {
     out
 }
 
+/// The jobs list: the downloads and setups among this machine's jobs.
+fn job_rows(jobs: &[jidr_core::Job]) -> ModelRc<JobVm> {
+    let rows: Vec<_> = jobs
+        .iter()
+        .filter(|j| {
+            j.kind == "image.install"
+                || j.kind == "sdk.install"
+                || j.kind == "base.create"
+                || j.kind.starts_with("root.")
+        })
+        .map(|j| {
+            // B5: real bytes while the daemon reports a download.
+            let bytes = j.bytes.map(|b| (b.done, b.total));
+            model::job_vm(j, &job_title(j), bytes, None)
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+/// Takes a `job.progress` event of `host` into its job (UI thread), without
+/// the reload other job events cause.
+pub fn job_progress(app: &AppWindow, host: &HostKey, event: &serde_json::Value) {
+    let state = state();
+    let mut st = state.borrow_mut();
+    let id = event["job"].as_str().and_then(|s| s.parse::<Uuid>().ok());
+    let Some(job) = st
+        .data
+        .get_mut(host)
+        .and_then(|d| d.jobs.iter_mut().find(|j| Some(j.id) == id))
+    else {
+        return;
+    };
+    job.progress = event["progress"]
+        .as_f64()
+        .map(|p| (p as f32).clamp(0.0, 1.0));
+    job.message = event["message"].as_str().unwrap_or_default().to_string();
+    job.bytes = serde_json::from_value(event["bytes"].clone()).ok();
+    if *host == HostKey::Local {
+        app.set_jobs(job_rows(&st.local().jobs));
+    }
+}
+
 /// Pushes `state` into the window's models: every host's devices, phones
 /// and simulators (sectioned by host once a remote host is saved), this
 /// machine's jobs, SDK state and budget meter.
@@ -291,25 +333,11 @@ pub fn render_at(app: &AppWindow, state: &State, clock: &Clock) {
             Some(model::tab_vm(vm))
         })
         .collect();
-    let jobs: Vec<_> = local
-        .jobs
-        .iter()
-        .filter(|j| {
-            j.kind == "image.install"
-                || j.kind == "sdk.install"
-                || j.kind == "base.create"
-                || j.kind.starts_with("root.")
-        })
-        .map(|j| {
-            // B5: real bytes while the daemon reports a download.
-            let bytes = j.bytes.map(|b| (b.done, b.total));
-            model::job_vm(j, &job_title(j), bytes, None)
-        })
-        .collect();
+    let jobs = job_rows(&local.jobs);
     let index = |i: Option<usize>| i.map(|i| i as i32).unwrap_or(-1);
     app.set_hosts(ModelRc::new(VecModel::from(lists.hosts)));
     app.set_devices(ModelRc::new(VecModel::from(lists.devices)));
-    app.set_jobs(ModelRc::new(VecModel::from(jobs)));
+    app.set_jobs(jobs);
     app.set_tabs(ModelRc::new(VecModel::from(tabs)));
     app.set_selected(index(selected));
     app.set_active_tab(index(state.active));
@@ -581,6 +609,9 @@ pub fn sink(weak: Weak<AppWindow>) -> impl Fn(Update) + Send + Sync + 'static {
                 }
                 Update::Data(host, data) => apply_data(&app, host, data),
                 Update::Event(host, ev) => {
+                    if ev.topic == "job.progress" {
+                        job_progress(&app, &host, &ev.data);
+                    }
                     if let Some(c) = ctx() {
                         crate::widgets::on_event(&c, &host, &ev);
                     }
@@ -1425,5 +1456,37 @@ pub(crate) mod tests {
         press_cmd(&app, "l");
         assert_eq!(*fired.borrow(), ["logcat"]);
         assert_eq!(keys.borrow().len(), 1, "⌘L is not sent to the device");
+    }
+
+    /// Progress ticks change the job's row from the event alone.
+    #[test]
+    fn job_progress_updates_its_row() {
+        crate::offscreen::init().unwrap();
+        crate::i18n::set(crate::i18n::Lang::En);
+        let app = AppWindow::new().unwrap();
+        let id = Uuid::from_u128(5);
+        let job: jidr_core::Job = serde_json::from_value(serde_json::json!({
+            "id": id, "kind": "sdk.install", "progress": 0.0, "message": "",
+            "state": "running", "created_at": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        state().borrow_mut().data.insert(
+            HostKey::Local,
+            Data {
+                jobs: vec![job],
+                ..Data::default()
+            },
+        );
+        job_progress(
+            &app,
+            &HostKey::Local,
+            &serde_json::json!({
+                "job": id, "progress": 0.5, "message": "Downloading",
+                "bytes": { "done": 1_500_000_000u64, "total": 3_000_000_000u64 },
+            }),
+        );
+        let row = app.get_jobs().row_data(0).unwrap();
+        assert_eq!(row.progress, 0.5);
+        assert_eq!(row.detail, "1.5 / 3.0 GB");
     }
 }

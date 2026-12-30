@@ -9,8 +9,6 @@ pub mod goldens;
 pub mod props;
 pub mod steps;
 
-pub use goldens::cases as golden_cases;
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -117,8 +115,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
 
 /// Whether a `commands.list` result has `id`.
 fn lists_command(v: &Value, id: &str) -> bool {
-    let list = v.get("commands").unwrap_or(v);
-    list.as_array().is_some_and(|a| {
+    v.as_array().is_some_and(|a| {
         a.iter()
             .any(|c| c.get("id").and_then(Value::as_str) == Some(id))
     })
@@ -146,7 +143,7 @@ pub fn start(ctx: &Rc<Ctx>, device: Uuid, mode: RootMode) {
             };
             b.run(
                 "root.set",
-                json!({ "device": device, "mode": mode_name(mode) }),
+                json!({ "device": device, "mode": mode }),
                 |_| {},
                 report(&ctx.app.as_weak(), done),
             );
@@ -170,14 +167,6 @@ pub fn mode_of(choice: crate::RootChoice) -> RootMode {
         crate::RootChoice::None => RootMode::None,
         crate::RootChoice::Shell => RootMode::Adb,
         crate::RootChoice::Full => RootMode::Magisk,
-    }
-}
-
-fn mode_name(mode: RootMode) -> &'static str {
-    match mode {
-        RootMode::None => "none",
-        RootMode::Adb => "adb",
-        RootMode::Magisk => "magisk",
     }
 }
 
@@ -593,8 +582,7 @@ fn apply(ui: &RootUi<'_>, vm: &SheetVm) {
     ui.set_grant_left(vm.grant_left.as_str().into());
 }
 
-fn sheet_device(ctx: &Ctx) -> Option<(Uuid, Option<String>)> {
-    let _ = ctx;
+fn sheet_device() -> Option<(Uuid, Option<String>)> {
     SHEET.with(|s| {
         let s = s.borrow();
         s.device.map(|d| (d, s.job.clone()))
@@ -610,7 +598,7 @@ fn device_index(ctx: &Ctx, id: Uuid) -> Option<i32> {
 
 fn sheet_action(ctx: &Rc<Ctx>, action: &str) {
     let ui = ctx.app.global::<RootUi>();
-    let Some((device, job)) = sheet_device(ctx) else {
+    let Some((device, job)) = sheet_device() else {
         ui.set_open(false);
         return;
     };
@@ -751,6 +739,13 @@ pub fn sync(ctx: &Rc<Ctx>) {
         .as_ref()
         .and_then(|i| FAILED.with(|f| f.borrow().get(&i.device.id).cloned()));
     let vm = tools_vm(info.as_ref(), failure.as_ref(), chrono::Utc::now());
+    apply_tools(&ui, vm);
+    ui.set_tools_auto_grant_supported(AUTO_GRANT.with(Cell::get));
+    props::sync(ctx, info.as_ref());
+    cacerts::sync(ctx, info.as_ref());
+}
+
+fn apply_tools(ui: &RootUi<'_>, vm: ToolsVm) {
     ui.set_tools_visible(vm.visible);
     ui.set_tools_kind(vm.kind);
     ui.set_tools_badge(vm.badge);
@@ -761,9 +756,6 @@ pub fn sync(ctx: &Rc<Ctx>) {
     ui.set_tools_verified(vm.verified);
     ui.set_tools_failed(vm.failed);
     ui.set_tools_auto_grant(vm.auto_grant);
-    ui.set_tools_auto_grant_supported(AUTO_GRANT.with(Cell::get));
-    props::sync(ctx, info.as_ref());
-    cacerts::sync(ctx, info.as_ref());
 }
 
 /// The dev-tools root section for one device.
@@ -961,9 +953,6 @@ mod tests {
     fn commands_list_shapes() {
         let v = json!([{ "id": "root.set" }, { "id": "root.auto_grant" }]);
         assert!(lists_command(&v, "root.auto_grant"));
-        assert!(!lists_command(
-            &json!({ "commands": [{ "id": "root.set" }] }),
-            "root.auto_grant"
-        ));
+        assert!(!lists_command(&v, "root.cacert.install"));
     }
 }

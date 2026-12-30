@@ -25,7 +25,7 @@ members = [
 default-members = ["apps/jidr"]
 
 [workspace.package]
-version = "0.12.0"
+version = "0.14.0"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
@@ -76,8 +76,10 @@ hex = "0.4.3"
 dirs = "7.0"
 which = "8.0"
 windows-sys = "0.61"
-# The helper (`net`, `process`) and the daemon's PTY shells (`pty`, `termios`, D53).
-rustix = { version = "1.1", features = ["net", "process", "pty", "termios"] }
+# The daemon's PTY shells (D53) and the CLI's terminal. jidr-helper has its own entry.
+rustix = { version = "1.1", features = ["process", "pty", "termios"] }
+# Game controllers (#23). No default features: Windows can't have `wgi` (D54).
+gilrs = { version = "0.11", default-features = false }
 # Watches a host folder for `file.sync` (#27).
 notify = "8.2"
 # Process control on Windows only (D54): alive, tree, terminate, memory.

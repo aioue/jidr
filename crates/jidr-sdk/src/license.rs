@@ -2,7 +2,7 @@
 //! it; we record the id and the SHA-256 of that exact text. A changed text has
 //! a new hash and needs consent again. Nothing is ever accepted implicitly.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use jidr_core::{ErrorCode, JidrError, JidrResult, ResultExt};
@@ -49,10 +49,6 @@ impl ConsentStore {
             Err(e) => return Err(JidrError::sdk(format!("reading {}: {e}", path.display()))),
         };
         Ok(Self { path, records })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     pub fn records(&self) -> &[Consent] {

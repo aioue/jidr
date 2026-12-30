@@ -11,44 +11,22 @@
 #![cfg(feature = "emulator")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::{call, test_image, test_sdk};
 use jidr_backend::AospBackend;
 use jidr_backend::testing::{AvdGuard, kill_orphans, unique_avd};
 use jidr_core::provider::{CallCtx, DaemonContext};
 use jidr_core::{ConnectInfo, JidrPaths};
 use jidr_daemon::{Daemon, DaemonConfig};
-use serde_json::{Value, json};
+use serde_json::json;
 
 const PROBE: &str = "ly.jidr.idprobe";
-
-fn test_sdk() -> PathBuf {
-    std::env::var_os("JIDR_TEST_SDK")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Android/sdk")))
-        .unwrap()
-}
-
-fn test_image() -> String {
-    std::env::var("JIDR_TEST_IMAGE").unwrap_or_else(|_| {
-        let abi = if cfg!(target_arch = "aarch64") {
-            "arm64-v8a"
-        } else {
-            "x86_64"
-        };
-        format!("system-images;android-31;google_apis;{abi}")
-    })
-}
-
-async fn call(daemon: &Arc<Daemon>, ctx: &CallCtx, method: &str, params: Value) -> Value {
-    let (p, _) = daemon.registry().get(method).unwrap();
-    p.call(ctx, method, params)
-        .await
-        .unwrap_or_else(|e| panic!("{method}: {e}"))
-}
 
 fn adb(info: &ConnectInfo, args: &[&str]) -> String {
     let out = Command::new(&info.adb_path)
