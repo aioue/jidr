@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.15.0](https://github.com/jidr-dev/jidr/compare/v0.14.0...v0.15.0) (2026-12-30)
+
+
+### Features
+
+* **site:** Features, Releases and Docs pages, and a menu that opens them ([bfca679](https://github.com/jidr-dev/jidr/commit/bfca679cbcaf290a3b7a0ccca3df92a40066a5bc))
+* **site:** Features, Releases and Docs pages, and a menu that opens them ([c9a738d](https://github.com/jidr-dev/jidr/commit/c9a738d5ef94443ccdd402535846a7ff1ad701b7))
+* **site:** landing page with roots that grow on scroll, colour tiles and downloads for Mac, Linux and Windows ([ac0c308](https://github.com/jidr-dev/jidr/commit/ac0c3084b30e888fd0f05188e3a5cc32effa5fa8))
+* **site:** language menu behind a globe button, one name per language, header on one line ([d4d3c4d](https://github.com/jidr-dev/jidr/commit/d4d3c4dcae433e67e1e2d5dcefdd74c9df2ae17e))
+* **site:** new landing page for Mac, Linux and Windows, and a language menu ([f02fc72](https://github.com/jidr-dev/jidr/commit/f02fc72455988c9e3f2b7a4e013b6e30af055ab2))
+
+
+### Bug Fixes
+
+* **backend:** don't panic when the emulator accepts the shutdown ([36e38cc](https://github.com/jidr-dev/jidr/commit/36e38cc65b6a5a060977da5c450c41c951cd5646))
+* **cli:** always fail when a followed log ends, also with the daemon ([5811888](https://github.com/jidr-dev/jidr/commit/5811888465ec15b7879ef791dc9208587a1ebb3f))
+* **cli:** catch a Ctrl-C while a recording or a route is starting ([863ff9e](https://github.com/jidr-dev/jidr/commit/863ff9e9a05423b9b00a1aae9a25b1c02b38a907))
+* **cli:** deny direct prints, and don't panic on a closed daemon log ([48e37f9](https://github.com/jidr-dev/jidr/commit/48e37f9d5364340fae6ec409b825f8818a04eff3))
+* **cli:** end logcat -f on a Ctrl-C while lines wait, and queue them without a limit ([e82f09b](https://github.com/jidr-dev/jidr/commit/e82f09b91d6431fc4e208a0fa88ddf3ca1149d2b))
+* **cli:** go on with logcat -f after a remote host reconnects ([70fc79f](https://github.com/jidr-dev/jidr/commit/70fc79f14989e1af86093f8a848925d833b0171e))
+* **cli:** say when a server is too old to go on with a followed log ([b89903d](https://github.com/jidr-dev/jidr/commit/b89903dee19c19a0c6311dd4a965c278d06a8567))
+* **cli:** stop a job again until it can be stopped ([2b14d62](https://github.com/jidr-dev/jidr/commit/2b14d620dda8c81929bdcf0f8d8845303a1546b7))
+* **core:** let only a real path in a KML file hide the others ([38ca921](https://github.com/jidr-dev/jidr/commit/38ca921717d1e14704bca63e7f74286f507acedf))
+* **daemon:** end every sync batch with an event, and keep failed deletions ([f39e2ad](https://github.com/jidr-dev/jidr/commit/f39e2ad889477f485930ff2a2ed0562bc415a1ee))
+* **daemon:** list simulators for the budget until the poller has ([6099d78](https://github.com/jidr-dev/jidr/commit/6099d7842b7d797cfb11034358132c29900e9042))
+* **daemon:** push nothing into a synced folder that couldn't be prepared ([3e1fcd8](https://github.com/jidr-dev/jidr/commit/3e1fcd884b67d4281cb1ff1289553edecdd39d53))
+* **daemon:** push only into device folders of a sync that are ready ([6222cbb](https://github.com/jidr-dev/jidr/commit/6222cbb607587e5314e2113020b1401a9f13f194)), closes [#289](https://github.com/jidr-dev/jidr/issues/289)
+* **daemon:** retry failed files of a synced folder apart from new changes ([76a45ac](https://github.com/jidr-dev/jidr/commit/76a45ac0798edd199325e7cfe4a7fdd0c429389c))
+* **daemon:** wait at most 2 s for the simulators in a budget decision ([cd3ed31](https://github.com/jidr-dev/jidr/commit/cd3ed312a24f196e3bd994ac5c3934afce1b1d62))
+* **input:** refuse unknown key names and type a literal %s as written ([4153120](https://github.com/jidr-dev/jidr/commit/41531207625ecee096e66f9cd190429f7bca50a9))
+* join 15 reviewed fixes from aioue, with the conflicts resolved ([cea42bc](https://github.com/jidr-dev/jidr/commit/cea42bc8e0f7a3763cfa048e2103569015fef90a))
+* **root:** keep the chosen Magisk APK when the build props change ([60c6986](https://github.com/jidr-dev/jidr/commit/60c6986d1311f7b06cc110133bea834c4cd9a05a))
+* **tls:** notice a dead connection within a minute on Linux, also mid-send ([b4ad0f7](https://github.com/jidr-dev/jidr/commit/b4ad0f71a20e82f200faa7fce565eed39cbd6abf))
+* **tls:** notice a dead connection within a minute on Linux, also mid-send ([95dc2e4](https://github.com/jidr-dev/jidr/commit/95dc2e4858ae3877b88bb931f73f7ff6891bf71a)), closes [#290](https://github.com/jidr-dev/jidr/issues/290)
+* **ui:** don't lose a Cancel in Setup before the download has a job ([d2c4320](https://github.com/jidr-dev/jidr/commit/d2c432080d462753ed5889b54d466f0bd104fe7b))
+* **ui:** end the Full root sheet's wait when a boot someone else started fails ([b3a7b5f](https://github.com/jidr-dev/jidr/commit/b3a7b5f632bbc562a9cfe1e8612b322d0aaee88d))
+* **ui:** give the keyboard back at once when a sheet closes ([937c45b](https://github.com/jidr-dev/jidr/commit/937c45b293a3a1c4aaa51ed867587d84d4048775))
+* **ui:** keep reading the device log while the daemon's health is checked ([e4b0bbf](https://github.com/jidr-dev/jidr/commit/e4b0bbf4715f12db3aa2e2518f0da2f618818a70))
+* **ui:** keep the auto-grant toggle where it was when the change is refused ([74234f5](https://github.com/jidr-dev/jidr/commit/74234f52af82c53573026215f3241cd9a6f3da8a))
+* **ui:** keep the keyboard in the palette, and screen readers off the page behind a sheet ([5be0748](https://github.com/jidr-dev/jidr/commit/5be0748475db24d14468a81e501d5c2c970d7bef))
+* **ui:** keep the keyboard with the window and on the open sheet ([7acf4af](https://github.com/jidr-dev/jidr/commit/7acf4afc005be5d488228f700e3ed76586a2c98a))
+* **ui:** make ⌘S work on the Snapshots page and always report a failed start ([20fb675](https://github.com/jidr-dev/jidr/commit/20fb67597b9017588cbfcc9637e05fc138f14535))
+* **ui:** name the device a snapshot is saved of, whichever tab is open ([9f4e704](https://github.com/jidr-dev/jidr/commit/9f4e7048aec354c5639587f88fad7bb95c425d38))
+* **ui:** say why root setup was refused instead of blaming the download ([7eb0d48](https://github.com/jidr-dev/jidr/commit/7eb0d48426452fddd934ddd1d877dfbc9cd5196a))
+* **ui:** show each device's own Loop setting, and keep a typed proxy host ([aa498a1](https://github.com/jidr-dev/jidr/commit/aa498a1676f93cd77e24494fa24e94f3c64593a1))
+* **widgets:** leave a screenshot alone when the rotation is unknown ([b8023cb](https://github.com/jidr-dev/jidr/commit/b8023cb2d39f6ec76c778e1a96a7a26427c3fcd2))
+* **widgets:** refuse W3C keys the emulator has no key code for, and log their source ([658be94](https://github.com/jidr-dev/jidr/commit/658be949b1481b8c411428143324927917ce4b51))
+
 ## [0.14.0](https://github.com/jidr-dev/jidr/compare/v0.13.0...v0.14.0) (2026-12-29)
 
 
