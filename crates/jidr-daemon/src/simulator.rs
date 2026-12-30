@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -601,6 +602,9 @@ pub struct SimHub {
     watching: Mutex<bool>,
     /// Held while the simulators are listed for the budget: one at a time.
     budget_listing: tokio::sync::Mutex<()>,
+    /// Set once the poller has listed the simulators: from then on the
+    /// listing is its own, and a budget decision needs none.
+    polled: AtomicBool,
     reserved: Mutex<HashMap<Uuid, Reservation>>,
     cache: PathBuf,
     logs: PathBuf,
@@ -637,6 +641,7 @@ impl SimHub {
             recordings: Mutex::new(HashMap::new()),
             watching: Mutex::new(false),
             budget_listing: tokio::sync::Mutex::new(()),
+            polled: AtomicBool::new(false),
             reserved: Mutex::new(HashMap::new()),
             cache,
             logs,
@@ -777,7 +782,7 @@ impl SimHub {
     /// listing fresh: a daemon that just started has listed none. Without
     /// Xcode or developer tools there is nothing to count.
     async fn refresh_for_budget(&self) {
-        if *lock(&self.watching) {
+        if self.polled.load(Ordering::Acquire) {
             return;
         }
         // `xcrun` without any developer tools asks to install them.
@@ -787,10 +792,9 @@ impl SimHub {
         let Ok(simctl) = self.simctl().await else {
             return;
         };
-        let simctl = simctl.with_timeout(BUDGET_LIST_TIMEOUT);
         if let Ok(devices) = simctl.devices().await
-            // A poller that started meanwhile has a newer listing.
-            && !*lock(&self.watching)
+            // A poller that listed them meanwhile has a newer listing.
+            && !self.polled.load(Ordering::Acquire)
         {
             self.set_listing(&devices);
         }
@@ -2028,6 +2032,7 @@ impl SimulatorProvider {
             loop {
                 if let Ok(devices) = simctl.devices().await {
                     state.sims.set_listing(&devices);
+                    state.sims.polled.store(true, Ordering::Release);
                     let now: BTreeMap<String, SimState> = devices
                         .iter()
                         .map(|d| (d.udid.clone(), SimState::from_simctl(&d.state, d.available)))
@@ -2100,13 +2105,18 @@ impl State {
     /// Refreshes what the RAM budget knows about simulators (D42), for at most
     /// [`BUDGET_LIST_WAIT`]. A listing that takes longer goes on by itself.
     pub(crate) async fn list_simulators_for_budget(self: &Arc<Self>) {
-        if *lock(&self.sims.watching) {
+        if self.sims.polled.load(Ordering::Acquire) {
             return;
         }
         let state = self.clone();
         let listing = tokio::spawn(async move {
             match state.sims.budget_listing.try_lock() {
-                Ok(_one) => state.sims.refresh_for_budget().await,
+                Ok(_one) => {
+                    // Finding Xcode's tools counts too: a hang there would
+                    // keep every later request from listing.
+                    let refresh = state.sims.refresh_for_budget();
+                    let _ = tokio::time::timeout(BUDGET_LIST_TIMEOUT, refresh).await;
+                }
                 // Another request lists them already: its answer will do.
                 Err(_) => drop(state.sims.budget_listing.lock().await),
             }
@@ -3222,7 +3232,12 @@ mod tests {
             &json!([{ "stdout": r#"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-1":[{"udid":"7883BE7C-9443-46AF-A2AB-40AB0A0D6FE4","name":"Busy","state":"Booted","isAvailable":true,"deviceTypeIdentifier":"x"}]}}"# }]),
         )
         .unwrap();
-        *td.daemon.state().sims.simctl.lock().await = Some(Simctl::new(&fake));
+        let simctl = Simctl::new(&fake);
+        // The first run of a new binary can be slow; the budget waits 2 s.
+        simctl.devices().await.unwrap();
+        *td.daemon.state().sims.simctl.lock().await = Some(simctl);
+        // A poller that has started and listed nothing yet doesn't count.
+        *lock(&td.daemon.state().sims.watching) = true;
         let client = jidr_client::Client::connect(&td.paths.endpoint(), "test")
             .await
             .unwrap();
