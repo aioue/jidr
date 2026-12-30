@@ -449,6 +449,57 @@ jobs:
           --no-tests=pass --test-threads 1
           --no-fail-fast --retries 1 -E '${{ matrix.shard.filter }}'
 
+  # Every Windows emulator shard runs the same test binaries, so they are built
+  # once here (about 6 minutes of compiling, more when Cargo.lock changed, that
+  # each of the six shards used to repeat) and handed over as a nextest archive
+  # with the fake tools, as `emulator-build` does for Linux. Non-required, like
+  # the shards.
+  emulator-windows-build:
+    name: emulator tests (Windows WHPX, build)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    # The shards' image: the test binaries have paths of this checkout in them.
+    runs-on: windows-2025
+    # A cold MSVC build of the workspace with the emulator feature takes 10+ min.
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Allow long paths in the git checkout
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - name: Install Rust (from rust-toolchain.toml)
+        run: rustup show active-toolchain; if ($LASTEXITCODE -ne 0) { rustup toolchain install }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the tests' fake tools once (jidr-fake-tool)
+        run: cargo build -p jidr-fake-tool --locked
+      - name: Build the emulator test binaries
+        # Only the emulator tests' binaries go into the archive.
+        run: |
+          $out = "$env:RUNNER_TEMP\emulator-tests"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          cargo nextest archive --workspace --features emulator -E 'binary(~_emulator)' --archive-file "$out\tests.tar.zst"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target\debug\jidr-fake-tool.exe $out
+          Get-ChildItem $out | Format-Table Name, Length | Out-String | Write-Host
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emulator-tests-windows
+          path: ${{ runner.temp }}/emulator-tests
+          # Already compressed; only this run's shards read it.
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   emulator-windows:
     # Emulator integration tests on a hosted Windows runner, API 35 x86_64
     # under WHPX with `-gpu swiftshader` (#50, D54). Non-required: it is not
@@ -469,14 +520,12 @@ jobs:
     # dex only by the fingerprint widget (widgets_emulator). Neither is built
     # on a Windows host (see the `windows-helper` job).
     name: emulator tests (Windows WHPX, API 35, ${{ matrix.shard.name }})
-    needs: changes
+    needs: [changes, emulator-windows-build]
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-2025
-    # A cold MSVC build of the workspace with the emulator feature (10+ min,
-    # no cache on a first run), the SDK download (a few minutes), then each
-    # test boots a device in about 200 s under WHPX; the slowest shard has
-    # about a dozen boots, plus one retry for a flaky test. 90 minutes leaves
-    # room for all of that; tune it down from the first runs.
+    # The SDK download (a few minutes), then each test boots a device in about
+    # 200 s under WHPX; the slowest shard has about a dozen boots, plus one
+    # retry for a flaky test. 90 minutes leaves room for all of that.
     timeout-minutes: 90
     defaults:
       run:
@@ -525,15 +574,9 @@ jobs:
           Write-Host ("Memory: {0} GB free of {1} GB" -f [math]::Round($os.FreePhysicalMemory/1MB,1), [math]::Round($os.TotalVisibleMemorySize/1MB,1))
       - name: Install Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain; if ($LASTEXITCODE -ne 0) { rustup toolchain install }
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - uses: arduino/setup-protoc@v3
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: android-actions/setup-android@v3
         with:
           packages: ""
@@ -563,13 +606,20 @@ jobs:
             Write-Host "::error::emulator -accel-check did not report a usable WHPX"
             exit 1
           }
-      - name: Build the tests' fake tools once (jidr-fake-tool)
+      - uses: actions/download-artifact@v4
+        with:
+          name: emulator-tests-windows
+          path: ${{ runner.temp }}/emulator-tests
+      - name: Put the fake tool in place
         # Without JIDR_FAKE_TOOL, jidr-testkit builds it in every test process.
         run: |
-          cargo build -p jidr-fake-tool --locked
+          New-Item -ItemType Directory -Force -Path target\debug | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\emulator-tests\jidr-fake-tool.exe" target\debug
           "JIDR_FAKE_TOOL=$PWD\target\debug\jidr-fake-tool.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Emulator tests
-        # Only this shard's tests, all of which boot a device. No GPU variable:
+        # Only this shard's tests, all of which boot a device. The binaries come
+        # from the `emulator-windows-build` job's archive, unpacked into the
+        # checkout so the paths compiled into them still exist. No GPU variable:
         # `jidr_backend::default_gpu()` picks swiftshader on Windows whenever
         # `CI` or `GITHUB_ACTIONS` is set, as on every runner. `--retries 1`
         # because the emulator occasionally dies while booting; a test that
@@ -579,7 +629,9 @@ jobs:
           JIDR_TEST_IMAGE: system-images;android-35;google_apis;x86_64
           JIDR_TEST_API: "35"
         run: >-
-          cargo nextest run --workspace --features emulator --no-tests=pass --test-threads 1
+          cargo nextest run --archive-file "$env:RUNNER_TEMP\emulator-tests\tests.tar.zst"
+          --extract-to "$env:GITHUB_WORKSPACE" --extract-overwrite
+          --no-tests=pass --test-threads 1
           --no-fail-fast --retries 1 -E '${{ matrix.shard.filter }}'
 
   emulator-gate:
