@@ -257,7 +257,7 @@ impl State {
     /// [`admit`](Self::admit), then start. A start that fails before the
     /// emulator runs puts the device back to `stopped`.
     pub async fn start_admitted(
-        &self,
+        self: &Arc<Self>,
         id: Uuid,
         cold_boot: bool,
         force: bool,

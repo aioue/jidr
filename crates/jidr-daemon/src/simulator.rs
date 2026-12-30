@@ -59,8 +59,12 @@ pub const SIM_EXPECTED_MB: u64 = 4096;
 pub const SIM_SLIM_EXPECTED_MB: u64 = 1024;
 /// How often the poller lists simulators.
 const POLL_EVERY: Duration = Duration::from_secs(3);
-/// How long the listing for a budget decision may take.
-const BUDGET_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a budget decision waits for the simulators to be listed. Short: a
+/// stuck CoreSimulator mustn't hold up Android devices, and MCP gives a whole
+/// host 10 s to answer.
+const BUDGET_LIST_WAIT: Duration = Duration::from_secs(2);
+/// How long that listing may go on after it, for the next decision.
+const BUDGET_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 /// A TTL lease's default lifetime (the CLI's).
 pub const DEFAULT_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -595,6 +599,8 @@ pub struct SimHub {
     footprints: Mutex<HashMap<String, u64>>,
     recordings: Mutex<HashMap<String, Arc<Notify>>>,
     watching: Mutex<bool>,
+    /// Held while the simulators are listed for the budget: one at a time.
+    budget_listing: tokio::sync::Mutex<()>,
     reserved: Mutex<HashMap<Uuid, Reservation>>,
     cache: PathBuf,
     logs: PathBuf,
@@ -630,6 +636,7 @@ impl SimHub {
             footprints: Mutex::new(HashMap::new()),
             recordings: Mutex::new(HashMap::new()),
             watching: Mutex::new(false),
+            budget_listing: tokio::sync::Mutex::new(()),
             reserved: Mutex::new(HashMap::new()),
             cache,
             logs,
@@ -769,7 +776,7 @@ impl SimHub {
     /// Lists the simulators for a budget decision while no poller keeps the
     /// listing fresh: a daemon that just started has listed none. Without
     /// Xcode or developer tools there is nothing to count.
-    pub(crate) async fn refresh_for_budget(&self) {
+    async fn refresh_for_budget(&self) {
         if *lock(&self.watching) {
             return;
         }
@@ -780,9 +787,11 @@ impl SimHub {
         let Ok(simctl) = self.simctl().await else {
             return;
         };
-        // Short: a stuck CoreSimulator mustn't hold up Android devices.
         let simctl = simctl.with_timeout(BUDGET_LIST_TIMEOUT);
-        if let Ok(devices) = simctl.devices().await {
+        if let Ok(devices) = simctl.devices().await
+            // A poller that started meanwhile has a newer listing.
+            && !*lock(&self.watching)
+        {
             self.set_listing(&devices);
         }
     }
@@ -2088,9 +2097,21 @@ pub(crate) async fn booted_udid(state: Arc<State>, selector: &str) -> JidrResult
 }
 
 impl State {
-    /// Refreshes what the RAM budget knows about simulators (D42).
-    pub(crate) async fn list_simulators_for_budget(&self) {
-        self.sims.refresh_for_budget().await;
+    /// Refreshes what the RAM budget knows about simulators (D42), for at most
+    /// [`BUDGET_LIST_WAIT`]. A listing that takes longer goes on by itself.
+    pub(crate) async fn list_simulators_for_budget(self: &Arc<Self>) {
+        if *lock(&self.sims.watching) {
+            return;
+        }
+        let state = self.clone();
+        let listing = tokio::spawn(async move {
+            match state.sims.budget_listing.try_lock() {
+                Ok(_one) => state.sims.refresh_for_budget().await,
+                // Another request lists them already: its answer will do.
+                Err(_) => drop(state.sims.budget_listing.lock().await),
+            }
+        });
+        let _ = tokio::time::timeout(BUDGET_LIST_WAIT, listing).await;
     }
 
     /// Ends a simulator lease: the simulator is shut down and deleted.
@@ -3221,6 +3242,40 @@ mod tests {
         td.daemon.state().sims.set_listing(&[]);
         let b = client.call("host.budget", json!({})).await.unwrap();
         assert_eq!(b["used_mb"], SIM_EXPECTED_MB, "{b}");
+    }
+
+    /// A slow CoreSimulator holds up a budget decision for a moment only, and
+    /// what it lists in the end counts for the next one.
+    #[tokio::test]
+    async fn a_slow_simulator_listing_does_not_hold_up_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let td = daemon(dir.path(), 8192).await;
+        let fake = install_fake(
+            dir.path(),
+            "simctl",
+            &json!([{ "log_args_to": "calls", "sleep_ms": 5000, "stdout": r#"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-1":[{"udid":"7883BE7C-9443-46AF-A2AB-40AB0A0D6FE4","name":"Busy","state":"Booted","isAvailable":true,"deviceTypeIdentifier":"x"}]}}"# }]),
+        )
+        .unwrap();
+        let state = td.daemon.state();
+        *state.sims.simctl.lock().await = Some(Simctl::new(&fake));
+
+        let asked = std::time::Instant::now();
+        tokio::join!(
+            state.list_simulators_for_budget(),
+            state.list_simulators_for_budget()
+        );
+        assert!(asked.elapsed() < Duration::from_secs(4), "it waited");
+        assert_eq!(state.budget().unwrap().used_mb, 0);
+
+        for _ in 0..200 {
+            if state.budget().unwrap().used_mb > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(state.budget().unwrap().used_mb, SIM_EXPECTED_MB);
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 1, "one listing for both: {calls}");
     }
 
     #[test]

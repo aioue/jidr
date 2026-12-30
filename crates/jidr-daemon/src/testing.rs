@@ -219,7 +219,7 @@ impl TestDaemon {
         // `simctl`. A test that sets `$JIDR_SIMCTL` keeps its own.
         if cfg!(target_os = "macos") && std::env::var_os(jidr_simctl::SIMCTL_ENV).is_none() {
             let fake = install_fake(
-                &root.join("simctl"),
+                &root.join("no-simulators"),
                 "simctl",
                 &json!([{ "stdout": "{\"devices\":{}}" }]),
             )
