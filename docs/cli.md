@@ -354,7 +354,7 @@ jidr gps pause Phone                                  # also: resume, stop
 jidr gps speed Phone 4
 ```
 
-A GPX file plays its track, else its route, else its way points. A KML file plays its lines, else its `gx:Track`s, else its pins.
+A GPX file plays its track, else its route, else its way points. A KML file plays its lines, else its `gx:Track`s, else its pins, else any other coordinates (a polygon's outline).
 
 `--speed` and `gps speed` take a multiplier above 0 and up to 64: 1 (the default) is 10 metres per second, 36 km/h. (`jidr sim route --speed` is in metres per second.) While `gps route` waits, control it from another terminal. One route plays at a time per device: a second `gps route` ends the first. `--loop` starts again at the end until `gps stop`; `jobs cancel` also ends a route. The device stays at the last point. With no route playing, `gps pause`, `resume` and `speed` exit 3 and `gps stop` says so and exits 0.
 

@@ -97,25 +97,34 @@ fn kml_coordinates(text: &str) -> impl Iterator<Item = Point> {
 
 /// Like [`parse_gpx`], one kind of point: a route's pins are not part of it.
 fn parse_kml(text: &str) -> Vec<Point> {
-    let mut out: Vec<Point> = elements(text, "LineString")
+    let lines = elements(text, "LineString")
         .flat_map(kml_coordinates)
-        .collect();
+        .filter(valid)
+        .collect::<Vec<_>>();
+    if lines.len() > 1 {
+        return lines;
+    }
     // Else gx:Track: <gx:coord>lon lat alt</gx:coord>. Not both: a file can
     // hold the same path in both forms, and it would play twice.
-    if out.is_empty() {
-        out = elements(text, "gx:coord")
-            .filter_map(|c| kml_point(c.split_whitespace()))
-            .collect();
+    let tracks = elements(text, "gx:coord")
+        .filter_map(|c| kml_point(c.split_whitespace()))
+        .filter(valid)
+        .collect::<Vec<_>>();
+    if tracks.len() > 1 {
+        return tracks;
     }
     // Else the single points.
-    if out.is_empty() {
-        out = elements(text, "Point").flat_map(kml_coordinates).collect();
+    let points = elements(text, "Point")
+        .flat_map(kml_coordinates)
+        .filter(valid)
+        .collect::<Vec<_>>();
+    if !points.is_empty() {
+        return points;
     }
-    // Else whatever has coordinates (a polygon's outline).
-    if out.is_empty() {
-        out = kml_coordinates(text).collect();
-    }
-    out
+    // Else whatever has coordinates (a polygon's outline), or the one point
+    // of a line or a track.
+    let any = kml_coordinates(text).filter(valid).collect::<Vec<_>>();
+    if any.is_empty() { tracks } else { any }
 }
 
 /// Points of a GPX or KML file, in order.
@@ -257,6 +266,11 @@ mod tests {
         assert_eq!(lons(&format!("<kml>{pin}{track}{pin2}</kml>")), [5.0, 6.0]);
         // The same path in both forms is played once.
         assert_eq!(lons(&format!("<kml>{track}{line}</kml>")), [3.0, 4.0]);
+        // A line that is no path doesn't hide the track.
+        for stub in ["", "9,9", "999,9 9,999"] {
+            let stub = format!("<LineString><coordinates>{stub}</coordinates></LineString>");
+            assert_eq!(lons(&format!("<kml>{stub}{track}</kml>")), [5.0, 6.0]);
+        }
         assert_eq!(lons(&format!("<kml>{pin}{area}{pin2}</kml>")), [1.0, 2.0]);
         assert_eq!(lons(&format!("<kml>{area}</kml>")), [7.0, 8.0, 7.0]);
     }
