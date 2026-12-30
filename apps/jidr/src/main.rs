@@ -407,11 +407,24 @@ async fn install(
     Ok(())
 }
 
-/// `logcat.follow` with `params`: prints each line until Ctrl-C. Lines wait in
-/// memory while stdout is slow to take them (a pager, a busy pipe).
+/// The error of a followed log that ended (`logcat.end`). Whatever adb's exit
+/// code: `logcat -f` runs until Ctrl-C, and adb exits 0 when a phone with
+/// Android 6 or older is unplugged.
+fn log_ended(device: &str, end: &Value) -> JidrError {
+    let mut msg = format!("the log of {device} ended: the device stopped or was disconnected");
+    if let Some(e) = end["stderr"].as_str().filter(|e| !e.is_empty()) {
+        msg = format!("the log of {device} ended: {e}");
+    }
+    JidrError::unexpected(msg).with_data(json!({ "exit_code": end["exit_code"] }))
+}
+
+/// `logcat.follow` with `params`: prints each line until Ctrl-C, or fails when
+/// the log ends by itself. Lines wait in memory while stdout is slow to take
+/// them (a pager, a busy pipe).
 async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
     let mut rx = c.queued_events("logcat");
-    c.call("logcat.follow", params).await?;
+    let device = params["device"].as_str().unwrap_or_default().to_string();
+    let id = c.call("logcat.follow", params).await?["following"].clone();
     // One future for the whole loop, polled first: a new one on each pass
     // misses a Ctrl-C that comes while lines are waiting.
     let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
@@ -427,8 +440,15 @@ async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
                         println!("{}", ev.data["line"].as_str().unwrap_or_default());
                     }
                 }
+                Some(ev) if ev.topic == "logcat.end" && ev.data["device"] == id => {
+                    return Err(log_ended(&device, &ev.data));
+                }
                 Some(_) => {}
-                None => break,
+                None => {
+                    return Err(JidrError::unexpected(format!(
+                        "the log of {device} ended: the connection to the daemon was lost"
+                    )));
+                }
             }
         }
     }

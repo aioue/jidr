@@ -259,6 +259,7 @@ Subscribing again replaces the filter. Topics:
 | `job.finished` | the full job |
 | `job.cancelling` | `{job}` |
 | `logcat` | `{device, line}` (only after `logcat.follow`); `device` is the phone's serial when following a phone |
+| `logcat.end` | `{device, exit_code, stderr}`: a followed log ended because `adb logcat` did (the device stopped, or the phone was unplugged). `exit_code` is null when a signal ended it |
 | `physical.connected` | `{serial, state}`: adb sees a new physical phone (`state`: `ready`, `unauthorized`, `offline`, `no_permissions`, `connecting`, `other`) |
 | `physical.changed` | `{serial, state}`: a phone's state changed (it accepted the RSA prompt, went offline…) |
 | `physical.disconnected` | `{serial}`: the phone is gone (unplugged, rebooting) |
@@ -2272,3 +2273,4 @@ The UI hierarchy as uiautomator XML
 | 0.1 (additive) | D53: `camera.set` with `webcam0` or `webcam1` is `usage` on a remote connection; before, a remote client could choose the server's webcam. The other sources, and a webcam chosen on the server, work as before. |
 | 0.1 (additive) | `key.press` refuses a name the emulator doesn't know as `usage` (before, any run of letters and digits answered as if pressed and did nothing): use one of its own names, a letter or digit, or a W3C key name the emulator turns into a key code. `input.text` and `physical.text` now type a literal `%s` as written instead of a space. No param or result changes. |
 | 0.1 (additive) | No method, param or result changed. CLI: `logcat -f` and `phone logcat -f` print every line they receive. Before, lines were dropped without a message when stdout was slow to take them (a pager, a busy pipe). |
+| 0.1 (additive) | New event `logcat.end` on a connection that called `logcat.follow`: `{device, exit_code, stderr}`, sent when `adb logcat` ends by itself, for example because the device stopped. Before, nothing said so. The CLI's `logcat -f` and `phone logcat -f` now end there with an error (exit 1) instead of waiting forever; a client that ignores unknown topics sees no change. |

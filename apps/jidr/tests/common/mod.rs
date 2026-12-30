@@ -62,6 +62,13 @@ impl Env {
         &self.daemon.as_ref().unwrap().studio
     }
 
+    /// Ends the daemon while a `jidr` of this `Env` may still talk to it.
+    pub fn stop_daemon(&mut self) {
+        if let Some(d) = self.daemon.take() {
+            self.rt.block_on(d.stop());
+        }
+    }
+
     pub fn backend(&self) -> &jidr_backend::fake::FakeBackend {
         &self.daemon.as_ref().unwrap().backend
     }
@@ -176,8 +183,6 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        if let Some(d) = self.daemon.take() {
-            self.rt.block_on(d.stop());
-        }
+        self.stop_daemon();
     }
 }
