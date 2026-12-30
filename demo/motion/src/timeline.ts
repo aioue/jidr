@@ -15,8 +15,6 @@ const s = (sec: number) => Math.round(sec * FPS);
 // Storyboard beats, in frames.
 export const T = {
   // 1. Library → New device → API 35
-  winIn: 0,
-  cursorToPlus: s(0.35),
   plusClick: s(1.0),
   sheetOpen: s(1.05),
   apiClick: s(2.3),

@@ -236,6 +236,99 @@ async fn destructive_policy_d5() {
     d.stop().await;
 }
 
+/// Regression: an agent could mark the user's device agent-owned with
+/// `device.edit` and then delete it.
+#[tokio::test]
+async fn only_the_user_marks_a_device_agent_owned() {
+    let (_t, d, human, mcp) = setup(McpOptions::default()).await;
+    human
+        .call("device.create", json!({ "name": "Users", "image": "35" }))
+        .await
+        .unwrap();
+    let edit = |params| json!({ "command": "device.edit", "params": params });
+    let e = mcp
+        .err(
+            "command_run",
+            edit(json!({ "device": "Users", "agent_owned": true })),
+        )
+        .await;
+    assert_eq!(e["data"]["policy"], "D5", "{e}");
+    let message = e["message"].as_str().unwrap();
+    assert!(message.contains("the user has to"), "{e}");
+    assert!(message.contains("--agent-owned true"), "{e}");
+    mcp.err(
+        "command_run",
+        json!({ "command": "device.delete", "params": { "device": "Users" } }),
+    )
+    .await;
+
+    // Every other edit still works.
+    let renamed = mcp
+        .ok(
+            "command_run",
+            edit(json!({ "device": "Users", "name": "Renamed", "agent_owned": null })),
+        )
+        .await;
+    assert_eq!(renamed["name"], "Renamed");
+    assert_eq!(renamed["agent_owned"], false);
+
+    // Marked by the user, the agent may delete it.
+    human
+        .call(
+            "device.edit",
+            json!({ "device": "Renamed", "agent_owned": true }),
+        )
+        .await
+        .unwrap();
+    mcp.ok(
+        "command_run",
+        json!({ "command": "device.delete", "params": { "device": "Renamed" } }),
+    )
+    .await;
+    d.stop().await;
+
+    let (_t, d, human, mcp) = setup(McpOptions {
+        allow_destructive: true,
+    })
+    .await;
+    human
+        .call("device.create", json!({ "name": "Users", "image": "35" }))
+        .await
+        .unwrap();
+    let marked = mcp
+        .ok(
+            "command_run",
+            edit(json!({ "device": "Users", "agent_owned": true })),
+        )
+        .await;
+    assert_eq!(marked["agent_owned"], true);
+    d.stop().await;
+}
+
+/// Regression: a `logcat_tail` filter could be a logcat option.
+#[tokio::test]
+async fn logcat_tail_refuses_options_as_filters() {
+    let (_t, d, human, mcp) = setup(McpOptions::default()).await;
+    human
+        .call("device.create", json!({ "name": "P", "image": "35" }))
+        .await
+        .unwrap();
+    mcp.ok(
+        "command_run",
+        json!({ "command": "device.start", "params": { "device": "P" } }),
+    )
+    .await;
+    let e = mcp
+        .err(
+            "logcat_tail",
+            json!({ "device": "P", "filter": ["-f/sdcard/v.txt"] }),
+        )
+        .await;
+    assert_eq!(e["code"], "usage", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("-f/sdcard/v.txt"));
+    d.stop().await;
+}
+
 /// An agent can't open the TLS listener (D57) without `--allow-destructive`,
 /// even naming a device it owns.
 #[tokio::test]
@@ -286,6 +379,39 @@ async fn server_commands_need_allow_destructive() {
         "jidr server install"
     };
     assert!(e["message"].as_str().unwrap().contains(expected), "{e}");
+    d.stop().await;
+}
+
+/// A phone is never agent-owned: an agent's own device named like the phone's
+/// model doesn't open `physical.shell`, which picks a phone by that name.
+#[tokio::test]
+async fn an_agents_device_named_like_a_phone_does_not_open_its_shell() {
+    let (_t, d, _human, mcp) = setup(McpOptions::default()).await;
+    phone_adb(&d.studio.join("platform-tools"), Vec::new());
+    mcp.ok(
+        "command_run",
+        json!({ "command": "device.create", "params": { "name": "Pixel 8", "image": "35" } }),
+    )
+    .await;
+    // The name does select the phone.
+    let phone = mcp
+        .ok(
+            "command_run",
+            json!({ "command": "physical.connect_info", "params": { "device": "Pixel 8" } }),
+        )
+        .await;
+    assert_eq!(phone["serial"], "R5CT1234ABC", "{phone}");
+
+    let e = mcp
+        .err(
+            "command_run",
+            json!({
+                "command": "physical.shell",
+                "params": { "device": "Pixel 8", "command": "id" },
+            }),
+        )
+        .await;
+    assert_eq!(e["data"]["policy"], "D5", "{e}");
     d.stop().await;
 }
 
@@ -423,6 +549,38 @@ async fn screenshot_returns_an_image_through_the_daemon() {
     d.stop().await;
 }
 
+/// A stopped Jidr device's name or id never means the USB phone whose model
+/// it matches.
+#[tokio::test]
+async fn a_stopped_device_is_not_swapped_for_a_phone_of_the_same_model() {
+    let (_t, d, human, mcp) = setup(McpOptions::default()).await;
+    phone_adb(&d.studio.join("platform-tools"), phone_screen_png());
+    let created = human
+        .call("device.create", json!({ "name": "Pixel 8", "image": "35" }))
+        .await
+        .unwrap();
+    let id = created["id"].as_str().unwrap();
+
+    for device in ["Pixel 8", "pixel 8", id] {
+        for (tool, args) in [
+            ("tap", json!({ "device": device, "x": 1, "y": 1 })),
+            ("screenshot", json!({ "device": device })),
+            ("logcat_tail", json!({ "device": device })),
+        ] {
+            let e = mcp.err(tool, args).await;
+            assert_eq!(e["code"], "not_found", "{tool} {e}");
+            assert!(
+                e["message"].as_str().unwrap().contains("not running"),
+                "{tool} {e}"
+            );
+        }
+    }
+    // The phone is still reached by its serial.
+    mcp.ok("logcat_tail", json!({ "device": "R5CT1234ABC" }))
+        .await;
+    d.stop().await;
+}
+
 /// #143 regression: every command the device tools call exists in a daemon
 /// with the widgets provider, as `jidr daemon` runs it.
 #[tokio::test]
@@ -444,6 +602,56 @@ async fn device_tools_call_commands_the_daemon_has() {
     for m in jidr_mcp::device::commands() {
         assert!(ids.contains(&m), "the daemon has no {m}");
     }
+    d.stop().await;
+}
+
+/// Regression: the screen size was read once per end of a swipe, so a screen
+/// that turned in between gave the two ends different scales.
+#[tokio::test]
+async fn both_ends_of_a_swipe_use_one_screen_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = TestDaemon::start_with_providers(tmp.path(), vec![jidr_widgets::provider()])
+        .await
+        .unwrap();
+    let (tx, swipes) = std::sync::mpsc::channel();
+    let sizes = std::sync::atomic::AtomicU32::new(0);
+    jidr_testkit::install_fake_fn(
+        &d.studio.join("platform-tools"),
+        "adb",
+        move |call, reply| {
+            let line = call.line();
+            if line.starts_with("devices") {
+                reply.out("List of devices attached\nPHONE1 device usb:1-1 model:Pixel_8\n\n");
+            } else if line.starts_with("track-devices") {
+                reply.wait(std::time::Duration::from_secs(30));
+            } else if line.contains("wm size") {
+                // Another size at every read after the first.
+                let n = sizes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                reply.out(if n == 0 {
+                    "Physical size: 1080x2400\n"
+                } else {
+                    "Physical size: 540x1200\n"
+                });
+            } else if line.contains("input swipe") {
+                let _ = tx.send(line);
+            }
+            0
+        },
+    )
+    .unwrap();
+    let agent = jidr_client::Client::connect(&d.paths.endpoint(), "mcp")
+        .await
+        .unwrap();
+    let mcp = Mcp::connect(agent, McpOptions::default()).await;
+    let r = mcp
+        .call(
+            "swipe",
+            json!({ "device": "PHONE1", "x1": 100, "y1": 100, "x2": 100, "y2": 800 }),
+        )
+        .await;
+    assert_ne!(r.is_error, Some(true), "{r:?}");
+    let line = swipes.try_recv().unwrap();
+    assert!(line.contains("input swipe 234 234 234 1875"), "{line}");
     d.stop().await;
 }
 
@@ -513,7 +721,7 @@ mod remote_hosts {
 
     #[tokio::test]
     async fn remote_host_lists_commands_takes_screenshots_and_taps() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let d = TestDaemon::start(tmp.path()).await.unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let seen = calls.clone();
@@ -567,7 +775,7 @@ mod remote_hosts {
 
     #[tokio::test]
     async fn remote_host_command_run_uploads_the_apk_it_installs() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let d = TestDaemon::start(tmp.path()).await.unwrap();
         running_device(&d).await;
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -607,7 +815,7 @@ mod remote_hosts {
 
     #[tokio::test]
     async fn remote_host_without_the_input_commands_is_daemon_stale() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         // No widgets provider: this server has no `input.tap`.
         let d = TestDaemon::start(tmp.path()).await.unwrap();
         running_device(&d).await;
@@ -673,7 +881,7 @@ mod remote_hosts {
     /// deleted while the job still uses it (it is, once the job ended).
     #[tokio::test]
     async fn command_run_follows_its_job_through_a_killed_ssh() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let (started, release) = (
             Arc::new(tokio::sync::Notify::new()),
             Arc::new(tokio::sync::Notify::new()),
@@ -725,11 +933,104 @@ mod remote_hosts {
         d.stop().await;
     }
 
+    /// Provides `wipe.with {device, path}`, which is destructive and says which
+    /// device it ran on.
+    struct WipeProvider;
+
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct WipeParams {
+        device: String,
+        #[serde(rename = "path")]
+        _path: std::path::PathBuf,
+    }
+
+    #[async_trait::async_trait]
+    impl jidr_core::provider::CommandProvider for WipeProvider {
+        fn name(&self) -> &str {
+            "wipe"
+        }
+        fn commands(&self) -> Vec<jidr_core::provider::CommandSpec> {
+            vec![
+                jidr_core::provider::CommandSpec::new::<WipeParams>("wipe.with", "Wipe a device")
+                    .destructive()
+                    .path_in("path"),
+            ]
+        }
+        async fn call(
+            &self,
+            ctx: &jidr_core::provider::CallCtx,
+            _: &str,
+            params: serde_json::Value,
+        ) -> jidr_core::JidrResult<serde_json::Value> {
+            let p: WipeParams = serde_json::from_value(params).unwrap();
+            Ok(json!({ "wiped": ctx.daemon.device(&p.device).await?.id }))
+        }
+    }
+
+    /// Regression: the owner was checked by name and the command then ran by
+    /// name, so renaming devices during the upload moved it to another device.
+    #[tokio::test]
+    async fn a_destructive_command_runs_on_the_device_that_was_checked() {
+        let tmp = jidr_testkit::short_tempdir().unwrap();
+        let d = TestDaemon::start_with_providers(tmp.path(), vec![Arc::new(WipeProvider)])
+            .await
+            .unwrap();
+        let human = Client::connect(&d.paths.endpoint(), "test").await.unwrap();
+        let mut ids = Vec::new();
+        for (name, agent_owned) in [("Mine", true), ("Users", false)] {
+            let made = human
+                .call(
+                    "device.create",
+                    json!({ "name": name, "image": "35", "agent_owned": agent_owned }),
+                )
+                .await
+                .unwrap();
+            ids.push(made["id"].clone());
+        }
+        let mcp = remote_mcp(tmp.path(), &d).await;
+        let file = tmp.path().join("in.bin");
+        std::fs::write(&file, vec![3u8; 16 << 20]).unwrap();
+
+        let swap = async {
+            loop {
+                let held = human.call("transfer.list", json!({})).await.unwrap();
+                if held["uploads"] != json!([]) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            for (from, to) in [("Mine", "Old"), ("Users", "Mine")] {
+                human
+                    .call("device.edit", json!({ "device": from, "name": to }))
+                    .await
+                    .unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::join!(
+                mcp.ok(
+                    "command_run",
+                    json!({ "command": "wipe.with", "params": { "device": "Mine", "path": file } }),
+                ),
+                swap
+            )
+        })
+        .await
+        .expect("the call ends");
+        assert_eq!(
+            result["wiped"], ids[0],
+            "ran on the user's device: {result}"
+        );
+        drop(mcp);
+        d.stop().await;
+    }
+
     /// A pool lease taken through MCP is moved to the new connection after the
     /// `ssh` dies, so it doesn't run into the grace period.
     #[tokio::test]
     async fn lease_survives_a_killed_ssh() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let d = TestDaemon::start(tmp.path()).await.unwrap();
         let human = Client::connect(&d.paths.endpoint(), "test").await.unwrap();
         human

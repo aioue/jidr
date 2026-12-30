@@ -97,11 +97,16 @@ fn kml_coordinates(text: &str) -> impl Iterator<Item = Point> {
 
 /// Like [`parse_gpx`], one kind of point: a route's pins are not part of it.
 fn parse_kml(text: &str) -> Vec<Point> {
-    // Lines, then gx:Track: <gx:coord>lon lat alt</gx:coord>
     let mut out: Vec<Point> = elements(text, "LineString")
         .flat_map(kml_coordinates)
         .collect();
-    out.extend(elements(text, "gx:coord").filter_map(|c| kml_point(c.split_whitespace())));
+    // Else gx:Track: <gx:coord>lon lat alt</gx:coord>. Not both: a file can
+    // hold the same path in both forms, and it would play twice.
+    if out.is_empty() {
+        out = elements(text, "gx:coord")
+            .filter_map(|c| kml_point(c.split_whitespace()))
+            .collect();
+    }
     // Else the single points.
     if out.is_empty() {
         out = elements(text, "Point").flat_map(kml_coordinates).collect();
@@ -250,6 +255,8 @@ mod tests {
             [3.0, 4.0]
         );
         assert_eq!(lons(&format!("<kml>{pin}{track}{pin2}</kml>")), [5.0, 6.0]);
+        // The same path in both forms is played once.
+        assert_eq!(lons(&format!("<kml>{track}{line}</kml>")), [3.0, 4.0]);
         assert_eq!(lons(&format!("<kml>{pin}{area}{pin2}</kml>")), [1.0, 2.0]);
         assert_eq!(lons(&format!("<kml>{area}</kml>")), [7.0, 8.0, 7.0]);
     }

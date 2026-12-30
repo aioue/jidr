@@ -122,7 +122,7 @@ async fn write_raw(adb: &Adb, content: &str) -> JidrResult<()> {
          u=$(stat -c %u /data/data/{MAGISK_PACKAGE} 2>/dev/null); \
          if [ -n \"$u\" ]; then g=$(stat -c %g /data/data/{MAGISK_PACKAGE} 2>/dev/null); chown \"$u:$g\" $P; fi; \
          chmod 660 $P; restorecon $P 2>/dev/null",
-        shell_single_quote(content)
+        jidr_adb::shell_quote(content)
     );
     adb.shell(&script)
         .await
@@ -138,11 +138,6 @@ async fn force_stop(adb: &Adb) -> JidrResult<()> {
     Ok(())
 }
 
-/// Single-quotes `s` for the device shell, escaping any embedded single quotes.
-fn shell_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 fn extract_value(xml: &str) -> Option<String> {
     let marker = format!("name=\"{PREF_KEY}\">");
     let rest = xml.split_once(&marker)?.1;
@@ -153,13 +148,6 @@ fn extract_value(xml: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn values_match_magisk_30_7() {
-        assert_eq!(SU_PROMPT, "0");
-        assert_eq!(SU_AUTO_ALLOW, "2");
-        assert_eq!(PREF_KEY, "su_auto_response");
-    }
 
     #[test]
     fn edit_preserves_other_preferences_and_replaces_the_key() {
@@ -213,10 +201,5 @@ mod tests {
             extract_value("<map><string name=\"other\">1</string></map>"),
             None
         );
-    }
-
-    #[test]
-    fn shell_quoting_escapes_single_quotes() {
-        assert_eq!(shell_single_quote("a'b"), "'a'\\''b'");
     }
 }

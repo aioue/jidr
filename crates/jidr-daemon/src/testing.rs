@@ -33,6 +33,7 @@ pub fn fake_studio(root: &Path) -> std::io::Result<PathBuf> {
         "adb",
         &json!([
             { "args": ["install"], "skip_serial": true, "stdout": "Success\n" },
+            { "args": ["install-multiple"], "skip_serial": true, "stdout": "Success\n" },
             { "args": ["uninstall"], "skip_serial": true, "stdout": "Success\n" },
             { "args": ["logcat"], "skip_serial": true, "stdout": "I/fake: hello\n" },
             { "args": ["shell"], "skip_serial": true, "stdout": "fake shell\n" },
@@ -58,6 +59,7 @@ pub fn fake_studio(root: &Path) -> std::io::Result<PathBuf> {
 /// A daemon serving on `<root>/j/data/daemon.sock`.
 #[derive(Debug)]
 pub struct TestDaemon {
+    root: PathBuf,
     pub paths: JidrPaths,
     pub studio: PathBuf,
     pub backend: Arc<FakeBackend>,
@@ -82,7 +84,15 @@ impl TestDaemon {
 
     /// Like [`start`](Self::start), on a host with this much RAM.
     pub async fn start_with_memory(root: &Path, memory: HostMemory) -> JidrResult<Self> {
-        Self::start_inner(root, memory, Vec::new(), false, TlsLimits::default()).await
+        Self::start_inner(
+            root,
+            memory,
+            Vec::new(),
+            false,
+            TlsLimits::default(),
+            Arc::default(),
+        )
+        .await
     }
 
     /// Like [`start`](Self::start), built with the server flag
@@ -104,6 +114,7 @@ impl TestDaemon {
             Vec::new(),
             true,
             tls,
+            Arc::default(),
         )
         .await
     }
@@ -142,6 +153,27 @@ impl TestDaemon {
             providers,
             false,
             TlsLimits::default(),
+            Arc::default(),
+        )
+        .await
+    }
+
+    /// A new daemon on the same files and fake emulators, as after an upgrade
+    /// or a crash: running devices are adopted. On the default host, with no
+    /// extra providers.
+    pub async fn restart(self) -> JidrResult<Self> {
+        let (root, backend) = (self.root.clone(), self.backend.clone());
+        self.stop().await;
+        Self::start_inner(
+            &root,
+            HostMemory {
+                total_mb: 1 << 20,
+                available_mb: 1 << 19,
+            },
+            Vec::new(),
+            false,
+            TlsLimits::default(),
+            backend,
         )
         .await
     }
@@ -152,6 +184,7 @@ impl TestDaemon {
         providers: Vec<Arc<dyn CommandProvider>>,
         server: bool,
         tls: TlsLimits,
+        backend: Arc<FakeBackend>,
     ) -> JidrResult<Self> {
         let paths = JidrPaths::under(root.join("j"));
         let studio = fake_studio(&root.join("studio"))
@@ -166,7 +199,6 @@ impl TestDaemon {
                 )
             })
             .map_err(|e| jidr_core::JidrError::unexpected(format!("fake repo: {e}")))?;
-        let backend = Arc::new(FakeBackend::new());
         let mut builder = Daemon::builder(
             DaemonConfig {
                 paths: paths.clone(),
@@ -198,6 +230,7 @@ impl TestDaemon {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok(Self {
+            root: root.to_path_buf(),
             paths,
             studio,
             backend,
