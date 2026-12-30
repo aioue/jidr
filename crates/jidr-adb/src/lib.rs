@@ -675,7 +675,9 @@ impl LogcatStream {
     /// signal killed it) and what it printed on stderr.
     pub async fn end(mut self) -> (Option<i32>, String) {
         let code = self.child.wait().await.ok().and_then(|s| s.code());
-        (code, self.said.await.unwrap_or_default())
+        // Bounded: another process may still hold adb's stderr open.
+        let said = tokio::time::timeout(Duration::from_secs(1), self.said).await;
+        (code, said.ok().and_then(Result::ok).unwrap_or_default())
     }
 }
 

@@ -146,24 +146,41 @@ fn logcat_follow_passes_the_number_of_lines() {
     }
 }
 
-/// Regression: `logcat -f` hung for good when adb's logcat ended.
+/// Regression: `logcat -f` hung for good when adb's logcat ended. adb exits 0
+/// there on a phone with Android 6 or older.
 #[test]
 fn logcat_follow_ends_when_the_device_goes() {
     let e = Env::new();
     e.ok(&["device", "create", "P", "--image", "35"]);
     e.ok(&["device", "start", "P"]);
-    jidr_testkit::set_rules(
-        &e.studio().join("platform-tools/adb"),
-        &serde_json::json!([
-            { "args": ["logcat"], "skip_serial": true, "stdout": "I/fake: hello\n", "stderr": "gone\n", "exit": 1 }
-        ]),
-    )
-    .unwrap();
-    let o = e.jidr(&["logcat", "P", "-f"]);
-    assert_eq!(o.status.code(), Some(1), "{o:?}");
-    assert_eq!(o.stdout, b"I/fake: hello\n");
-    let stderr = String::from_utf8_lossy(&o.stderr);
-    assert!(stderr.contains("the log of P ended: gone"), "{stderr}");
+    for (exit, stderr, says) in [
+        (1, "gone\n", "the log of P ended: gone"),
+        (0, "", "the log of P ended: the device stopped"),
+    ] {
+        jidr_testkit::set_rules(
+            &e.studio().join("platform-tools/adb"),
+            &serde_json::json!([
+                { "args": ["logcat"], "skip_serial": true, "stdout": "I/fake: hello\n", "stderr": stderr, "exit": exit }
+            ]),
+        )
+        .unwrap();
+        let o = e.jidr(&["logcat", "P", "-f"]);
+        assert_eq!(o.status.code(), Some(1), "{o:?}");
+        assert_eq!(o.stdout, b"I/fake: hello\n");
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(stderr.contains(says), "{stderr}");
+    }
+}
+
+/// Regression: `logcat -f` hung for good when the daemon went away.
+#[test]
+fn logcat_follow_ends_with_the_daemon() {
+    let mut e = Env::new();
+    let mut log = LongLog::follow(&e);
+    e.stop_daemon();
+    log.read();
+    let status = log.child.lock().unwrap().wait().unwrap();
+    assert_eq!(status.code(), Some(1), "{status}");
 }
 
 #[test]

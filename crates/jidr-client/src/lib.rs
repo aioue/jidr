@@ -259,6 +259,14 @@ impl Events {
         // An error only says that nobody listens.
         let _ = self.broadcast.send(ev);
     }
+
+    /// Ends the queues: the connection is gone for good.
+    fn close(&self) {
+        self.queues
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
 }
 
 /// Why a remote connection is down: the error of the last reconnect attempt,
@@ -1072,7 +1080,8 @@ impl Client {
 
     /// The events on this connection whose topic starts with `topic`, from now
     /// on. Unlike [`events`](Self::events) it never drops one: those not read
-    /// yet are kept in memory, without a limit.
+    /// yet are kept in memory, without a limit. It ends when the connection is
+    /// lost for good (a remote one reconnects first).
     pub fn queued_events(&self, topic: &str) -> mpsc::UnboundedReceiver<Event> {
         self.events.queue(topic)
     }
@@ -1193,10 +1202,12 @@ async fn read_loop(
             p.clear();
         }
         let Some(remote) = &remote else {
+            events.close();
             return;
         };
         // `None`: a retry can't fix it; later calls get the error.
         let Some(next) = remote.redial(&events).await else {
+            events.close();
             return;
         };
         r = next;
