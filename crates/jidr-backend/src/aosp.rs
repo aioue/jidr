@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::pin::pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,6 +30,17 @@ use crate::{
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long a graceful shutdown (which saves the quick-boot snapshot) may take.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a gRPC call made while stopping may take to answer. A frozen
+/// emulator still accepts connections and never answers (D9,
+/// `Unresponsive`), and the kill that ends it only comes after these calls.
+/// Longer than the heartbeat's 5 s, for a busy host.
+const GRPC_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one "has it booted" call may take: cancel and the boot timeout
+/// are only checked between calls.
+const BOOT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long writing a snapshot may take once the emulator has answered:
+/// generous, as it writes all of guest RAM to a possibly slow disk.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(300);
 /// The emulator has its own kill timer of `SHUTDOWN_TIMEOUT` (see `launch`),
 /// and can exit "by itself" mid-save when it runs out. A stop that took this
 /// close to the timeout counts as cut short.
@@ -141,6 +153,30 @@ pub struct AospBackend {
     exits: Arc<Mutex<HashMap<u32, Spawned>>>,
     /// AVDs being launched right now (before the emulator holds its lock).
     launching: Arc<Mutex<HashSet<std::path::PathBuf>>>,
+    /// Snapshots being saved or restored, by `InstanceInfo::pid`.
+    busy: Arc<Mutex<Vec<u32>>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SnapshotCall {
+    Save,
+    Load,
+}
+
+/// A snapshot being saved or restored: until it is dropped, the crash
+/// watcher doesn't count missed heartbeats of the emulator.
+pub(crate) struct Busy {
+    pid: u32,
+    all: Arc<Mutex<Vec<u32>>>,
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = all.iter().position(|p| *p == self.pid) {
+            all.swap_remove(i);
+        }
+    }
 }
 
 impl AospBackend {
@@ -156,6 +192,25 @@ impl AospBackend {
     /// `InstanceInfo::pid`.
     pub fn exit_watch(&self, pid: u32) -> Option<ExitWatch> {
         self.spawned(pid).map(|s| s.exit)
+    }
+
+    /// Marks the emulator `pid` as busy with a snapshot.
+    pub(crate) fn busy(&self, pid: u32) -> Busy {
+        self.busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(pid);
+        Busy {
+            pid,
+            all: self.busy.clone(),
+        }
+    }
+
+    pub(crate) fn is_busy(&self, pid: u32) -> bool {
+        self.busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&pid)
     }
 
     fn spawned(&self, pid: u32) -> Option<Spawned> {
@@ -524,16 +579,17 @@ impl AospBackend {
         // 3. Boot completed: the emulator's own flag and the guest property.
         loop {
             check("booting")?;
-            let booted = match controller.get_status(()).await {
-                Ok(s) => s.get_ref().booted,
+            let booted = match timeout(BOOT_PROBE_TIMEOUT, controller.get_status(())).await {
+                Err(_) => false,
+                Ok(Ok(s)) => s.get_ref().booted,
                 // A wrong token never fixes itself: fail now, not at the timeout.
-                Err(s)
+                Ok(Err(s))
                     if s.code() == tonic::Code::Unauthenticated
                         || s.code() == tonic::Code::PermissionDenied =>
                 {
                     return Err(grpc::status_error("emulator rejected the gRPC token", s));
                 }
-                Err(_) => false,
+                Ok(Err(_)) => false,
             };
             if booted && adb.getprop("sys.boot_completed").await.ok().as_deref() == Some("1") {
                 break;
@@ -568,6 +624,138 @@ impl AospBackend {
             sleep(Duration::from_millis(250)).await;
         }
         false
+    }
+
+    /// `stop`, with how long the shutdown request may take to be refused
+    /// (`answer`) and the emulator to save and exit (`within`).
+    async fn stop_within(
+        &self,
+        instance: &InstanceInfo,
+        answer: Duration,
+        within: Duration,
+    ) -> JidrResult<StopOutcome> {
+        // W10b on windows-2025: the emulator's own save-on-exit left a
+        // `default_boot` the next start couldn't load (and took 125 s). D29
+        // still wants the quick-boot snapshot saved, so on Windows save it over
+        // gRPC (as hibernate does) and end the emulator without its save.
+        let saved = quick_boot_save_over_grpc(std::env::consts::OS)
+            && self
+                .save_snapshot(instance, QUICK_BOOT_SNAPSHOT, Path::new(""))
+                .await
+                .is_ok();
+        if stop_plan(std::env::consts::OS, saved) == StopPlan::SaveThenKill {
+            self.stop_without_save(instance).await?;
+            return Ok(StopOutcome::Clean);
+        }
+        // On Windows `instance.pid` is QEMU, the child of a launcher and with
+        // children of its own: the stop isn't done until all of them are gone.
+        // Record them before the shutdown request, since any may exit early.
+        let tree = self.instance_tree(instance).await;
+        let began = Instant::now();
+        let deadline = began + within;
+        let down = self.shut_down(instance, answer, within).await;
+        let exited = down
+            && wait_all_gone(
+                &tree,
+                deadline.saturating_duration_since(Instant::now()),
+                process_alive,
+            )
+            .await;
+        let outcome = stop_outcome(exited, began.elapsed());
+        if !exited {
+            // Then the console's `kill`, which ends QEMU from the inside
+            // (Windows has no SIGTERM), then the process tree.
+            let console = console_kill(instance).await;
+            tracing::warn!(
+                pid = instance.pid,
+                console,
+                "emulator did not shut down; killing"
+            );
+            if !(console
+                && self.wait_exit(instance, KILL_WAIT).await
+                && wait_all_gone(&tree, KILL_WAIT, process_alive).await)
+            {
+                kill_all(instance.pid, &tree).await;
+                self.wait_exit(instance, KILL_WAIT).await;
+                wait_all_gone(&tree, KILL_WAIT, process_alive).await;
+            }
+        }
+        if !instance.ports().auto_discovered() {
+            // The adb binary isn't known here; the daemon disconnects TCP serials.
+            tracing::debug!(serial = %instance.adb_serial, "tcp adb serial left for the daemon to disconnect");
+        }
+        self.exits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&instance.pid);
+        self.ports.release(instance.ports());
+        Ok(outcome)
+    }
+
+    /// Asks the emulator to shut down and waits for it to exit, for at most
+    /// `within`. False if it didn't, at once when it refuses. An emulator
+    /// that doesn't answer isn't one that refuses: on a busy host it may be
+    /// saving the quick-boot snapshot already, and a kill would cut that off.
+    async fn shut_down(&self, instance: &InstanceInfo, answer: Duration, within: Duration) -> bool {
+        let ask = set_vm_state(instance, RunState::Shutdown);
+        tokio::select! {
+            biased;
+            exited = self.wait_exit(instance, within) => exited,
+            () = refusal(ask, answer) => false,
+        }
+    }
+
+    /// Saves or restores snapshot `name`, in bounded time. The crash watcher
+    /// leaves the emulator alone meanwhile.
+    async fn snapshot_call(
+        &self,
+        instance: &InstanceInfo,
+        call: SnapshotCall,
+        name: &str,
+    ) -> JidrResult<()> {
+        let (mut controller, mut snaps) = grpc::connect(instance).await?;
+        // This takes long enough that a frozen emulator would only be found
+        // out minutes later: ask it something quick first.
+        timeout(GRPC_CALL_TIMEOUT, controller.get_status(()))
+            .await
+            .map_err(|_| no_answer("getStatus"))?
+            .map_err(|s| grpc::status_error("getStatus", s))?;
+        // It may not answer heartbeats while it writes or reads guest RAM.
+        let busy = self.busy(instance.pid);
+        let package = jidr_proto::control::SnapshotPackage {
+            snapshot_id: name.to_string(),
+            ..Default::default()
+        };
+        let (method, doing) = match call {
+            SnapshotCall::Save => ("SaveSnapshot", "saving"),
+            SnapshotCall::Load => ("LoadSnapshot", "restoring"),
+        };
+        let answer = timeout(SNAPSHOT_TIMEOUT, async {
+            match call {
+                SnapshotCall::Save => snaps.save_snapshot(package).await,
+                SnapshotCall::Load => snaps.load_snapshot(package).await,
+            }
+        })
+        .await;
+        let Ok(answer) = answer else {
+            // It may still be at it: give it as long again before missed
+            // heartbeats count, since a kill now would lose the save.
+            tokio::spawn(async move {
+                sleep(SNAPSHOT_TIMEOUT).await;
+                drop(busy);
+            });
+            return Err(no_answer(method));
+        };
+        let r = answer
+            .map_err(|s| grpc::status_error(method, s))?
+            .into_inner();
+        if !r.success {
+            return Err(JidrError::sdk(format!(
+                "{doing} snapshot {name}: {}",
+                String::from_utf8_lossy(&r.err).trim()
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -608,72 +796,8 @@ impl Backend for AospBackend {
     }
 
     async fn stop(&self, instance: &InstanceInfo) -> JidrResult<StopOutcome> {
-        // W10b on windows-2025: the emulator's own save-on-exit left a
-        // `default_boot` the next start couldn't load (and took 125 s). D29
-        // still wants the quick-boot snapshot saved, so on Windows save it over
-        // gRPC (as hibernate does) and end the emulator without its save.
-        let saved = quick_boot_save_over_grpc(std::env::consts::OS)
-            && self
-                .save_snapshot(instance, QUICK_BOOT_SNAPSHOT, Path::new(""))
-                .await
-                .is_ok();
-        if stop_plan(std::env::consts::OS, saved) == StopPlan::SaveThenKill {
-            self.stop_without_save(instance).await?;
-            return Ok(StopOutcome::Clean);
-        }
-        // On Windows `instance.pid` is QEMU, the child of a launcher and with
-        // children of its own: the stop isn't done until all of them are gone.
-        // Record them before the shutdown request, since any may exit early.
-        let tree = self.instance_tree(instance).await;
-        let began = Instant::now();
-        let graceful = match grpc::connect(instance).await {
-            Ok((mut c, _)) => c
-                .set_vm_state(VmRunState {
-                    state: RunState::Shutdown as i32,
-                })
-                .await
-                .is_ok(),
-            Err(_) => false,
-        };
-        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        let exited = graceful
-            && self.wait_exit(instance, SHUTDOWN_TIMEOUT).await
-            && wait_all_gone(
-                &tree,
-                deadline.saturating_duration_since(Instant::now()),
-                process_alive,
-            )
-            .await;
-        let outcome = stop_outcome(exited, began.elapsed());
-        if !exited {
-            // Then the console's `kill`, which ends QEMU from the inside
-            // (Windows has no SIGTERM), then the process tree.
-            let console = console_kill(instance).await;
-            tracing::warn!(
-                pid = instance.pid,
-                graceful,
-                console,
-                "emulator did not shut down; killing"
-            );
-            if !(console
-                && self.wait_exit(instance, KILL_WAIT).await
-                && wait_all_gone(&tree, KILL_WAIT, process_alive).await)
-            {
-                kill_all(instance.pid, &tree).await;
-                self.wait_exit(instance, KILL_WAIT).await;
-                wait_all_gone(&tree, KILL_WAIT, process_alive).await;
-            }
-        }
-        if !instance.ports().auto_discovered() {
-            // The adb binary isn't known here; the daemon disconnects TCP serials.
-            tracing::debug!(serial = %instance.adb_serial, "tcp adb serial left for the daemon to disconnect");
-        }
-        self.exits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&instance.pid);
-        self.ports.release(instance.ports());
-        Ok(outcome)
+        self.stop_within(instance, GRPC_CALL_TIMEOUT, SHUTDOWN_TIMEOUT)
+            .await
     }
 
     async fn is_alive(&self, instance: &InstanceInfo) -> bool {
@@ -700,32 +824,17 @@ impl Backend for AospBackend {
         name: &str,
         _avd_dir: &Path,
     ) -> JidrResult<()> {
-        let (_, mut snaps) = grpc::connect(instance).await?;
-        let r = snaps
-            .save_snapshot(jidr_proto::control::SnapshotPackage {
-                snapshot_id: name.to_string(),
-                ..Default::default()
-            })
-            .await
-            .map_err(|s| grpc::status_error("SaveSnapshot", s))?
-            .into_inner();
-        if !r.success {
-            return Err(JidrError::sdk(format!(
-                "saving snapshot {name}: {}",
-                String::from_utf8_lossy(&r.err).trim()
-            )));
-        }
-        Ok(())
+        self.snapshot_call(instance, SnapshotCall::Save, name).await
+    }
+
+    async fn load_snapshot(&self, instance: &InstanceInfo, name: &str) -> JidrResult<()> {
+        self.snapshot_call(instance, SnapshotCall::Load, name).await
     }
 
     async fn stop_without_save(&self, instance: &InstanceInfo) -> JidrResult<()> {
-        if let Ok((mut c, _)) = grpc::connect(instance).await {
-            let _ = c
-                .set_vm_state(VmRunState {
-                    state: RunState::Paused as i32,
-                })
-                .await;
-        }
+        // Only tidier: the kill comes either way.
+        let pause = set_vm_state(instance, RunState::Paused);
+        let _ = timeout(GRPC_CALL_TIMEOUT, pause).await;
         // QEMU before its launcher: killing only the launcher would orphan it.
         let tree = self.instance_tree(instance).await;
         kill_all(instance.pid, &tree).await;
@@ -907,6 +1016,39 @@ async fn process_tree(pid: u32) -> Vec<u32> {
     tokio::task::spawn_blocking(move || process::tree(pid))
         .await
         .unwrap_or_else(|_| vec![pid])
+}
+
+/// Asks the emulator to change the VM's state; false when it refused or
+/// can't be reached. Waits as long as the emulator takes to answer.
+async fn set_vm_state(instance: &InstanceInfo, state: RunState) -> bool {
+    let Ok((mut c, _)) = grpc::connect(instance).await else {
+        return false;
+    };
+    c.set_vm_state(VmRunState {
+        state: state as i32,
+    })
+    .await
+    .is_ok()
+}
+
+/// Ends when `ask`, a request to shut down, is refused within `answer`; never
+/// when it is accepted or not answered by then. An unanswered request stays
+/// open, so that a slow emulator still gets it, but how it ends then says
+/// nothing: the connection also breaks when the emulator exits.
+async fn refusal(ask: impl Future<Output = bool>, answer: Duration) {
+    let mut ask = pin!(ask);
+    match timeout(answer, &mut ask).await {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(_) => {
+            ask.await;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+fn no_answer(what: &str) -> JidrError {
+    JidrError::sdk(format!("{what}: the emulator didn't answer"))
 }
 
 /// Kills `pid`'s children, then `pid`.
@@ -1215,6 +1357,126 @@ mod tests {
         assert!(!process_alive(instance.pid).await);
         assert!(!process_alive(launcher).await);
         assert!(backend.exit_watch(instance.pid).is_none());
+    }
+
+    /// The port of a gRPC server that accepts and never answers, as a
+    /// frozen emulator's does (`kill -STOP`).
+    fn frozen_port() -> (std::net::TcpListener, u16) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    /// A hung emulator is still ended: the gRPC calls before the kill are
+    /// bounded.
+    #[tokio::test]
+    async fn stopping_a_frozen_emulator_goes_on_to_the_kill() {
+        for save in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let backend = AospBackend::new();
+            let (mut instance, launcher) =
+                launcher_and_qemu(&backend, dir.path(), json!({ "sleep_ms": 30_000 }));
+            let (_grpc, grpc_port) = frozen_port();
+            let (_console, console_port) = frozen_port();
+            instance.grpc_port = grpc_port;
+            instance.console_port = console_port;
+
+            let stop = async {
+                if save {
+                    let (answer, within) = (Duration::from_millis(200), Duration::from_secs(2));
+                    let outcome = backend.stop_within(&instance, answer, within).await?;
+                    assert_eq!(outcome, StopOutcome::CutShort);
+                    Ok(())
+                } else {
+                    backend.stop_without_save(&instance).await
+                }
+            };
+            timeout(Duration::from_secs(60), stop)
+                .await
+                .expect("stop waited for the frozen emulator")
+                .unwrap();
+            assert!(!process_alive(instance.pid).await);
+            end(launcher).await;
+        }
+    }
+
+    /// A shutdown request without an answer in time isn't a refusal: the
+    /// emulator may be saving, so it still gets its time to exit.
+    #[tokio::test]
+    async fn an_emulator_slow_to_answer_the_shutdown_is_not_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = AospBackend::new();
+        let (mut instance, launcher) =
+            launcher_and_qemu(&backend, dir.path(), json!({ "sleep_ms": 30_000 }));
+        let (_grpc, grpc_port) = frozen_port();
+        instance.grpc_port = grpc_port;
+
+        let within = Duration::from_secs(30);
+        let down = backend.shut_down(&instance, Duration::from_millis(100), within);
+        let saved = async {
+            sleep(Duration::from_secs(2)).await;
+            let killed = !process_alive(instance.pid).await;
+            end(instance.pid).await;
+            end(launcher).await;
+            killed
+        };
+        let (exited, killed) = tokio::join!(down, saved);
+        assert!(exited && !killed, "exited: {exited}, killed: {killed}");
+    }
+
+    /// Only a prompt refusal ends the wait for the exit. An accepted request
+    /// must not be polled again: that panicked, and `device.stop` with it.
+    #[tokio::test]
+    async fn only_a_prompt_refusal_ends_the_wait_for_the_exit() {
+        let second = Duration::from_secs(1);
+        let within = |ask, answer| timeout(Duration::from_millis(300), refusal(ask, answer));
+        let ask = |after_ms, accepted| async move {
+            sleep(Duration::from_millis(after_ms)).await;
+            accepted
+        };
+        assert!(within(ask(0, false), second).await.is_ok());
+        assert!(within(ask(0, true), second).await.is_err());
+        // Late answers, either way.
+        let soon = Duration::from_millis(20);
+        assert!(within(ask(100, true), soon).await.is_err());
+        assert!(within(ask(100, false), soon).await.is_err());
+    }
+
+    /// One that can't be asked is killed without the wait.
+    #[tokio::test]
+    async fn an_emulator_that_refuses_the_shutdown_is_not_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = AospBackend::new();
+        let (mut instance, launcher) =
+            launcher_and_qemu(&backend, dir.path(), json!({ "sleep_ms": 30_000 }));
+        let (closed, port) = frozen_port();
+        drop(closed);
+        instance.grpc_port = port;
+        let down = backend.shut_down(&instance, GRPC_CALL_TIMEOUT, SHUTDOWN_TIMEOUT);
+        assert_eq!(timeout(Duration::from_secs(20), down).await, Ok(false));
+        end(instance.pid).await;
+        end(launcher).await;
+    }
+
+    #[tokio::test]
+    async fn saving_a_frozen_emulator_fails_instead_of_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = AospBackend::new();
+        let (mut instance, launcher) =
+            launcher_and_qemu(&backend, dir.path(), json!({ "sleep_ms": 30_000 }));
+        let (_grpc, grpc_port) = frozen_port();
+        instance.grpc_port = grpc_port;
+
+        let e = timeout(
+            Duration::from_secs(60),
+            backend.save_snapshot(&instance, "s", dir.path()),
+        )
+        .await
+        .expect("the save waited for the frozen emulator")
+        .unwrap_err();
+        assert!(e.message.contains("didn't answer"), "{e}");
+        end(instance.pid).await;
+        end(launcher).await;
     }
 
     #[test]

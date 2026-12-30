@@ -315,8 +315,8 @@ fn write_valid_ramdisks(studio: &Path) {
 
 /// A synthetic Magisk release APK: a zip with the payload libraries, the
 /// environment files and `assets/util_functions.sh` declaring the version.
-fn write_fake_apk(dir: &Path) -> PathBuf {
-    let path = dir.join("Magisk-v30.7.apk");
+fn write_fake_apk(dir: &Path, version: &str) -> PathBuf {
+    let path = dir.join(format!("Magisk-v{version}.apk"));
     let file = std::fs::File::create(&path).unwrap();
     let mut zip = zip::ZipWriter::new(file);
     let opts = zip::write::SimpleFileOptions::default();
@@ -343,7 +343,7 @@ fn write_fake_apk(dir: &Path) -> PathBuf {
     add(
         &mut zip,
         "assets/util_functions.sh",
-        b"MAGISK_VER='30.7'\nMAGISK_VER_CODE=30700\n",
+        format!("MAGISK_VER='{version}'\nMAGISK_VER_CODE=30700\n").as_bytes(),
     );
     add(&mut zip, "assets/boot_patch.sh", b"#!/system/bin/sh\n");
     add(&mut zip, "assets/addon.d.sh", b"#!/system/bin/sh\n");
@@ -370,7 +370,7 @@ impl Env {
         })
         .unwrap();
         write_valid_ramdisks(&studio);
-        let apk = write_fake_apk(tmp.path());
+        let apk = write_fake_apk(tmp.path(), MAGISK_VERSION);
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::write(
@@ -420,6 +420,11 @@ impl Env {
         }
         self.call("device.create", params).await.unwrap();
         self.device(name).await
+    }
+
+    /// Another fake release APK.
+    pub fn apk_of(&self, version: &str) -> PathBuf {
+        write_fake_apk(self.tmp.path(), version)
     }
 
     pub async fn device(&self, name: &str) -> Device {

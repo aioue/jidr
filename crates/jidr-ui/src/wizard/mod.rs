@@ -3,13 +3,14 @@
 
 use std::rc::Rc;
 
-use jidr_core::{HardwareProfile, Support, SystemImage};
+use jidr_core::{HardwareProfile, Job, Support, SystemImage};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::i18n::{tr, trn};
 use crate::launcher::models;
+use crate::launcher::{after_create, run_after_create};
 use crate::licenses::{self, PendingLicense};
 use crate::model;
 use crate::{DetectRow, JobTone, JobVm, PlanRow, RootChoice, SetupWindow, Theme};
@@ -202,10 +203,9 @@ pub fn open(ctx: &Rc<Ctx>) {
     let c = ctx.clone();
     let st = state.clone();
     win.on_cancel_download(move || {
-        if let Some(job) = lock(&st).job {
-            c.bridges
-                .local()
-                .call("jobs.cancel", json!({ "job": job }), |_| {});
+        let job = cancel(&st);
+        if let Some(job) = job {
+            cancel_job(c.bridges.local(), job);
         }
     });
 
@@ -222,7 +222,7 @@ pub fn open(ctx: &Rc<Ctx>) {
             Err(e) => win.set_error(e.into()),
             Ok(params) => {
                 win.set_error("".into());
-                let start = form.start_after;
+                let next = after_create(form.root, form.start_after);
                 let w2 = w.clone();
                 let bridge = c.bridges.local().clone();
                 let app = c.app.as_weak();
@@ -230,10 +230,8 @@ pub fn open(ctx: &Rc<Ctx>) {
                     .local()
                     .call("device.create", params, move |r| match r {
                         Ok(dev) => {
-                            if start && let Some(id) = dev.get("id").cloned() {
-                                bridge.run("device.start", json!({ "device": id }), |_| {}, |_| {});
-                            }
                             crate::app::toast(&app, tr!("Created your first device"));
+                            run_after_create(next, &dev, &bridge, &app);
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = w2.upgrade() {
                                     let _ = win.hide();
@@ -250,6 +248,16 @@ pub fn open(ctx: &Rc<Ctx>) {
                     });
             }
         }
+    });
+
+    let c = ctx.clone();
+    let st = state.clone();
+    let w = weak.clone();
+    win.on_more_options(move || {
+        let Some(win) = w.upgrade() else { return };
+        let image = lock(&st).image.as_ref().map(|i| i.image.package());
+        crate::launcher::new_device_with(&c, win.get_form(), image);
+        let _ = win.hide();
     });
 
     let _ = win.show();
@@ -271,6 +279,8 @@ struct SetupState {
     needs_install: bool,
     licenses: Vec<PendingLicense>,
     job: Option<uuid::Uuid>,
+    /// Cancel was pressed before the job was known.
+    cancel: bool,
     profiles: Vec<HardwareProfile>,
 }
 
@@ -329,6 +339,7 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
         .into(),
     );
     win.set_step(3);
+    lock(st).cancel = false;
     let title = image
         .as_ref()
         .map(|i| {
@@ -356,6 +367,14 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
             });
             return;
         }
+        if std::mem::take(&mut lock(&st2).cancel) {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = weak.upgrade() {
+                    win.set_step(1);
+                }
+            });
+            return;
+        }
         let method = if image.as_ref().is_some_and(|i| i.installed_in.is_none()) {
             "image.install"
         } else {
@@ -368,10 +387,15 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
         let (wp, wd) = (weak.clone(), weak.clone());
         let (tp, td) = (title.clone(), title.clone());
         let started = std::time::Instant::now();
+        let st3 = st2.clone();
+        let b2 = b.clone();
         b.run(
             method,
             params,
             move |job| {
+                if note_job(&st3, job) {
+                    cancel_job(&b2, job.id);
+                }
                 let p = job.progress.unwrap_or(0.0);
                 let eta = eta_text(started.elapsed().as_secs_f32(), p);
                 let tp = tp.clone();
@@ -385,7 +409,10 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
             move |r| {
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(win) = wd.upgrade() else { return };
+                    lock(&st2).job = None;
                     match r {
+                        // Cancel: back to what would be downloaded.
+                        Err(e) if jidr_core::cancel::is_cancelled(&e) => win.set_step(1),
                         Ok(_) => {
                             set_download(&win, &td, JobTone::Done, 1.0, size, &tr!("Done"));
                             win.set_downloads_done(true);
@@ -409,6 +436,25 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
             },
         );
     });
+}
+
+/// Remembers the download's job, which Cancel cancels. True when Cancel was
+/// pressed before there was one.
+fn note_job(st: &St, job: &Job) -> bool {
+    let mut st = lock(st);
+    st.job = Some(job.id);
+    std::mem::take(&mut st.cancel)
+}
+
+/// The job for Cancel to cancel; without one yet, it is noted for later.
+fn cancel(st: &St) -> Option<uuid::Uuid> {
+    let mut st = lock(st);
+    st.cancel = st.job.is_none();
+    st.job
+}
+
+fn cancel_job(bridge: &crate::bridge::Bridge, job: uuid::Uuid) {
+    bridge.call("jobs.cancel", json!({ "job": job }), |_| {});
 }
 
 fn eta_text(elapsed: f32, progress: f32) -> String {
@@ -530,6 +576,40 @@ mod tests {
             installed_in: installed.then(|| "/sdk".into()),
             pristine_ramdisk_sha256: None,
         }
+    }
+
+    /// Regression: Setup only ever started the new device, so Full root
+    /// was never set up.
+    #[test]
+    fn full_root_from_setup_is_set_up() {
+        use crate::launcher::AfterCreate;
+        assert_eq!(after_create(RootChoice::Full, true), AfterCreate::FullRoot);
+        assert_eq!(after_create(RootChoice::Full, false), AfterCreate::FullRoot);
+        assert_eq!(after_create(RootChoice::Shell, true), AfterCreate::Start);
+        assert_eq!(after_create(RootChoice::None, false), AfterCreate::Nothing);
+    }
+
+    /// Regression: the job's id was never kept, so Cancel did nothing.
+    #[test]
+    fn the_download_job_is_kept_for_cancel() {
+        let st = St::default();
+        let job: Job = serde_json::from_value(json!({
+            "id": "4b0c1a2e-0000-0000-0000-000000000001",
+            "kind": "image.install",
+            "state": "running",
+            "message": "",
+            "created_at": "2026-10-13T11:00:00Z",
+        }))
+        .unwrap();
+        assert!(!note_job(&st, &job));
+        assert_eq!(cancel(&st), Some(job.id));
+        assert!(!note_job(&st, &job), "cancelled once");
+
+        // Regression: Cancel before the first progress report was lost.
+        let st = St::default();
+        assert_eq!(cancel(&st), None);
+        assert!(note_job(&st, &job));
+        assert!(!note_job(&st, &job));
     }
 
     #[test]

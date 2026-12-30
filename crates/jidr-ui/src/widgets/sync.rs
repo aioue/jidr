@@ -90,11 +90,7 @@ pub fn load(ctx: &Rc<Ctx>, device: Uuid) {
     let token = crate::app::defer(move |r: jidr_core::JidrResult<Value>| {
         let Some(c) = crate::app::ctx() else { return };
         match r {
-            Ok(v) => {
-                let mut vm = c.app.get_widgets();
-                merge(&mut vm, &v);
-                c.app.set_widgets(vm);
-            }
+            Ok(v) => super::edit(&c.app, device, |p| merge(&mut p.vm, &v)),
             // An older daemon has no `file.sync.*`.
             Err(e) => tracing::debug!("file.sync.list: {}", e.message),
         }
@@ -113,6 +109,7 @@ pub fn on_event(ctx: &Rc<Ctx>, device: Uuid, topic: &str, data: &Value) {
         return;
     }
     if topic == "file.sync.error"
+        && data.get("repeated") != Some(&Value::Bool(true))
         && let Some(e) = data.get("error").and_then(Value::as_str)
     {
         toast(&ctx.app.as_weak(), e.to_string());

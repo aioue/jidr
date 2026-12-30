@@ -1,5 +1,9 @@
 //! `jidr`: the Jidr CLI, daemon and MCP server.
 
+// They panic when nobody reads the output any more (`jidr … | head`): print
+// with `output::line` and `output::note`.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 mod cli;
 mod dial;
 mod doctor;
@@ -19,7 +23,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::{CommandFactory, Parser};
+use clap::Parser;
 use cli::{
     AudioCmd, BaseCmd, CacheCmd, CertCmd, Cli, ClientsCmd, Cmd, DaemonCmd, DeviceCmd, FingerCmd,
     GamepadCmd, GpsCmd, Hardware, ImageCmd, InputCmd, JobsCmd, ModuleCmd, NetworkCmd, PoolCmd,
@@ -33,7 +37,19 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // `--json` answers a usage error in JSON too; help and --version
+        // (exit 0) stay as clap prints them.
+        Err(e) if e.exit_code() != 0 && wants_json(std::env::args_os().skip(1)) => {
+            let out = Out {
+                json: true,
+                quiet: false,
+            };
+            return ExitCode::from(out.err(&usage_error(&e)));
+        }
+        Err(e) => e.exit(),
+    };
     let out = Out {
         json: cli.json,
         quiet: cli.quiet,
@@ -44,7 +60,7 @@ fn main() -> ExitCode {
     }
     let code = match &cli.cmd {
         Cmd::Completions { shell } => {
-            clap_complete::generate(*shell, &mut Cli::command(), "jidr", &mut std::io::stdout());
+            output::completions(*shell);
             0
         }
         Cmd::Daemon {
@@ -67,7 +83,25 @@ fn main() -> ExitCode {
             Err(e) => out.err(&JidrError::unexpected(format!("tokio runtime: {e}"))),
         },
     };
-    ExitCode::from(code)
+    ExitCode::from(if code == 0 && output::write_failed() {
+        1
+    } else {
+        code
+    })
+}
+
+/// Whether `--json` is among a command line's arguments, for a line clap
+/// refused. What follows `--` belongs to the command, not to `jidr`.
+pub(crate) fn wants_json<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> bool {
+    args.into_iter()
+        .take_while(|a| a.as_ref() != "--")
+        .any(|a| a.as_ref() == "--json")
+}
+
+/// clap's refusal of a command line, as a usage error.
+pub(crate) fn usage_error(e: &clap::Error) -> JidrError {
+    let msg = e.render().to_string();
+    JidrError::usage(msg.trim().trim_start_matches("error: "))
 }
 
 fn interactive(out: Out) -> bool {
@@ -76,10 +110,10 @@ fn interactive(out: Out) -> bool {
 
 /// Asks a yes/no question on the terminal.
 fn ask(question: &str, default_yes: bool) -> bool {
-    eprint!(
+    output::note_raw(format_args!(
         "{question} {} ",
         if default_yes { "[Y/n]" } else { "[y/N]" }
-    );
+    ));
     let _ = std::io::stderr().flush();
     let mut answer = String::new();
     if std::io::stdin().lock().read_line(&mut answer).is_err() {
@@ -129,7 +163,7 @@ async fn connect(
                 && !remote::is_remote_stale(&e)
                 && interactive(out) =>
         {
-            eprintln!("{}", e.message);
+            output::note(&e.message);
             if !ask("Restart the daemon? Running devices keep running.", true) {
                 return Err(e);
             }
@@ -407,23 +441,90 @@ async fn install(
     Ok(())
 }
 
-/// `logcat.follow` with `params`: prints each line until Ctrl-C.
+/// The error of a followed log that ended (`logcat.end`). Whatever adb's exit
+/// code: `logcat -f` runs until Ctrl-C, and adb exits 0 when a phone with
+/// Android 6 or older is unplugged.
+fn log_ended(device: &str, end: &Value) -> JidrError {
+    let mut msg = format!("the log of {device} ended: the device stopped or was disconnected");
+    if let Some(e) = end["stderr"].as_str().filter(|e| !e.is_empty()) {
+        msg = format!("the log of {device} ended: {e}");
+    }
+    JidrError::unexpected(msg).with_data(json!({ "exit_code": end["exit_code"] }))
+}
+
+/// `logcat.follow` with `params`: prints each line until Ctrl-C, or fails when
+/// the log ends by itself. Lines wait in memory while stdout is slow to take
+/// them (a pager, a busy pipe). A follow ends with its connection, so when a
+/// remote host's comes back this asks for the log again.
 async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
-    let mut rx = c.events();
-    c.call("logcat.follow", params).await?;
+    // One future from here to the end, polled first: a new one on each pass
+    // misses a Ctrl-C that comes while lines are waiting.
+    let mut ctrl_c = listen_for_ctrl_c().await;
+    let mut rx = c.queued_events("logcat");
+    let mut reconnects = c.subscribe_reconnects();
+    let device = params["device"].as_str().unwrap_or_default().to_string();
+    // From the device's last line on, not the whole buffer once more.
+    let mut again = params.clone();
+    again["lines"] = json!(1);
+    let mut id = tokio::select! {
+        biased;
+        _ = ctrl_c.as_mut() => return Ok(()),
+        r = c.call("logcat.follow", params) => r?["following"].clone(),
+    };
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
+            biased;
+            _ = ctrl_c.as_mut() => break,
             ev = rx.recv() => match ev {
-                Ok(ev) if ev.topic == "logcat" => {
-                    if out.json {
-                        println!("{}", json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }));
+                Some(ev) if ev.topic == "logcat" => {
+                    let open = if out.json {
+                        output::line(json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }))
                     } else {
-                        println!("{}", ev.data["line"].as_str().unwrap_or_default());
+                        output::line(ev.data["line"].as_str().unwrap_or_default())
+                    };
+                    // Nobody reads any more (`| head`).
+                    if !open {
+                        break;
                     }
                 }
-                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(_) => break,
+                Some(ev) if ev.topic == "logcat.end" && ev.data["device"] == id => {
+                    return Err(log_ended(&device, &ev.data));
+                }
+                Some(_) => {}
+                None => {
+                    return Err(JidrError::unexpected(format!(
+                        "the log of {device} ended: the connection to the daemon was lost"
+                    )));
+                }
+            },
+            // After `rx`: what came before the break is printed first.
+            Ok(()) = reconnects.changed() => {
+                let followed = tokio::select! {
+                    biased;
+                    _ = ctrl_c.as_mut() => break,
+                    r = c.call("logcat.follow", again.clone()) => r,
+                };
+                match followed {
+                    Ok(v) => {
+                        // Another device may have the name by now.
+                        id = v["following"].clone();
+                        output::note(format!(
+                            "Reconnected; what {device} logged in the meantime may be missing."
+                        ));
+                    }
+                    // Gone again: the next reconnect asks once more.
+                    Err(e) if jidr_client::is_lost(&e) => {}
+                    // The same call was fine before, but for `lines`, which
+                    // Jidr 0.12 doesn't know.
+                    Err(mut e) if e.code == ErrorCode::Usage => {
+                        e.message = format!(
+                            "the log of {device} ended with the connection, and the server can't go on from the last line (upgrade jidr there): {}",
+                            e.message
+                        );
+                        return Err(e);
+                    }
+                    Err(e) => return Err(e),
+                }
             }
         }
     }
@@ -471,20 +572,31 @@ async fn until_ctrl_c(
     device: &str,
     params: Value,
 ) -> JidrResult<Value> {
-    let prepared = c.prepare_files(run.method, params).await?;
-    let started = match c.call(run.method, prepared.params().clone()).await {
+    let mut ctrl_c = listen_for_ctrl_c().await;
+    let prepared = tokio::select! {
+        biased;
+        r = c.prepare_files(run.method, params) => r?,
+        // Nothing runs yet.
+        _ = ctrl_c.as_mut() => return Err(jidr_core::cancel::cancelled()),
+    };
+    let start = c.call(run.method, prepared.params().clone());
+    let (started, stop_now) = match start_until_ctrl_c(start, ctrl_c.as_mut()).await {
         Ok(v) => v,
         Err(e) => {
-            prepared.discard(c).await;
+            after_ctrl_c(prepared.discard(c)).await;
             return Err(missing_provider(run.method, e));
         }
     };
-    if !out.json && !out.quiet {
-        eprintln!("{}", run.hint);
+    if !stop_now && !out.json && !out.quiet {
+        output::note(&run.hint);
     }
-    let ended = tokio::select! {
-        r = follow(c, out, started.clone(), None) => r,
-        _ = tokio::signal::ctrl_c() => stop_and_follow(c, out, run.stop, device, started).await,
+    let ended = if stop_now {
+        stop_and_follow(c, out, run.stop, device, started).await
+    } else {
+        tokio::select! {
+            r = follow(c, out, started.clone(), None) => r,
+            _ = ctrl_c => stop_and_follow(c, out, run.stop, device, started).await,
+        }
     };
     match ended {
         Ok(v) => prepared.finish(c, v).await,
@@ -492,18 +604,51 @@ async fn until_ctrl_c(
         // still be running.
         Err(e) if !c.is_connected() => Err(left_on_host(e, run.what, &prepared.server_outputs())),
         Err(e) => {
-            prepared.discard(c).await;
+            after_ctrl_c(prepared.discard(c)).await;
             Err(e)
         }
     }
 }
+
+/// A Ctrl-C from now on, whenever it is awaited. (`ctrl_c()` alone misses
+/// those before its first poll, or lets them kill the process.)
+async fn listen_for_ctrl_c() -> std::pin::Pin<Box<impl std::future::Future<Output = ()>>> {
+    let mut pressed = Box::pin(async {
+        let _ = tokio::signal::ctrl_c().await;
+    });
+    let _ = tokio::time::timeout(Duration::ZERO, pressed.as_mut()).await;
+    pressed
+}
+
+/// Waits for `start`, the call that starts a job, and tells whether Ctrl-C
+/// came meanwhile: the job may run by then, so its answer is still waited for
+/// and the caller has to stop it. A second Ctrl-C gives up.
+async fn start_until_ctrl_c(
+    start: impl std::future::Future<Output = JidrResult<Value>>,
+    ctrl_c: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
+) -> JidrResult<(Value, bool)> {
+    let mut start = std::pin::pin!(start);
+    tokio::select! {
+        biased;
+        r = start.as_mut() => Ok((r?, false)),
+        () = ctrl_c => match after_ctrl_c(start).await {
+            Some(r) => Ok((r?, true)),
+            None => Err(jidr_core::cancel::cancelled()),
+        },
+    }
+}
+
+/// Between two stops of a job that isn't stoppable yet.
+const STOP_AGAIN_AFTER: Duration = Duration::from_millis(200);
 
 /// Calls `stop` for `device` after a Ctrl-C, then follows the job it ends.
 ///
 /// A terminal's Ctrl-C also ends `ssh` (it is in this process group), so on a
 /// remote host `stop` usually meets a lost connection. It is sent again once
 /// the connection is back, unless the job has ended by then: another client
-/// may be using the device. A second Ctrl-C during that wait gives up.
+/// may be using the device. So is a stop that finds nothing to stop while the
+/// job is there: the job has started, but not got as far as to be stoppable.
+/// A second Ctrl-C during either wait gives up.
 async fn stop_and_follow(
     c: &Client,
     out: Out,
@@ -513,7 +658,21 @@ async fn stop_and_follow(
 ) -> JidrResult<Value> {
     let mut lost = false;
     loop {
-        match c.call(stop, json!({ "device": device })).await {
+        let answer = c.call(stop, json!({ "device": device })).await;
+        let nothing_to_stop = match &answer {
+            Ok(v) => v["stopped"] == false || v["disconnected"] == false,
+            Err(e) => e.code == ErrorCode::NotFound,
+        };
+        if nothing_to_stop
+            && let Ok(running) = c.call("jobs.list", json!({})).await
+            && lists_job(&running, &started["job"])
+        {
+            tokio::select! {
+                () = tokio::time::sleep(STOP_AGAIN_AFTER) => continue,
+                _ = tokio::signal::ctrl_c() => return Err(jidr_core::cancel::cancelled()),
+            }
+        }
+        match answer {
             Ok(_) => break,
             Err(e) if jidr_client::is_lost(&e) => {
                 if !lost {
@@ -603,10 +762,10 @@ where
                 lic["packages"]
             ));
         } else if interactive(out) {
-            eprintln!(
+            output::note(format_args!(
                 "\n----- License {id} -----\n{}\n----- end of {id} (sha256 {sha}) -----",
                 lic["text"].as_str().unwrap_or_default()
-            );
+            ));
             if !ask(&format!("Accept license {id}?"), false) {
                 return Err(JidrError::sdk(format!("license {id} was not accepted")));
             }
@@ -799,8 +958,7 @@ async fn run(mut cli: Cli, out: Out) -> JidrResult<()> {
     {
         return forward::run(client, &paths, out, host, device, *port).await;
     }
-    // Runs until Ctrl-C and then stops the sync; `jidr shell` would take
-    // that Ctrl-C for itself and leave the sync running.
+    // Runs until Ctrl-C and then stops the sync. `jidr shell` doesn't take it.
     if client.is_remote()
         && let Cmd::Sync {
             cmd: cmd @ SyncCmd::Start { .. },
@@ -898,7 +1056,7 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
     }
     if let Cmd::Uninstall { purge, yes } = cmd {
         let what = if *purge {
-            "Remove Jidr's daemon, MCP entries, caches, logs AND all Jidr devices and its private SDK"
+            "Remove Jidr's daemon, MCP entries, caches, logs AND all Jidr devices, the iOS simulators it created and its private SDK"
         } else {
             "Remove Jidr's daemon, MCP entries, caches and logs (devices are kept)"
         };
@@ -916,6 +1074,12 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
             }
             if !report.stopped_devices.is_empty() {
                 lines.push(format!("Stopped {}.", report.stopped_devices.join(", ")));
+            }
+            if !report.deleted_simulators.is_empty() {
+                lines.push(format!("Deleted the simulators Jidr created: {}.", report.deleted_simulators.join(", ")));
+            }
+            if !report.left_simulators.is_empty() {
+                lines.push(format!("Couldn't delete these simulators Jidr created, remove them with `xcrun simctl delete`: {}.", report.left_simulators.join(", ")));
             }
             for m in &report.mcp {
                 lines.push(format!("Removed MCP entries {:?} from {} (backup: {}).", m.removed, m.file.display(), m.backup.display()));
@@ -1053,9 +1217,7 @@ async fn remote_sync(
     local: &Path,
     opts: jidr_client::sync::SyncOptions,
 ) -> JidrResult<()> {
-    // Polled once now, so a Ctrl-C from here on is caught, not fatal.
-    let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
-    let _ = tokio::time::timeout(Duration::ZERO, ctrl_c.as_mut()).await;
+    let mut ctrl_c = listen_for_ctrl_c().await;
     let mut start = std::pin::pin!(jidr_client::sync::RemoteSync::start(c, device, local, opts));
     let started = tokio::select! {
         r = &mut start => Some(r),
@@ -1933,14 +2095,13 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                     no_wait,
                 },
         } => {
-            let v = c
-                .call(
-                    "input.gamepad.connect",
-                    json!({ "device": device, "controller": controller }),
-                )
-                .await
-                .map_err(|e| missing_provider("input.gamepad.connect", e))?;
+            let method = "input.gamepad.connect";
+            let start = c.call(
+                method,
+                json!({ "device": device, "controller": controller }),
+            );
             if no_wait {
+                let v = start.await.map_err(|e| missing_provider(method, e))?;
                 out.ok(&v, |v| {
                     format!(
                         "Controller job {}; stop it with `jidr gamepad disconnect {device}`",
@@ -1948,10 +2109,17 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                     )
                 });
             } else {
-                let v = tokio::select! {
-                    r = follow(c, out, v.clone(), None) => r?,
-                    _ = tokio::signal::ctrl_c() => {
-                        stop_and_follow(c, out, "input.gamepad.disconnect", &device, v).await?
+                let mut ctrl_c = listen_for_ctrl_c().await;
+                let (v, stop_now) = start_until_ctrl_c(start, ctrl_c.as_mut())
+                    .await
+                    .map_err(|e| missing_provider(method, e))?;
+                let stop = "input.gamepad.disconnect";
+                let v = if stop_now {
+                    stop_and_follow(c, out, stop, &device, v).await?
+                } else {
+                    tokio::select! {
+                        r = follow(c, out, v.clone(), None) => r?,
+                        () = ctrl_c => stop_and_follow(c, out, stop, &device, v).await?,
                     }
                 };
                 out.ok(&v, output::gamepad);
@@ -2182,7 +2350,16 @@ async fn device(c: &Client, out: Out, cmd: DeviceCmd) -> JidrResult<()> {
         DeviceCmd::Reset { device, yes } => {
             confirm(out, yes, &format!("Wipe all data on {device}"))?;
             let v = exec(c, out, "device.reset", json!({ "device": device })).await?;
-            out.ok(&v, |_| format!("{device} was reset to factory state."));
+            out.ok(&v, |v| {
+                let mut text = format!("{device} was reset to factory state.");
+                if v["root"]["mode"] == "magisk" {
+                    // The wipe took Magisk's app, environment and su grants.
+                    text.push_str(&format!(
+                        "\nSet Full root up again with `jidr root set {device:?} magisk`."
+                    ));
+                }
+                text
+            });
         }
         DeviceCmd::Delete { sel, yes } => {
             let mut left_out = Vec::new();
@@ -2413,6 +2590,8 @@ fn run_daemon(out: Out, server: bool) -> u8 {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        // It would `eprintln!` that stderr is closed, which panics.
+        .log_internal_errors(false)
         .try_init();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -2470,6 +2649,25 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a Ctrl-C before the answer to the call that starts a
+    /// recording or a route was lost in `jidr shell`, and the job ran on.
+    #[tokio::test]
+    async fn a_ctrl_c_before_the_job_has_started_still_stops_it() {
+        let after = |ms| tokio::time::sleep(Duration::from_millis(ms));
+        let start = async {
+            after(300).await;
+            Ok(json!({ "job": 1 }))
+        };
+        let ctrl_c = std::pin::pin!(after(20));
+        let (v, stop_now) = start_until_ctrl_c(start, ctrl_c).await.unwrap();
+        assert_eq!((v, stop_now), (json!({ "job": 1 }), true));
+
+        let ctrl_c = std::pin::pin!(after(60_000));
+        let start = async { Ok(json!({ "job": 2 })) };
+        let (v, stop_now) = start_until_ctrl_c(start, ctrl_c).await.unwrap();
+        assert_eq!((v, stop_now), (json!({ "job": 2 }), false));
+    }
 
     /// Regression (W9, Q19): `daemon stop` returned once the daemon's
     /// endpoint closed while its process still ran, so the MSI's uninstall

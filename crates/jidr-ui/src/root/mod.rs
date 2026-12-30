@@ -36,6 +36,8 @@ struct Sheet {
     step_started: Option<Instant>,
     /// Play Store image still on its first boot: `root.set` runs once it's up.
     pending: bool,
+    /// The device was starting or booting while the setup waited for it.
+    was_up: bool,
     /// The guided tap started at.
     grant_since: Option<Instant>,
     /// "Stop and revert" cancelled the job: revert once it ends.
@@ -46,6 +48,8 @@ struct Sheet {
 
 #[derive(Debug, Clone)]
 enum Outcome {
+    /// The device didn't start, so root setup never ran.
+    NotStarted { detail: String },
     Rooted {
         secs: u64,
         magisk: Option<String>,
@@ -193,6 +197,7 @@ fn full_root(ctx: &Rc<Ctx>, device: Uuid) {
             started: Some(now),
             step_started: Some(now),
             pending: first_boot,
+            was_up: info.device.status.is_active(),
             ..Sheet::default()
         };
     });
@@ -200,17 +205,63 @@ fn full_root(ctx: &Rc<Ctx>, device: Uuid) {
     ctx.app.global::<RootUi>().set_open(true);
     start_tick();
     if first_boot {
-        if matches!(info.device.status, DeviceStatus::Stopped) {
-            b.call(
+        if needs_start(&info.device.status) {
+            // `run` follows the start job, so a boot that fails is heard of.
+            b.run(
                 "device.start",
                 json!({ "device": device }),
-                report(&ctx.app.as_weak(), ""),
+                |_| {},
+                move |r| {
+                    if let Err(e) = r {
+                        let _ = slint::invoke_from_event_loop(move || start_failed(device, e));
+                    }
+                },
             );
         }
         render(ctx);
         return;
     }
     run_set(ctx, &b, device);
+}
+
+/// Stopped, hibernated and crashed devices can all be started.
+fn needs_start(status: &DeviceStatus) -> bool {
+    !status.is_active()
+}
+
+/// The device the sheet was waiting for didn't start: say why, instead of
+/// waiting for a boot that won't come.
+fn start_failed(device: Uuid, e: JidrError) {
+    let Some(ctx) = crate::app::ctx() else { return };
+    let waiting = SHEET.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.device != Some(device) {
+            return false;
+        }
+        if let Some(Outcome::NotStarted { detail }) = &mut s.outcome {
+            // `sync` saw the device stop first; the job knows why.
+            detail.clone_from(&e.message);
+            return true;
+        }
+        if !s.pending {
+            return false;
+        }
+        s.pending = false;
+        s.log.push(entry("e", &short_error(&e)));
+        s.outcome = Some(Outcome::NotStarted {
+            detail: e.message.clone(),
+        });
+        true
+    });
+    if !waiting {
+        // The sheet moved on to another device: nothing else says it.
+        toast(&ctx.app.as_weak(), e.message);
+        return;
+    }
+    if !ctx.app.global::<RootUi>().get_open() {
+        toast(&ctx.app.as_weak(), e.message);
+    }
+    render(&ctx);
 }
 
 fn run_set(ctx: &Rc<Ctx>, b: &Bridge, device: Uuid) {
@@ -307,6 +358,8 @@ fn finished(device: Uuid, r: JidrResult<Value>) {
     });
     let open = ctx.app.global::<RootUi>().get_open();
     match &outcome {
+        // Only `start_failed` makes it: no root job ran.
+        Outcome::NotStarted { .. } => {}
         Outcome::Rooted { magisk, .. } => {
             FAILED.with(|f| f.borrow_mut().remove(&device));
             if !open {
@@ -353,8 +406,12 @@ fn short_error(e: &JidrError) -> String {
 }
 
 /// The failure explanation when the error says more than the step does:
-/// a boot timeout names how long Jidr waited.
+/// a boot timeout names how long Jidr waited, and a refusal says what to do
+/// (the step's own text would blame the connection).
 fn detail(name: &str, e: &JidrError) -> String {
+    if e.code == ErrorCode::Usage {
+        return e.message.clone();
+    }
     if e.code == ErrorCode::BootTimeout {
         let waited = e
             .message
@@ -473,6 +530,29 @@ fn sheet_vm(s: &Sheet, info: Option<&DeviceInfo>, now: Instant) -> SheetVm {
             };
             vm.grant_left = format!("{} s", 60u64.saturating_sub(since(s.grant_since)));
             vm.steps = rows(s.step, None, &steps::clock(since(s.step_started)));
+        }
+        Some(Outcome::NotStarted { detail }) => {
+            vm.state = RootSheetState::Failed;
+            vm.reason = tr!("the device didn't start");
+            vm.detail = detail.clone();
+            vm.steps = vec![
+                step(
+                    RootStep::FirstBoot,
+                    RootStepState::Failed,
+                    String::new(),
+                    String::new(),
+                ),
+                step(
+                    RootStep::All,
+                    RootStepState::Skipped,
+                    String::new(),
+                    String::new(),
+                ),
+            ];
+            vm.log = steps::log_tail(&s.log, 4)
+                .into_iter()
+                .map(log_line)
+                .collect();
         }
         Some(Outcome::Rooted { secs, magisk, uid }) => {
             vm.state = RootSheetState::Success;
@@ -649,8 +729,21 @@ fn sheet_action(ctx: &Rc<Ctx>, action: &str) {
         }
         "save-snapshot" => {
             ui.set_open(false);
-            if let Some(i) = device_index(ctx, device) {
-                ctx.app.set_selected(i);
+            // The save sheet saves the selected device: select this one (its
+            // tab, if a tab is in front, so the two stay the same device).
+            let (key, in_tab) = {
+                let st = ctx.state.borrow();
+                let Some(host) = st.host_of(device) else {
+                    return;
+                };
+                ((host, device), st.active.is_some())
+            };
+            if in_tab {
+                crate::launcher::open_tab(ctx, key);
+            } else {
+                ctx.state.borrow_mut().selected = Some(key);
+                ctx.rerender();
+                crate::snapshots::load(ctx);
             }
             ctx.app.invoke_snapshot_save_request();
         }
@@ -692,7 +785,7 @@ fn tools_action(ctx: &Rc<Ctx>, action: &str, value: &str) {
                             Err(e) => e.message,
                         },
                     );
-                    // Show the stored flag again (it stays put on an error).
+                    // Show the stored flag (unchanged on an error).
                     let _ = slint::invoke_from_event_loop(|| {
                         if let Some(c) = crate::app::ctx() {
                             sync(&c);
@@ -723,10 +816,19 @@ pub fn sync(ctx: &Rc<Ctx>) {
         s.device.filter(|_| s.pending && s.outcome.is_none())
     });
     if let Some(device) = pending {
-        let running = ctx
-            .info(device)
-            .is_some_and(|i| matches!(i.device.status, DeviceStatus::Running));
-        if running && let Some(b) = ctx.bridge_of(device) {
+        let info = ctx.info(device);
+        let status = info.as_ref().map(|i| &i.device.status);
+        let running = matches!(status, Some(DeviceStatus::Running));
+        let up = status.is_some_and(DeviceStatus::is_active);
+        let was_up = SHEET.with(|s| std::mem::replace(&mut s.borrow_mut().was_up, up));
+        if was_up && !up {
+            // Someone else's start, or a stop: no job here to tell.
+            let why = match status {
+                Some(DeviceStatus::Crashed { reason, .. }) => reason.clone(),
+                _ => tr!("The device stopped before root setup could begin."),
+            };
+            start_failed(device, JidrError::unexpected(why));
+        } else if running && let Some(b) = ctx.bridge_of(device) {
             SHEET.with(|s| s.borrow_mut().pending = false);
             run_set(ctx, &b, device);
         } else if ctx.app.global::<RootUi>().get_open() {
@@ -819,6 +921,8 @@ pub fn tools_vm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AppWindow;
+    use crate::bridge::HostKey;
     use crate::fixtures;
 
     fn pixel() -> DeviceInfo {
@@ -919,6 +1023,136 @@ mod tests {
             sheet_vm(&s, Some(&info), now).state,
             RootSheetState::Unverified
         );
+    }
+
+    /// Regression: the sheet started only a stopped device, and a start
+    /// that failed left it waiting for Android forever.
+    #[test]
+    fn a_failed_start_is_shown_in_the_waiting_sheet() {
+        for status in [
+            DeviceStatus::Stopped,
+            DeviceStatus::Hibernated,
+            DeviceStatus::Crashed {
+                reason: "gone".into(),
+                log: None,
+            },
+        ] {
+            assert!(needs_start(&status), "{status:?}");
+        }
+        assert!(!needs_start(&DeviceStatus::Booting));
+
+        crate::offscreen::init().unwrap();
+        crate::i18n::set(crate::i18n::Lang::En);
+        let tmp = tempfile::tempdir().unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        let _ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        let device = Uuid::from_u128(7);
+        SHEET.with(|s| {
+            *s.borrow_mut() = Sheet {
+                device: Some(device),
+                pending: true,
+                ..Sheet::default()
+            };
+        });
+        app.global::<RootUi>().set_open(true);
+        start_failed(device, JidrError::unexpected("the emulator exited"));
+        let ui = app.global::<RootUi>();
+        assert_eq!(ui.get_state(), RootSheetState::Failed);
+        assert_eq!(ui.get_detail(), "the emulator exited");
+        assert!(SHEET.with(|s| !s.borrow().pending));
+    }
+
+    /// Regression: with the device already booting, no job here followed its
+    /// start, and a boot that failed left the sheet waiting forever.
+    #[test]
+    fn a_boot_someone_else_started_ends_the_wait_too() {
+        crate::offscreen::init().unwrap();
+        crate::i18n::set(crate::i18n::Lang::En);
+        let tmp = tempfile::tempdir().unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        let mut info = fixtures::device_infos().remove(2);
+        assert!(play_store(&info));
+        let device = info.device.id;
+        let mut is = |status: DeviceStatus| {
+            info.device.status = status;
+            let data = crate::bridge::Data {
+                devices: vec![info.clone()],
+                ..Default::default()
+            };
+            let mut st = ctx.state.borrow_mut();
+            st.data.insert(crate::bridge::HostKey::Local, data);
+            drop(st);
+            sync(&ctx);
+        };
+        is(DeviceStatus::Booting);
+        full_root(&ctx, device);
+        let ui = app.global::<RootUi>();
+        is(DeviceStatus::Booting);
+        assert_eq!(ui.get_state(), RootSheetState::Waiting);
+        is(DeviceStatus::Crashed {
+            reason: "out of memory".into(),
+            log: None,
+        });
+        assert_eq!(ui.get_state(), RootSheetState::Failed);
+        assert_eq!(ui.get_detail(), "out of memory");
+        // The start's own job, if there is one, may know more.
+        start_failed(device, JidrError::unexpected("the GPU failed"));
+        assert_eq!(ui.get_detail(), "the GPU failed");
+    }
+
+    /// Regression: the sheet's "Save snapshot…" only moved the window's
+    /// highlight, so the save sheet saved the Library's selection.
+    #[test]
+    fn save_snapshot_saves_the_sheets_device() {
+        crate::offscreen::init().unwrap();
+        crate::i18n::set(crate::i18n::Lang::En);
+        let tmp = tempfile::tempdir().unwrap();
+        let app = AppWindow::new().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        crate::snapshots::wire(&ctx);
+        let mut devices = crate::fixtures::device_infos();
+        devices.truncate(2);
+        for d in &mut devices {
+            d.device.status = jidr_core::DeviceStatus::Running;
+        }
+        let (a, b) = (devices[0].device.id, devices[1].device.id);
+        {
+            let mut st = ctx.state.borrow_mut();
+            st.data.insert(
+                HostKey::Local,
+                crate::bridge::Data {
+                    devices,
+                    ..Default::default()
+                },
+            );
+            st.selected = Some((HostKey::Local, a));
+        }
+        SHEET.with(|s| s.borrow_mut().device = Some(b));
+        sheet_action(&ctx, "save-snapshot");
+        assert!(app.get_save_open());
+        assert_eq!(ctx.state.borrow().selected, Some((HostKey::Local, b)));
+    }
+
+    /// Regression: a chosen Magisk APK that left the download cache was shown
+    /// as a failed download, with the advice to check the connection.
+    #[test]
+    fn a_refused_setup_shows_the_daemons_reason() {
+        let info = pixel();
+        let e = JidrError::usage("the Magisk 28.1 APK isn't in the download cache any more");
+        let s = Sheet {
+            device: Some(info.device.id),
+            outcome: Some(Outcome::Failed {
+                failure: steps::failure(&e, steps::DOWNLOAD),
+                secs: 0,
+                detail: detail("Pixel", &e),
+            }),
+            ..Sheet::default()
+        };
+        let vm = sheet_vm(&s, Some(&info), Instant::now());
+        assert_eq!(vm.state, RootSheetState::Failed);
+        assert_eq!(vm.reason, "setup couldn't start");
+        assert_eq!(vm.detail, e.message);
     }
 
     #[test]

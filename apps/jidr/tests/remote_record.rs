@@ -1,7 +1,7 @@
 //! Commands that move files or follow a job on a remote host, also through a
 //! dropped ssh connection (#170): `phone record`, `audio inject`, `device
 //! start --timeout`, `gps route`, `screenshot` and `root module install`
-//! (#168). The laptop's `jidr` reaches a `TestDaemon` over a fake `ssh`
+//! (#168), and `logcat -f`. The laptop's `jidr` reaches a `TestDaemon` over a fake `ssh`
 //! that dies when a test creates its stop file.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
@@ -109,6 +109,10 @@ impl CommandProvider for FakeDevice {
             "gps.route" => {
                 let p: gps::RouteParams = parse_params(params)?;
                 let track = read(&p.path)?;
+                // Still reading a long track, until a stop has come too early.
+                while self.dir.join("route.slow").exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
                 ctx.report(None, "Playing");
                 let stop = self.dir.join("route.stop");
                 while !stop.exists() && !self.dir.join("route.done").exists() {
@@ -123,6 +127,10 @@ impl CommandProvider for FakeDevice {
             }
             "gps.route_stop" => {
                 let _: DeviceParams = parse_params(params)?;
+                // Too early: there is no route to stop yet.
+                if std::fs::remove_file(self.dir.join("route.slow")).is_ok() {
+                    return Ok(json!({ "stopped": false }));
+                }
                 std::fs::write(self.dir.join("route.stop"), b"").unwrap();
                 Ok(json!({ "stopped": true }))
             }
@@ -149,6 +157,9 @@ impl CommandProvider for FakeDevice {
 /// until `rec.stop` exists, which `pkill` creates.
 fn adb(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
     match (call.arg(0), call.arg(1)) {
+        ("devices", _) if dir.join("unplugged").exists() => {
+            reply.out("List of devices attached\n\n");
+        }
         ("devices", _) => reply.out(format!(
             "List of devices attached\n{PHONE} device usb:1-1 model:Pixel_8 transport_id:3\n\n"
         )),
@@ -161,6 +172,13 @@ fn adb(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
         }
         ("shell", "pkill -2 screenrecord") => {
             std::fs::write(dir.join("rec.stop"), b"").unwrap();
+        }
+        // Each follow logs its arguments, then runs until its reader is gone.
+        ("logcat", _) => {
+            let args = call.args.join(" ");
+            let (_, args) = args.split_once("logcat ").unwrap();
+            reply.out(format!("follow {args}\n"));
+            reply.wait(WITHIN);
         }
         ("pull", _) => std::fs::write(call.arg(2), b"fake mp4\n").unwrap(),
         _ => {}
@@ -185,6 +203,7 @@ impl Drop for Rig {
         let _ = std::fs::write(self.path("rec.stop"), b"");
         let _ = std::fs::write(self.path("audio.done"), b"");
         let _ = std::fs::write(self.path("route.done"), b"");
+        let _ = std::fs::remove_file(self.path("route.slow"));
         if let Some(d) = self.server.take() {
             self.rt.block_on(d.stop());
         }
@@ -196,6 +215,31 @@ fn wait_for(what: &str, check: impl Fn() -> bool) {
     while !check() {
         assert!(Instant::now() < deadline, "{what} after {WITHIN:?}");
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A stand-in for `media.record`, which needs an emulator: it writes the
+/// recording at once.
+struct FakeMovie;
+
+#[async_trait::async_trait]
+impl CommandProvider for FakeMovie {
+    fn name(&self) -> &str {
+        "movie"
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        vec![
+            CommandSpec::new::<Value>("media.record", "Records")
+                .long_running()
+                .path_out("path"),
+        ]
+    }
+
+    async fn call(&self, _: &CallCtx, _: &str, params: Value) -> JidrResult<Value> {
+        let path = params["path"].as_str().unwrap_or_default();
+        std::fs::write(path, "new mp4").map_err(|e| JidrError::usage(e.to_string()))?;
+        Ok(json!({ "path": path, "seconds": 1.0 }))
     }
 }
 
@@ -211,7 +255,7 @@ fn rig() -> Rig {
     let server = rt
         .block_on(TestDaemon::start_with_providers(
             tmp.path(),
-            vec![Arc::new(audio), Arc::new(device)],
+            vec![Arc::new(audio), Arc::new(device), Arc::new(FakeMovie)],
         ))
         .unwrap();
     let dir = tmp.path().to_owned();
@@ -349,6 +393,18 @@ impl Running {
         }
     }
 
+    /// Its stdout, line by line as it comes.
+    fn stdout_lines(&mut self) -> mpsc::Receiver<String> {
+        let stdout = self.child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        lines
+    }
+
     /// Ctrl-C at a terminal: the whole process group gets it, `ssh` too.
     fn interrupt(&self) {
         let group = format!("-{}", self.child.id());
@@ -388,6 +444,21 @@ impl Drop for Running {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// As on this machine, `record -o` doesn't replace an existing file.
+#[test]
+fn a_recording_on_a_host_does_not_overwrite_a_local_file() {
+    let rig = rig();
+    let local = rig.path("demo.mp4");
+    std::fs::write(&local, "old").unwrap();
+    let running = rig.spawn(&["--json", "record", "Pixel", "-o", local.to_str().unwrap()]);
+
+    let (code, v) = running.end_json();
+    assert_eq!(code, Some(2), "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.ends_with("demo.mp4 already exists"), "{message}");
+    assert_eq!(std::fs::read(&local).unwrap(), b"old");
 }
 
 #[test]
@@ -657,6 +728,43 @@ fn ctrl_c_stops_the_route_on_the_host() {
     assert_eq!(rig.left_on_server(), Vec::<PathBuf>::new());
 }
 
+/// Regression: `jidr shell` took the Ctrl-C and left the route playing.
+#[test]
+fn ctrl_c_in_jidr_shell_stops_the_route_too() {
+    let rig = rig();
+    let kml = rig.path("run.kml");
+    std::fs::write(&kml, "<kml/>").unwrap();
+    let script = rig.path("route.jidr");
+    let line = format!("gps route mini/Pixel '{}' --loop\n", kml.display());
+    std::fs::write(&script, line).unwrap();
+    let running = rig.spawn(&["shell", script.to_str().unwrap()]);
+    running.says("gps.route Playing");
+
+    running.interrupt();
+
+    let (code, stdout) = running.end();
+    assert_eq!(code, Some(0), "{stdout}");
+    assert_eq!(stdout.trim(), "The route stopped at 4.1 of 10.8 km.");
+}
+
+/// A Ctrl-C right after the start comes before the route can be stopped: it
+/// is stopped as soon as it can be.
+#[test]
+fn ctrl_c_stops_a_route_that_is_still_being_read() {
+    let rig = rig();
+    let kml = rig.path("run.kml");
+    std::fs::write(&kml, "<kml/>").unwrap();
+    std::fs::write(rig.path("route.slow"), b"").unwrap();
+    let running = rig.spawn(&["gps", "route", "Pixel", kml.to_str().unwrap(), "--loop"]);
+    running.says("Playing the route on Pixel");
+
+    running.interrupt();
+
+    let (code, stdout) = running.end();
+    assert_eq!(code, Some(0), "{stdout}");
+    assert_eq!(stdout.trim(), "The route stopped at 4.1 of 10.8 km.");
+}
+
 #[test]
 fn a_route_without_waiting_prints_its_job() {
     let rig = rig();
@@ -668,4 +776,50 @@ fn a_route_without_waiting_prints_its_job() {
         text.starts_with("Route job ") && text.contains("`jidr gps stop Pixel`"),
         "{text}"
     );
+}
+
+/// Regression: after a dropped connection `logcat -f` ran on and never printed
+/// another line, because the follow had ended with the old connection.
+#[test]
+fn a_followed_log_goes_on_after_a_dropped_connection() {
+    let rig = rig();
+    let mut running = rig.spawn(&["phone", "logcat", PHONE, "-f", "-n", "5"]);
+    let lines = running.stdout_lines();
+    assert_eq!(
+        lines.recv_timeout(WITHIN).as_deref(),
+        Ok("follow -v threadtime -T 5")
+    );
+
+    // Twice: every reconnect needs it.
+    for _ in 0..2 {
+        rig.drop_link();
+        // Only the last line again, not the five or the whole buffer.
+        assert_eq!(
+            lines.recv_timeout(WITHIN).as_deref(),
+            Ok("follow -v threadtime -T 1")
+        );
+        running.says("may be missing");
+    }
+
+    running.interrupt();
+    let status = running.child.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+}
+
+/// The phone is unplugged while the host is away: an error, not silence.
+#[test]
+fn a_followed_log_ends_when_the_phone_is_gone_after_a_reconnect() {
+    let rig = rig();
+    let mut running = rig.spawn(&["--json", "phone", "logcat", PHONE, "-f"]);
+    let lines = running.stdout_lines();
+    lines.recv_timeout(WITHIN).unwrap();
+
+    std::fs::write(rig.path("unplugged"), b"").unwrap();
+    rig.drop_link();
+
+    let last = lines.recv_timeout(WITHIN).unwrap();
+    let v: Value = serde_json::from_str(&last).unwrap();
+    assert_eq!(v["error"]["code"], "not_found", "{v}");
+    let status = running.child.wait().unwrap();
+    assert_eq!(status.code(), Some(3));
 }

@@ -8,6 +8,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[derive(Debug, Parser)]
 #[command(
     name = "jidr",
+    // Usage lines say `jidr` on Windows too, not `jidr.exe`.
+    bin_name = "jidr",
     version,
     about = "Android emulators with one-click root, for people, CI and AI agents",
     after_help = "Exit codes: 0 ok · 1 unexpected · 2 usage · 3 not found · 4 busy · 5 boot timeout · 6 sdk · 7 root failed · 8 daemon stale · 9 resource exhausted"
@@ -1637,6 +1639,41 @@ pub enum JobsCmd {
 /// `mini/app.apk` stays a file. The matches below list every variant, so a new
 /// command has to say whether it takes a device.
 impl Cmd {
+    /// Whether Ctrl-C ends it with work of its own: a recording is saved, a
+    /// route or a controller is stopped.
+    pub fn ends_on_ctrl_c(&self) -> bool {
+        match self {
+            Cmd::Record { .. }
+            | Cmd::Phone {
+                cmd: PhoneCmd::Record { .. },
+            }
+            | Cmd::Sim {
+                cmd: SimCmd::Record { .. },
+            } => true,
+            Cmd::Gps {
+                cmd: GpsCmd::Route { no_wait, .. },
+            }
+            | Cmd::Gamepad {
+                cmd: GamepadCmd::Connect { no_wait, .. },
+            } => !no_wait,
+            _ => self.follows_log(),
+        }
+    }
+
+    /// `logcat -f`, on a device or a phone.
+    pub fn follows_log(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Logcat {
+                follow: true,
+                clear: false,
+                ..
+            } | Cmd::Phone {
+                cmd: PhoneCmd::Logcat { follow: true, .. },
+            }
+        )
+    }
+
     /// The command's single device argument (device, phone or simulator), if it has one.
     pub fn device_mut(&mut self) -> Option<&mut String> {
         match self {
@@ -1908,6 +1945,14 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    /// Regression: on Windows the usage line said `jidr.exe`, but `jidr` for
+    /// the same line in `jidr shell`.
+    #[test]
+    fn usage_lines_name_jidr_whatever_the_binary_is_called() {
+        let e = Cli::try_parse_from(["C:/Jidr/jidr.exe", "jobs", "wait"]).unwrap_err();
+        assert!(e.to_string().contains("Usage: jidr jobs wait"), "{e}");
     }
 
     #[test]

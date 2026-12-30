@@ -63,7 +63,19 @@ A patched ramdisk records the pristine SHA-256, the Magisk version and APK,
 and the build props it was built from. When the image or the version changes
 (an image update, or a newer pinned Magisk), the next `root.set magisk` (or the
 boot hook) rebuilds the patched copy from the pristine image; a props change
-rebuilds it at once. Patches never stack.
+rebuilds it at once. Patches never stack. The boot hook moves a device to a
+newer pinned Magisk only when it was set up from an earlier pinned one: a device
+set up with `--magisk` from another APK keeps that APK.
+
+## After a data reset
+
+`jidr device reset` wipes `/data`, and with it the Magisk app, its environment
+and the `su` grants. The device stays in Full-root mode with health
+`unverified`, and `root status` says so. Run `jidr root set <device> magisk`
+again to set it up. A device set up with `--magisk` gets the same APK again; if
+that is no longer in the download cache, the command says to name it with
+`--magisk <apk>`. To switch such a device to the pinned release, run
+`jidr root set <device> none` first.
 
 ## Offline Magisk
 
@@ -74,8 +86,9 @@ jidr root set <device> magisk --magisk /path/to/Magisk-v30.7.apk
 ```
 
 The CLI adds the APK to the download cache by SHA-256 and `root.set` uses that
-cached copy (`magisk_sha256`) instead of downloading. The SHA-256 is still
-checked, so a tampered or wrong file is rejected.
+cached copy (`magisk_sha256`) instead of downloading. The SHA-256 of the cached
+copy is checked again before use. An APK of another Magisk version than the
+pinned one is used as given.
 
 ## Auto-grant all (D22)
 
@@ -92,7 +105,8 @@ Magisk's superuser *automatic response* (`su_auto_response`: `2` = grant,
 `0` = prompt) over `adb root`, reading the value back to confirm it. On a
 stopped device it stores the flag and applies it on the next boot. Leaving Full
 root resets the flag to off. The flag is off by default; Play Integrity is
-unaffected.
+unaffected. Play Store images don't allow `adb root`, so turning it on there is
+refused with `usage`.
 
 ## Build props (Phase 9f)
 

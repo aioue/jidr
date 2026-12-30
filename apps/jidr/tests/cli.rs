@@ -5,6 +5,107 @@ mod common;
 
 use common::Env;
 
+const LOG_LINES: usize = 20_000;
+
+/// A running `jidr logcat -f` on a device that logs `line 1` to `line 20000`
+/// at once. It has printed the first line, and then nobody read until the pipe
+/// was full. Killed when dropped, and after a minute, so no read hangs.
+struct LongLog {
+    child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+    _done: std::sync::mpsc::Sender<()>,
+}
+
+impl LongLog {
+    fn follow(e: &Env) -> Self {
+        e.ok(&["device", "create", "P", "--image", "35"]);
+        e.ok(&["device", "start", "P"]);
+        jidr_testkit::install_fake_fn(&e.studio().join("platform-tools"), "adb", |call, reply| {
+            if call.arg(0) == "logcat" {
+                let text: String = (1..=LOG_LINES).map(|n| format!("line {n}\n")).collect();
+                reply.out(text);
+                reply.wait(std::time::Duration::from_secs(60));
+            }
+            0
+        })
+        .unwrap();
+        let mut child = e.spawn(&["logcat", "P", "-f"]);
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+        let (_done, dropped) = std::sync::mpsc::channel::<()>();
+        let late = child.clone();
+        std::thread::spawn(move || {
+            let minute = std::time::Duration::from_secs(60);
+            if dropped.recv_timeout(minute) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let _ = late.lock().unwrap().kill();
+            }
+        });
+        let mut log = Self {
+            child,
+            stdout,
+            _done,
+        };
+        // A printed line says that Ctrl-C is handled from here on.
+        assert_eq!(log.line().as_deref(), Some("line 1"));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        log
+    }
+
+    fn line(&mut self) -> Option<String> {
+        use std::io::BufRead;
+        let mut line = String::new();
+        let n = self.stdout.read_line(&mut line).unwrap();
+        (n > 0).then(|| line.trim_end().to_string())
+    }
+
+    /// Reads on until the last line or the end, checking that none is missing;
+    /// the number of the last one.
+    fn read(&mut self) -> usize {
+        let mut seen = 1;
+        while seen < LOG_LINES {
+            let Some(line) = self.line() else { break };
+            seen += 1;
+            assert_eq!(line, format!("line {seen}"));
+        }
+        seen
+    }
+}
+
+impl Drop for LongLog {
+    fn drop(&mut self) {
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Regression: `logcat -f` dropped lines while its reader was slow.
+#[test]
+fn logcat_follow_loses_no_line_to_a_slow_reader() {
+    let e = Env::new();
+    assert_eq!(LongLog::follow(&e).read(), LOG_LINES);
+}
+
+/// Regression: a Ctrl-C was missed while lines were waiting to be printed.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_logcat_follow_with_lines_still_waiting() {
+    let e = Env::new();
+    let mut log = LongLog::follow(&e);
+    let pid = log.child.lock().unwrap().id().to_string();
+    let int = std::process::Command::new("kill")
+        .args(["-s", "INT", &pid])
+        .status()
+        .unwrap();
+    assert!(int.success());
+    // Nothing reads yet, so the signal is there before the next line is.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let seen = log.read();
+    assert!(seen < LOG_LINES, "it printed every line after Ctrl-C");
+    let status = log.child.lock().unwrap().wait().unwrap();
+    assert!(status.success(), "{status}");
+}
+
 /// Regression: `-n` was dropped with `-f`, on a device and on a phone.
 #[test]
 fn logcat_follow_passes_the_number_of_lines() {
@@ -43,6 +144,43 @@ fn logcat_follow_passes_the_number_of_lines() {
             "{args:?}: {line}"
         );
     }
+}
+
+/// Regression: `logcat -f` hung for good when adb's logcat ended. adb exits 0
+/// there on a phone with Android 6 or older.
+#[test]
+fn logcat_follow_ends_when_the_device_goes() {
+    let e = Env::new();
+    e.ok(&["device", "create", "P", "--image", "35"]);
+    e.ok(&["device", "start", "P"]);
+    for (exit, stderr, says) in [
+        (1, "gone\n", "the log of P ended: gone"),
+        (0, "", "the log of P ended: the device stopped"),
+    ] {
+        jidr_testkit::set_rules(
+            &e.studio().join("platform-tools/adb"),
+            &serde_json::json!([
+                { "args": ["logcat"], "skip_serial": true, "stdout": "I/fake: hello\n", "stderr": stderr, "exit": exit }
+            ]),
+        )
+        .unwrap();
+        let o = e.jidr(&["logcat", "P", "-f"]);
+        assert_eq!(o.status.code(), Some(1), "{o:?}");
+        assert_eq!(o.stdout, b"I/fake: hello\n");
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(stderr.contains(says), "{stderr}");
+    }
+}
+
+/// Regression: `logcat -f` hung for good when the daemon went away.
+#[test]
+fn logcat_follow_ends_with_the_daemon() {
+    let mut e = Env::new();
+    let mut log = LongLog::follow(&e);
+    e.stop_daemon();
+    log.read();
+    let status = log.child.lock().unwrap().wait().unwrap();
+    assert_eq!(status.code(), Some(1), "{status}");
 }
 
 #[test]
@@ -321,4 +459,69 @@ fn all_leaves_out_bases_and_leased_clones() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("Base (a base)"), "{err}");
     assert!(err.contains("(a leased clone)"), "{err}");
+}
+
+#[test]
+fn a_closed_stdout_ends_quietly() {
+    let e = Env::new();
+    e.ok(&["device", "create", "P", "--image", "35"]);
+    e.ok(&["device", "start", "P"]);
+    for (args, code) in [
+        (&["logcat", "P", "-n", "5"][..], 0),
+        (&["--json", "device", "list"], 0),
+        // A follow loop ends at its first line.
+        (&["logcat", "P", "--follow"], 0),
+        (&["--json", "logcat", "P", "--follow"], 0),
+        (&["completions", "bash"], 0),
+        (&["--help"], 0),
+        // A failure keeps its exit code.
+        (&["--json", "device", "start", "nope"], 3),
+        (&["--json", "jobs", "wait"], 2),
+    ] {
+        let o = e.jidr_closed_stdout(args);
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(code), "{args:?}: {stderr}");
+        assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
+    }
+    // `2>&1 | head`: messages go nowhere either. A panic would be exit 101.
+    for (args, code) in [
+        (&["device", "hibernate", "P"][..], 0),
+        (&["device", "start", "nope"], 3),
+    ] {
+        let o = e.jidr_closed(args, true);
+        assert_eq!(o.status.code(), Some(code), "{args:?}");
+    }
+}
+
+#[test]
+fn a_usage_error_with_json_is_a_json_document() {
+    let e = Env::new();
+    let err = e.fail(&["jobs", "wait"], 2);
+    assert_eq!(err["code"], "usage", "{err}");
+    assert!(err["message"].as_str().unwrap().contains("<JOB>"), "{err}");
+    // `--json` after the subcommand counts too.
+    let o = e.jidr(&["device", "list", "--nope", "--json"]);
+    assert_eq!(o.status.code(), Some(2));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["ok"], false, "{v}");
+    // Without it, and behind `--`, clap's own message on stderr.
+    for args in [
+        &["jobs", "wait"][..],
+        &["jobs", "wait", "--", "a", "--json"],
+    ] {
+        let o = e.jidr(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(o.stdout.is_empty(), "{args:?}: {o:?}");
+    }
+    // Help and the version stay text.
+    for flag in ["--help", "--version"] {
+        let o = e.jidr(&["--json", flag]);
+        assert_eq!(o.status.code(), Some(0), "{flag}");
+        assert!(!o.stdout.starts_with(b"{"), "{flag}");
+    }
+    // A `jidr shell` line answers the same way.
+    let o = e.jidr_stdin(&["--json", "shell"], "jobs wait\n");
+    assert_eq!(o.status.code(), Some(2));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["error"], err);
 }

@@ -175,7 +175,7 @@ msgstr "حُفظ ⁨{}⁩ كقاعدة"
 msgid "{}'s state was not saved; the next start is a cold boot"
 msgstr "لم تُحفظ حالة ⁨{}⁩؛ التشغيل التالي إقلاع بارد"
 
-#: src/launcher/mod.rs src/simulators.rs
+#: src/launcher/mod.rs src/phones.rs src/simulators.rs
 msgid "Saved {}"
 msgstr "حُفظ ⁨{}⁩"
 
@@ -472,6 +472,50 @@ msgstr "يُحذف عند انتهاء جلسة الوكيل."
 msgid "From Xcode's simulators: Jidr won't delete it."
 msgstr "من محاكيات Xcode: لن يحذفه جذر."
 
+#: src/model.rs src/settings/mod.rs ui/settings.slint
+msgid "Ready"
+msgstr "جاهز"
+
+#: src/model.rs
+msgid "Unauthorized"
+msgstr "غير مصرّح"
+
+#: src/model.rs
+msgid "Offline"
+msgstr "غير متصل"
+
+#: src/model.rs
+msgid "No USB permission"
+msgstr "لا يوجد إذن USB"
+
+#: src/model.rs ui/phones.slint
+msgid "Connecting"
+msgstr "جارٍ الاتصال"
+
+#: src/model.rs
+msgid "Recovery or bootloader"
+msgstr "وضع الاسترداد أو محمّل الإقلاع"
+
+#: src/model.rs
+msgid "{}% · charging"
+msgstr "⁨{}⁩٪ · قيد الشحن"
+
+#: src/model.rs
+msgid "Ready · {}%"
+msgstr "جاهز · ⁨{}⁩٪"
+
+#: src/model.rs
+msgid "Allow USB debugging on the phone"
+msgstr "اسمح بتصحيح أخطاء USB على الهاتف"
+
+#: src/model.rs
+msgid "Offline · replug it"
+msgstr "غير متصل · أعد توصيله"
+
+#: src/model.rs
+msgid "USB debugging connection"
+msgstr "اتصال تصحيح أخطاء USB"
+
 #: src/model.rs src/root/root.slint src/wizard/mod.rs
 msgid "Done"
 msgstr "تم"
@@ -657,6 +701,62 @@ msgid "Appearance"
 msgstr "المظهر"
 
 #: src/phones.rs
+msgid "Live screen over adb · {} frames/s"
+msgstr "شاشة مباشرة عبر adb · ⁨{}⁩ إطارًا/ث"
+
+#: src/phones.rs src/simulators.rs
+msgid "No screen: {}"
+msgstr "لا شاشة: ⁨{}⁩"
+
+#: src/phones.rs
+msgid "Saved the screenshot"
+msgstr "حُفظت لقطة الشاشة"
+
+#: src/phones.rs
+msgid "Choose an APK to install"
+msgstr "اختر ملف APK لتثبيته"
+
+#: src/phones.rs
+msgid "Choose a file to copy to the phone's Download folder"
+msgstr "اختر ملفًا لنسخه إلى مجلد Download في الهاتف"
+
+#: src/phones.rs
+msgid "Reboot {}?"
+msgstr "إعادة تشغيل ⁨{}⁩؟"
+
+#: src/phones.rs
+msgid "The phone restarts. Unsaved work in its apps is lost, and it shows up again once Android has booted."
+msgstr "سيُعاد تشغيل الهاتف. سيضيع العمل غير المحفوظ في تطبيقاته، وسيظهر من جديد بعد إقلاع Android."
+
+#: src/phones.rs src/root/root.slint
+msgid "Reboot"
+msgstr "إعادة التشغيل"
+
+#: src/phones.rs
+msgid "Rebooting {}"
+msgstr "جارٍ إعادة تشغيل ⁨{}⁩"
+
+#: src/phones.rs
+msgid "Saving the recording…"
+msgstr "جارٍ حفظ التسجيل…"
+
+#: src/phones.rs
+msgid "Saved the recording"
+msgstr "حُفظ التسجيل"
+
+#: src/phones.rs src/player/mod.rs
+msgid "Installing {}…"
+msgstr "جارٍ تثبيت ⁨{}⁩…"
+
+#: src/phones.rs
+msgid "Installed {} on {}"
+msgstr "ثُبّت ⁨{}⁩ على ⁨{}⁩"
+
+#: src/phones.rs src/player/mod.rs
+msgid "Copied {} to /sdcard/Download"
+msgstr "نُسخ ⁨{}⁩ إلى /sdcard/Download"
+
+#: src/phones.rs
 msgid "Path of the file on the phone"
 msgstr "مسار الملف على الهاتف"
 
@@ -664,13 +764,25 @@ msgstr "مسار الملف على الهاتف"
 msgid "Couldn't open a terminal; run: {}"
 msgstr "تعذّر فتح نافذة طرفية؛ شغّل: ⁨{}⁩"
 
-#: src/player/drop.rs
+#: src/phones.rs
+msgid "Save the phone's file as"
+msgstr "حفظ ملف الهاتف باسم"
+
+#: src/phones.rs src/player/drop.rs
 msgid "Release to install {}"
 msgstr "أفلِت لتثبيت ⁨{}⁩"
 
-#: src/player/drop.rs
+#: src/phones.rs src/player/drop.rs
 msgid "adb install -r on {}. Replaces the installed version and keeps its data."
 msgstr "يُنفَّذ adb install -r على ⁨{}⁩. يستبدل الإصدار المثبَّت ويحتفظ ببياناته."
+
+#: src/phones.rs src/player/drop.rs
+msgid "Release to copy {}"
+msgstr "أفلِت لنسخ ⁨{}⁩"
+
+#: src/phones.rs src/player/drop.rs
+msgid "Goes to /sdcard/Download on {}."
+msgstr "يُنسخ إلى /sdcard/Download على ⁨{}⁩."
 
 #: src/player/drop.rs
 msgid "Release to flash {}"
@@ -683,14 +795,6 @@ msgstr "تُثبَّت وحدة Magisk ويُعاد تشغيل الجهاز (ن�
 #: src/player/drop.rs
 msgid "Magisk modules need Full root, so a module is copied to Download. Recovery and image zips can't be flashed."
 msgstr "تتطلب وحدات Magisk جذرًا كاملًا، لذا تُنسخ الوحدة إلى مجلد Download. لا يمكن تثبيت ملفات zip الخاصة بالاسترداد أو بالصور."
-
-#: src/player/drop.rs
-msgid "Release to copy {}"
-msgstr "أفلِت لنسخ ⁨{}⁩"
-
-#: src/player/drop.rs
-msgid "Goes to /sdcard/Download on {}."
-msgstr "يُنسخ إلى /sdcard/Download على ⁨{}⁩."
 
 #: src/player/mod.rs
 msgid "Can't show the screen: {}"
@@ -717,20 +821,12 @@ msgid "Copied {} to Download. {}"
 msgstr "نُسخ ⁨{}⁩ إلى مجلد Download. ⁨{}⁩"
 
 #: src/player/mod.rs
-msgid "Copied {} to /sdcard/Download"
-msgstr "نُسخ ⁨{}⁩ إلى /sdcard/Download"
-
-#: src/player/mod.rs
 msgid "Installed the Magisk module {}; the device rebooted"
 msgstr "ثُبِّتت وحدة Magisk ⁨{}⁩؛ وأُعيد تشغيل الجهاز"
 
 #: src/player/mod.rs
 msgid "Copied {} to Download"
 msgstr "نُسخ ⁨{}⁩ إلى مجلد Download"
-
-#: src/player/mod.rs
-msgid "Installing {}…"
-msgstr "جارٍ تثبيت ⁨{}⁩…"
 
 #: src/player/mod.rs
 msgid "Reinstall {}?"
@@ -851,6 +947,10 @@ msgid "{} didn't finish booting after the reboot (waited {} s). Your data is int
 msgstr "لم يكتمل إقلاع ⁨{}⁩ بعد إعادة التشغيل (بعد انتظار ⁨{}⁩ ث). بياناتك سليمة وصورة الإقلاع الأصلية محفوظة، لذا يمكنك إزالة الجذر."
 
 #: src/root/mod.rs
+msgid "the device didn't start"
+msgstr "لم يبدأ تشغيل الجهاز"
+
+#: src/root/mod.rs
 msgid "Copied the root setup log"
 msgstr "نُسخ سجل إعداد الجذر"
 
@@ -861,6 +961,10 @@ msgstr "تحصل التطبيقات الآن على الجذر دون سؤال"
 #: src/root/mod.rs
 msgid "Apps ask before they get root"
 msgstr "تطلب التطبيقات الإذن قبل الحصول على الجذر"
+
+#: src/root/mod.rs
+msgid "The device stopped before root setup could begin."
+msgstr "توقّف الجهاز قبل أن يبدأ إعداد الجذر."
 
 #: src/root/mod.rs src/root/root.slint
 msgid "Root failed: {}"
@@ -962,10 +1066,6 @@ msgstr "ترقيع صورة الإقلاع"
 #: src/root/root.slint
 msgid "Rebooting"
 msgstr "جارٍ إعادة التشغيل"
-
-#: src/root/root.slint
-msgid "Reboot"
-msgstr "إعادة التشغيل"
 
 #: src/root/root.slint
 msgid "Install Magisk app · Verify"
@@ -1252,6 +1352,10 @@ msgid "su didn't answer as root"
 msgstr "لم يستجب su بصلاحيات الجذر"
 
 #: src/root/steps.rs
+msgid "setup couldn't start"
+msgstr "تعذّر بدء الإعداد"
+
+#: src/root/steps.rs
 msgid "download failed"
 msgstr "فشل التنزيل"
 
@@ -1320,10 +1424,6 @@ msgstr[5] "⁨{n}⁩ جهاز"
 #: src/settings/mod.rs ui/settings.slint
 msgid "System"
 msgstr "النظام"
-
-#: src/settings/mod.rs ui/settings.slint
-msgid "Ready"
-msgstr "جاهز"
 
 #: src/settings/mod.rs ui/app.slint ui/launcher.slint ui/shell.slint
 msgid "Not installed"
@@ -1416,10 +1516,6 @@ msgstr "فتح صفحة الإصدارات"
 #: src/simulators.rs
 msgid "Preview · {} frames/s · open it in Simulator to use it"
 msgstr "معاينة · ⁨{}⁩ إطار/ث · افتحه في Simulator لاستخدامه"
-
-#: src/simulators.rs
-msgid "No screen: {}"
-msgstr "لا شاشة: ⁨{}⁩"
 
 #: src/simulators.rs
 msgid "Couldn't open Simulator; is Xcode installed?"
@@ -2112,10 +2208,6 @@ msgid "A phone over adb: no root modes, snapshots or sensor controls."
 msgstr "هاتف عبر adb: بلا أوضاع جذر أو لقطات أو تحكم بالمستشعرات."
 
 #: ui/phones.slint
-msgid "Connecting"
-msgstr "جارٍ الاتصال"
-
-#: ui/phones.slint
 msgid "Waiting for the phone"
 msgstr "بانتظار الهاتف"
 
@@ -2439,10 +2531,6 @@ msgstr "تلتقط تسجيلات الشاشة أيضًا ما يشغّله ال
 #: ui/settings.slint ui/shell.slint
 msgid "Android SDK"
 msgstr "Android SDK"
-
-#: ui/settings.slint ui/widgets/panels.slint
-msgid "Change…"
-msgstr "تغيير…"
 
 #: ui/settings.slint
 msgid "Show in Finder"
@@ -3213,6 +3301,10 @@ msgid "Choose a file…"
 msgstr "اختيار ملف…"
 
 #: ui/widgets/panels.slint
+msgid "Change…"
+msgstr "تغيير…"
+
+#: ui/widgets/panels.slint
 msgid "Play the route"
 msgstr "تشغيل المسار"
 
@@ -3280,10 +3372,6 @@ msgstr "سينزّل جذر ما يلي بعد قبولك رخصة Google"
 #: ui/wizard.slint
 msgid "Into {}"
 msgstr "إلى ⁨{}⁩"
-
-#: ui/wizard.slint
-msgid "Use an existing SDK…"
-msgstr "استخدام SDK موجود…"
 
 #: ui/wizard.slint
 msgid "Decline"

@@ -3,7 +3,7 @@
 import { Theme } from "theme.slint";
 import { Platform } from "platform.slint";
 import { Icons } from "icons.slint";
-import { T, Role, Tone, Icon, Button, ButtonKind, Pill, Tag, TextField, Toggle, Segmented, TrafficLights, Hint, Panel, Scroll } from "components/base.slint";
+import { T, Role, Tone, Icon, Button, ButtonKind, Pill, Tag, TextField, Toggle, Segmented, TrafficLights, Hint, Panel, Scroll, TopLayer } from "components/base.slint";
 import { Select, Field, Sheet, SheetFooter, ConfirmDialog } from "forms.slint";
 import { RootModeSelector } from "../src/root/root.slint";
 import { RootChoice, UsageRow, OptionVm, HostRow, ConnState } from "types.slint";
@@ -310,7 +310,6 @@ export component SettingsWindow inherits Window {
     callback quick-boot-changed(bool);
     callback hibernate-changed(int);
     callback record-audio-changed(bool);
-    callback change-sdk();
     callback show-sdk();
     callback clear-cache();
     callback add-to-claude();
@@ -543,17 +542,10 @@ export component SettingsWindow inherits Window {
             row-height: 68px;
             TextField {
                 y: 0px;
-                width: parent.cw - 94px;
-                x: Theme.rtl ? 94px : 0px;
+                width: parent.cw;
                 text: root.sdk-path;
                 mono: true;
                 enabled: false;
-            }
-            Button {
-                y: 0px;
-                x: Theme.rtl ? 0px : parent.cw - self.width;
-                text: @tr("Change…");
-                clicked => { root.change-sdk(); }
             }
             Pill {
                 x: Theme.rtl ? parent.cw - self.width : 0px;
@@ -877,6 +869,7 @@ export component SettingsWindow inherits Window {
     // also takes the pairing token (masked, never kept).
     property <bool> pairing: root.needs-token(root.add-address);
     property <length> add-body: root.pairing ? 300px : 220px;
+    TopLayer { layer: root.remove-open ? 2 : root.add-open ? 1 : 0; }
     if root.add-open: Sheet {
         y: 0px;
         height: root.height;
@@ -901,6 +894,7 @@ export component SettingsWindow inherits Window {
                 label: @tr("Name");
                 hint: @tr("What the sidebar and the CLI call it, such as mac-mini.");
                 TextField {
+                    layer: 1;
                     text <=> root.add-name;
                     placeholder: "mac-mini";
                     mono: true;
@@ -910,6 +904,7 @@ export component SettingsWindow inherits Window {
             Field {
                 label: @tr("Address");
                 TextField {
+                    layer: 1;
                     text <=> root.add-address;
                     placeholder: "user@host  ·  ssh://user@host:22  ·  jidr://host:7444";
                     mono: true;
@@ -920,6 +915,7 @@ export component SettingsWindow inherits Window {
                 label: @tr("Pairing token");
                 hint: @tr("Run jidr server pair on the server and paste the token it prints.");
                 TextField {
+                    layer: 1;
                     text <=> root.add-token;
                     mono: true;
                     secret: true;
@@ -951,6 +947,7 @@ export component SettingsWindow inherits Window {
                 height: 30px;
                 spacing: 8px;
                 Button {
+                    layer: 1;
                     text: @tr("Cancel");
                     enabled: !root.add-busy;
                     clicked => {
@@ -959,6 +956,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
                 Button {
+                    layer: 1;
                     kind: ButtonKind.primary;
                     text: root.add-busy ? @tr("Adding…") : @tr("Add host");
                     enabled: !root.add-busy;
@@ -969,6 +967,7 @@ export component SettingsWindow inherits Window {
     }
 
     if root.remove-open: ConfirmDialog {
+        layer: 2;
         y: 0px;
         height: root.height;
         title: @tr("Remove {}?", root.remove-name);

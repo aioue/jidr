@@ -143,3 +143,55 @@ fn human_output_matches_the_cli() {
         "{text}"
     );
 }
+
+/// Regression: Ctrl-C left the daemon following the log on the shell's
+/// connection, so the next `logcat -f` printed every line twice.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_logcat_follow_and_the_shell_goes_on() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let e = Env::new();
+    e.ok(&["device", "create", "P", "--image", "35"]);
+    e.ok(&["device", "start", "P"]);
+    let (started, running) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (s, r) = (started.clone(), running.clone());
+    jidr_testkit::install_fake_fn(
+        &e.studio().join("platform-tools"),
+        "adb",
+        move |call, reply| {
+            if call.arg(0) == "logcat" {
+                r.fetch_add(1, Ordering::SeqCst);
+                s.fetch_add(1, Ordering::SeqCst);
+                reply.out("I/fake: hello\n");
+                while reply.wait(Duration::from_millis(50)) {}
+                r.fetch_sub(1, Ordering::SeqCst);
+            }
+            0
+        },
+    )
+    .unwrap();
+    let wait_for = |what: &str, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ok() {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    let script = e.home.join("follow.jidr");
+    std::fs::write(&script, "logcat P -f\nlogcat P -f\ndevice list\n").unwrap();
+    let mut shell = e.spawn_lines(&["shell", script.to_str().unwrap()]);
+    for n in 1..=2 {
+        shell.says("I/fake: hello");
+        assert_eq!(started.load(Ordering::SeqCst), n);
+        wait_for("one log followed", &|| running.load(Ordering::SeqCst) == 1);
+        shell.interrupt();
+    }
+    // Both were ended, and the script went on.
+    shell.says("P ");
+    assert!(shell.wait().success());
+    wait_for("no log followed", &|| running.load(Ordering::SeqCst) == 0);
+}

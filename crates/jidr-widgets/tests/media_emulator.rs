@@ -89,6 +89,64 @@ async fn hang_up(env: &common::Env) {
     .await;
 }
 
+type Rgb = Vec<[u8; 3]>;
+
+/// A PNG's size and its pixels.
+fn pixels(bytes: &[u8]) -> Option<((u32, u32), Rgb)> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let rgb = buf[..info.buffer_size()]
+        .chunks_exact(info.color_type.samples())
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    Some(((info.width, info.height), rgb))
+}
+
+/// `media.screenshot` shows what Android's own `screencap` shows, and not the
+/// same picture upside down: the size alone can't tell a turn to the left
+/// from one to the right. Polled for 30 s, as the screen may still animate.
+async fn shot_matches_screencap(env: &common::Env, what: &str) {
+    let path = env.tmp.path().join("turned.png");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut last = String::new();
+    while std::time::Instant::now() < deadline {
+        env.call("media.screenshot", json!({ "path": path })).await;
+        let shot = pixels(&std::fs::read(&path).unwrap()).unwrap();
+        let cap = std::process::Command::new(&env.info.adb_path)
+            .args(["-s", &env.info.adb_serial, "exec-out", "screencap", "-p"])
+            .output()
+            .unwrap();
+        last = match pixels(&cap.stdout) {
+            Some(cap) if cap.0 == shot.0 => {
+                let apart = |turned: bool| -> u64 {
+                    let n = cap.1.len();
+                    (0..n)
+                        .map(|i| {
+                            let j = if turned { n - 1 - i } else { i };
+                            (0..3)
+                                .map(|c| u64::from(shot.1[i][c].abs_diff(cap.1[j][c])))
+                                .sum::<u64>()
+                        })
+                        .sum()
+                };
+                let (same, upside_down) = (apart(false), apart(true));
+                // Well apart: Settings isn't symmetric, and the clock may tick.
+                if same * 2 < upside_down {
+                    return;
+                }
+                format!("off by {same} as it is, by {upside_down} upside down")
+            }
+            Some(cap) => format!("{:?}, screencap {:?}", shot.0, cap.0),
+            None => String::from_utf8_lossy(&cap.stderr).into_owned(),
+        };
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("{what}: the screenshot isn't what screencap shows: {last}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn media_screenshot_and_five_minute_recording() {
     let env = common::Env::boot("widgets10a").await;
@@ -123,6 +181,42 @@ async fn media_screenshot_and_five_minute_recording() {
     );
     assert_eq!(s["screen"], json!({ "width": 720, "height": 1280 }));
     assert!(s.get("path").is_none());
+
+    // A screen that Android turns while the device stays upright: the image
+    // and the space input.tap uses are both turned.
+    env.open_settings().await;
+    env.shell("settings put system accelerometer_rotation 0");
+    env.shell("settings put system user_rotation 1");
+    env.eventually_shell(
+        "the screen turned",
+        common::WINDOW_STATE,
+        common::WINDOW_LINES,
+        "user_rotation is 1",
+        |out| common::rotation_in(out) == Some(1),
+    )
+    .await;
+    let screen = env.call("input.screen", json!({})).await;
+    assert_eq!(screen, json!({ "width": 1280, "height": 720 }));
+    let s = env
+        .call("media.screenshot", json!({ "inline": true }))
+        .await;
+    assert_eq!((&s["width"], &s["height"]), (&json!(1280), &json!(720)));
+    shot_matches_screencap(&env, "a screen turned by user_rotation").await;
+    env.shell("settings put system user_rotation 0");
+    env.eventually_shell(
+        "the screen upright again",
+        common::WINDOW_STATE,
+        common::WINDOW_LINES,
+        "user_rotation is 0",
+        |out| common::rotation_in(out) == Some(0),
+    )
+    .await;
+    // The other way round: the device lies on its side and Android, with
+    // auto-rotate off, keeps the screen upright.
+    env.call("sensor.rotate", json!({ "angle": 90 })).await;
+    shot_matches_screencap(&env, "a device turned with auto-rotate off").await;
+    env.call("sensor.rotate", json!({ "angle": 0 })).await;
+    env.shell("input keyevent KEYCODE_HOME");
 
     // #28: the recorder's audio feed on a real emulator (gRPC only: any OS).
     // `streamAudio` doesn't answer until the guest plays something, and a

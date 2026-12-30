@@ -4,7 +4,7 @@
 import { Platform } from "platform.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { T, Role, Tone, Tones, Icon, Button, ButtonKind, Panel, Pill, Tag, KV, Kbd, Scroll, InfoTip, Tip } from "components/base.slint";
+import { T, Role, Tone, Tones, Icon, Button, ButtonKind, Panel, Pill, Tag, KV, Kbd, Scroll, InfoTip, Tip, PageKeys } from "components/base.slint";
 import { StatusPill, RootBadge } from "components/status.slint";
 import { DeviceVm, SnapshotVm, DevState, DevKind, RootKind, FormFactor } from "types.slint";
 
@@ -54,7 +54,7 @@ component LivePicture inherits Silhouette {
         property <string> label: root.live ? @tr("Turn off the live preview") : @tr("Show a live preview");
         accessible-role: button;
         accessible-label: self.label;
-        accessible-action-default => { root.toggled(); }
+        accessible-action-default => { if (PageKeys.top-layer == 0) { root.toggled(); } }
         // Focus ring, outside the picture (`border-focus-offset`).
         Rectangle {
             visible: scope.has-focus;
@@ -69,7 +69,11 @@ component LivePicture inherits Silhouette {
         scope := FocusScope {
             // A click leaves the keyboard with the Library.
             focus-on-click: false;
-            focus-gained => { root.focused(true); }
+            enabled: self.has-focus || PageKeys.top-layer == 0;
+            focus-gained => {
+                PageKeys.lost = false;
+                root.focused(true);
+            }
             focus-lost => { root.focused(false); }
             key-pressed(ev) => {
                 // Return stays the page's own action (Open).

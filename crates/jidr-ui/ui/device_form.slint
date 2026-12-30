@@ -50,6 +50,7 @@ export component DeviceSheet inherits Sheet {
         width: half;
         label: @tr("Name");
         TextField {
+            layer: root.layer;
             text: root.form.name;
             focused-look: true;
             edited(t) => { root.form.name = t; }
@@ -106,6 +107,7 @@ export component DeviceSheet inherits Sheet {
         text: @tr("Root mode");
     }
     RootModeSelector {
+        layer: root.layer;
         x: 20px;
         y: root-y + 21px;
         width: cw;
@@ -126,6 +128,7 @@ export component DeviceSheet inherits Sheet {
         label: @tr("RAM");
         hint: Platform.mac ? @tr("Your Mac has {}.", root.host-ram) : @tr("This computer has {}.", root.host-ram);
         TextField {
+            layer: root.layer;
             text: root.form.ram-gb;
             unit: "GB";
             mono: true;
@@ -138,6 +141,7 @@ export component DeviceSheet inherits Sheet {
         width: third;
         label: @tr("CPU cores");
         TextField {
+            layer: root.layer;
             text: root.form.cpus;
             unit: @tr("of {}", root.host-cpus);
             mono: true;
@@ -151,6 +155,7 @@ export component DeviceSheet inherits Sheet {
         label: @tr("Screen");
         hint: @tr("From the profile.");
         TextField {
+            layer: root.layer;
             text: root.form.screen;
             unit: root.form.density + " dpi";
             mono: true;
@@ -168,6 +173,7 @@ export component DeviceSheet inherits Sheet {
         text: @tr("Memory");
     }
     lean-b := Button {
+        layer: root.layer;
         x: Theme.rtl ? 20px + cw - self.width : 20px;
         y: mem-y + 21px;
         has-icon: true;
@@ -231,11 +237,13 @@ export component DeviceSheet inherits Sheet {
                 property <int> i: Theme.rtl ? 1 - j : j;
                 width: i == 0 ? cancel-b.width : ok-b.width;
                 cancel-b := Button {
+                    layer: root.layer;
                     visible: i == 0;
                     text: @tr("Cancel");
                     clicked => { root.cancel(); }
                 }
                 ok-b := Button {
+                    layer: root.layer;
                     visible: i == 1;
                     kind: ButtonKind.primary;
                     text: root.form.edit ? @tr("Save") : @tr("Create");

@@ -1408,6 +1408,317 @@ pub(crate) mod tests {
         assert_eq!(typed.as_deref(), Some("32.8954"));
     }
 
+    fn press(w: &slint::Window, key: impl Into<slint::SharedString>) {
+        let text = key.into();
+        slint::platform::update_timers_and_animations();
+        w.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        w.dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn click(w: &slint::Window, x: f32, y: f32) {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        w.dispatch_event(WindowEvent::PointerPressed { position, button });
+        w.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    /// Regression: no shared button could be reached or pressed from the
+    /// keyboard.
+    #[test]
+    fn tab_reaches_a_button_and_space_presses_it() {
+        crate::offscreen::init().unwrap();
+        let win = crate::SetupWindow::new().unwrap();
+        win.set_step(1);
+        win.show().unwrap();
+        crate::offscreen::render(win.window(), 760, 580).unwrap();
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        let (next, quit) = (fired.clone(), fired.clone());
+        win.on_next(move || next.borrow_mut().push("next"));
+        win.on_quit(move || quit.borrow_mut().push("quit"));
+        let w = win.window();
+        // A mouse click leaves the keyboard where it was: Space after it
+        // presses nothing. "Continue", at the end of the footer.
+        click(w, 700.0, 551.0);
+        press(w, " ");
+        assert_eq!(*fired.borrow(), ["next"]);
+        fired.borrow_mut().clear();
+
+        press(w, Key::Tab);
+        press(w, Key::Return);
+        assert!(fired.borrow().is_empty(), "Return isn't the button's");
+        press(w, " ");
+        assert_eq!(fired.borrow().len(), 1);
+    }
+
+    /// A focused button keeps only Space: Return and ⌘ shortcuts are still
+    /// the page's.
+    #[test]
+    fn a_focused_button_hands_the_other_keys_to_the_window() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::populated(crate::goldens::Variant::Dark).unwrap();
+        app.show().unwrap();
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        let fired = record_shortcuts(&app);
+        let opened = Rc::new(std::cell::Cell::new(0));
+        let o = opened.clone();
+        app.on_open_device(move |_| o.set(o.get() + 1));
+        let pressed = Rc::new(std::cell::Cell::new(false));
+        let p = pressed.clone();
+        app.on_stop_device(move |_| p.set(true));
+        // Tab until Space presses the selected (running) device's Stop.
+        let w = app.window();
+        for _ in 0..60 {
+            press(w, Key::Tab);
+            press(w, " ");
+            if pressed.get() {
+                break;
+            }
+        }
+        assert!(pressed.get(), "Tab reaches the page's buttons");
+        opened.set(0);
+        press_cmd(&app, "j");
+        slint::platform::update_timers_and_animations();
+        press(w, Key::Return);
+        assert_eq!(*fired.borrow(), ["panel"]);
+        assert_eq!(opened.get(), 1, "Return still opens the selected device");
+    }
+
+    /// Presses Tab and then Space until `done`; false when 60 aren't enough.
+    fn tab_until(w: &slint::Window, done: impl Fn() -> bool) -> bool {
+        (0..60).any(|_| {
+            press(w, Key::Tab);
+            press(w, " ");
+            done()
+        })
+    }
+
+    /// The running device's page, with the keyboard on its Stop button.
+    /// Counts the presses of Stop.
+    fn on_stop_button() -> (AppWindow, Rc<std::cell::Cell<u32>>) {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::populated(crate::goldens::Variant::Dark).unwrap();
+        app.show().unwrap();
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        let stops = Rc::new(std::cell::Cell::new(0));
+        let s = stops.clone();
+        app.on_stop_device(move |_| s.set(s.get() + 1));
+        assert!(tab_until(app.window(), || stops.get() > 0));
+        stops.set(0);
+        (app, stops)
+    }
+
+    /// Lets the window notice that the focused button is gone.
+    fn settle(app: &AppWindow) {
+        for _ in 0..4 {
+            crate::offscreen::render(app.window(), 1440, 900).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(110));
+            slint::platform::update_timers_and_animations();
+        }
+    }
+
+    /// Regression: Stop turns into Start when it is pressed. The focus went
+    /// with it, and no key did anything until the next Tab or click.
+    #[test]
+    fn the_window_takes_the_keys_back_from_a_button_that_is_gone() {
+        let (app, _) = on_stop_button();
+        let opened = Rc::new(std::cell::Cell::new(0));
+        let o = opened.clone();
+        app.on_open_device(move |_| o.set(o.get() + 1));
+        let w = app.window();
+        settle(&app);
+        press(w, Key::Return);
+        assert_eq!(opened.get(), 1, "the button is still there");
+        press(w, " ");
+
+        let devices = app.get_devices();
+        let i = app.get_selected() as usize;
+        let mut d = devices.row_data(i).unwrap();
+        d.state = crate::DevState::Stopped;
+        devices.set_row_data(i, d);
+        settle(&app);
+        press(w, Key::Return);
+        assert_eq!(opened.get(), 2, "Return opens the device again");
+    }
+
+    /// The palette takes the keyboard from a focused button, and keeps it.
+    #[test]
+    fn the_palette_opened_from_a_button_can_be_typed_in() {
+        let (app, stops) = on_stop_button();
+        let weak = app.as_weak();
+        app.on_open_palette(move || weak.unwrap().set_palette_open(true));
+        press_cmd(&app, "k");
+        slint::platform::update_timers_and_animations();
+        assert!(app.get_palette_open());
+        settle(&app);
+        press(app.window(), "x");
+        press(app.window(), " ");
+        assert_eq!(app.get_palette_query(), "x ");
+        assert_eq!(stops.get(), 0);
+    }
+
+    /// Regression: a button that was switched off while it had the focus was
+    /// still pressed by Space, so a request could be sent twice.
+    #[test]
+    fn space_does_not_press_a_button_that_was_switched_off() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::populated(crate::goldens::Variant::Dark).unwrap();
+        app.show().unwrap();
+        app.set_snapshots_open(true);
+        app.set_snap_can_save(true);
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        let saves = Rc::new(std::cell::Cell::new(0));
+        let s = saves.clone();
+        app.on_snapshot_save_request(move || s.set(s.get() + 1));
+        let fired = record_shortcuts(&app);
+        let w = app.window();
+        assert!(tab_until(w, || saves.get() > 0));
+        saves.set(0);
+        app.set_snap_can_save(false);
+        press(w, " ");
+        assert_eq!(saves.get(), 0);
+        press_cmd(&app, "j");
+        slint::platform::update_timers_and_animations();
+        assert_eq!(*fired.borrow(), ["panel"], "the other keys still work");
+        app.set_snap_can_save(true);
+        press(w, " ");
+        assert_eq!(saves.get(), 1, "and it kept the focus");
+    }
+
+    /// Regression: Tab and Space went on to the page behind an open sheet, so
+    /// Space could stop a device while a question was open.
+    #[test]
+    fn the_keyboard_stays_on_an_open_sheet() {
+        type Open = fn(&AppWindow, bool);
+        let sheets: [(&str, Open); 8] = [
+            ("new device", |a, v| a.set_sheet_open(v)),
+            ("save snapshot", |a, v| a.set_save_open(v)),
+            ("pull a file", |a, v| a.set_pull_open(v)),
+            ("refused restore", |a, v| a.set_refuse_open(v)),
+            ("question", |a, v| a.set_confirm_open(v)),
+            ("license", |a, v| a.set_license_open(v)),
+            ("not enough RAM", |a, v| a.set_exhausted_open(v)),
+            ("full root", |a, v| a.global::<RootUi>().set_open(v)),
+        ];
+        let (app, stops) = on_stop_button();
+        let opened = Rc::new(std::cell::Cell::new(false));
+        let o = opened.clone();
+        app.on_open_device(move |_| o.set(true));
+        // A button of the sheet was pressed: Cancel comes first in each.
+        let used = Rc::new(std::cell::Cell::new(false));
+        let u = || {
+            let u = used.clone();
+            move || u.set(true)
+        };
+        app.on_cancel_form(u());
+        app.on_exhausted_cancel(u());
+        app.on_license_cancel(u());
+        let hit = used.clone();
+        app.global::<RootUi>().on_action(move |_| hit.set(true));
+        let is_open = |name: &str| match name {
+            "save snapshot" => app.get_save_open(),
+            "pull a file" => app.get_pull_open(),
+            "refused restore" => app.get_refuse_open(),
+            "question" => app.get_confirm_open(),
+            _ => true,
+        };
+        let w = app.window();
+        for (name, open) in sheets {
+            open(&app, true);
+            crate::offscreen::render(app.window(), 1440, 900).unwrap();
+            slint::platform::update_timers_and_animations();
+            // The focus came along: Space isn't for the button behind.
+            press(w, " ");
+            used.set(false);
+            assert!(tab_until(w, || used.get() || !is_open(name)), "{name}");
+            assert_eq!(stops.get(), 0, "{name}");
+            assert!(!opened.get(), "{name}");
+            open(&app, false);
+            settle(&app);
+        }
+        assert!(tab_until(w, || stops.get() > 0), "the page works again");
+    }
+
+    /// Regression: with the New Device sheet or a question open, Return
+    /// opened the selected device behind it.
+    #[test]
+    fn return_does_not_act_behind_a_sheet() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::populated(crate::goldens::Variant::Dark).unwrap();
+        app.show().unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let o = opened.clone();
+        app.on_open_device(move |i| o.borrow_mut().push(i));
+        let ret = |app: &AppWindow| {
+            crate::offscreen::render(app.window(), 1440, 900).unwrap();
+            let text: slint::SharedString = Key::Return.into();
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        type Open = fn(&AppWindow, bool);
+        let sheets: [(&str, Open); 6] = [
+            ("new device", |a, v| a.set_sheet_open(v)),
+            ("question", |a, v| a.set_confirm_open(v)),
+            ("refused restore", |a, v| a.set_refuse_open(v)),
+            ("not enough RAM", |a, v| a.set_exhausted_open(v)),
+            ("license", |a, v| a.set_license_open(v)),
+            ("full root", |a, v| a.global::<RootUi>().set_open(v)),
+        ];
+        for (name, open) in sheets {
+            open(&app, true);
+            ret(&app);
+            assert!(opened.borrow().is_empty(), "{name}");
+            open(&app, false);
+        }
+        ret(&app);
+        assert_eq!(opened.borrow().len(), 1, "with nothing open it opens");
+    }
+
+    /// Regression: the "Save snapshot…" button and the Library showed ⌘S,
+    /// which did nothing.
+    #[test]
+    fn cmd_s_saves_a_snapshot_where_the_button_is() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::device_tab(crate::goldens::Variant::Dark, 0).unwrap();
+        app.show().unwrap();
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        let fired = record_shortcuts(&app);
+        let saves = Rc::new(std::cell::Cell::new(0));
+        let s = saves.clone();
+        app.on_snapshot_save_request(move || s.set(s.get() + 1));
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 1);
+        // ⇧⌘S stays the screenshot.
+        let shift: slint::SharedString = Key::Shift.into();
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        press_cmd(&app, "S");
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: shift });
+        assert_eq!(*fired.borrow(), ["screenshot"]);
+        assert_eq!(saves.get(), 1);
+        app.set_active_tab(-1);
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 1, "not from a device's page");
+
+        // The Snapshots page has the same button, off for a stopped device.
+        app.set_snapshots_open(true);
+        app.set_snap_can_save(true);
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 2, "from the Snapshots page");
+        app.set_snap_can_save(false);
+        press_cmd(&app, "s");
+        app.set_snap_can_save(true);
+        app.set_save_open(true);
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 2, "not when off, nor behind the dialog");
+    }
+
     #[test]
     fn cmd_shortcuts_fire_from_the_window() {
         // Regression: shortcuts checked `modifiers.meta`, which is ⌃ on macOS,

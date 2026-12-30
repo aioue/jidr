@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -160,6 +161,226 @@ async fn a_sync_mirrors_the_folder_then_each_change_until_the_device_stops() {
     assert_eq!(reason, "device_stopped");
     assert_eq!(c.ok("file.sync.list", json!({})).await, json!([]));
     assert!(!adb_log(&log).contains("node_modules"));
+    h.stop().await;
+}
+
+/// An adb that refuses a push with a source for which `refuses` is true, and
+/// logs the source names of each push: `ok a.js b.js` or `no a.js b.js`.
+fn refusing_adb(h: &Harness, refuses: impl Fn(&str) -> bool + Send + Sync + 'static) -> PathBuf {
+    let pushes = h.tmp.path().join("pushes.log");
+    let log = std::sync::Mutex::new(pushes.clone());
+    std::fs::write(&pushes, "").unwrap();
+    jidr_testkit::install_fake_fn(
+        &h.tmp.path().join("studio/platform-tools"),
+        "adb",
+        move |call, reply| {
+            if call.arg(0) != "push" {
+                reply.out("ok\n");
+                return 0;
+            }
+            let sources: Vec<String> = (1..)
+                .map(|i| call.arg(i))
+                .take_while(|a| !a.is_empty())
+                .filter_map(|a| Some(Path::new(a).file_name()?.to_str()?.to_string()))
+                .collect();
+            let sources = &sources[..sources.len() - 1];
+            let refused = sources.iter().any(|s| refuses(s));
+            let line = format!(
+                "{} {}\n",
+                if refused { "no" } else { "ok" },
+                sources.join(" ")
+            );
+            let log = log.lock().unwrap();
+            let mut log = std::fs::File::options().append(true).open(&*log).unwrap();
+            log.write_all(line.as_bytes()).unwrap();
+            if refused {
+                reply.err("adb: error: failed to copy: No space left on device\n");
+                return 1;
+            }
+            0
+        },
+    )
+    .unwrap();
+    pushes
+}
+
+/// The names of all sources that reached the device.
+fn arrived(pushes: &Path) -> Vec<String> {
+    let log = std::fs::read_to_string(pushes).unwrap();
+    log.lines()
+        .filter_map(|l| l.strip_prefix("ok "))
+        .flat_map(|l| l.split(' ').map(str::to_owned))
+        .collect()
+}
+
+async fn arrives(pushes: &Path, name: &str) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !arrived(pushes).iter().any(|a| a == name) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{name} was never sent"));
+}
+
+/// Waits for the next `file.sync.error`.
+async fn fails(sub: &mut Conn, id: &Value) -> Value {
+    wait_for(sub, |topic, d| {
+        (topic == "file.sync.error" && &d["id"] == id).then(|| d.clone())
+    })
+    .await
+}
+
+/// Waits until nothing is left to send again.
+async fn settles(c: &mut Conn) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !c.ok("file.sync.list", json!({})).await[0]["last_error"].is_null() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the sync keeps its error");
+}
+
+/// A file that fails to copy doesn't take the rest of its batch with it, is
+/// sent again until it arrives, and keeps `last_error` until then.
+#[tokio::test]
+async fn a_failed_copy_is_sent_again_and_keeps_its_error() {
+    let h = Harness::start().await;
+    let full = h.tmp.path().join("full");
+    let flag = full.clone();
+    let pushes = refusing_adb(&h, move |s| s == "a.js" && flag.exists());
+    let mut c = h.client().await;
+    let mut sub = h.client().await;
+    sub.ok("events.subscribe", json!({ "topics": ["file.sync."] }))
+        .await;
+    running_device(&mut c, "P").await;
+    let dir = h.tmp.path().join("dist");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["a.js", "b.js"] {
+        std::fs::write(dir.join(f), "1").unwrap();
+    }
+    std::fs::write(&full, "").unwrap();
+
+    let s = c
+        .ok("file.sync.start", json!({ "device": "P", "local": dir }))
+        .await;
+    let id = s["id"].clone();
+    assert!(fails(&mut sub, &id).await.get("repeated").is_none());
+    assert_eq!(arrived(&pushes), ["b.js"]);
+
+    // A later change goes through, without waiting for another try of a.js;
+    // the error stays while that is missing.
+    std::fs::write(dir.join("c.js"), "1").unwrap();
+    arrives(&pushes, "c.js").await;
+    let log = std::fs::read_to_string(&pushes).unwrap();
+    assert!(log.lines().any(|l| l == "ok c.js"), "{log}");
+    assert!(!log.contains("a.js c.js"), "{log}");
+    // Its batch ends with an event of its own.
+    synced(&mut sub, &id, |d| d["pushed"] == 1).await;
+    // A retry that fails the same way says so (the first one failed as part of
+    // a longer push, so its message differs).
+    while fails(&mut sub, &id).await["repeated"] != true {}
+    let list = c.ok("file.sync.list", json!({})).await;
+    assert!(
+        list[0]["last_error"]
+            .as_str()
+            .is_some_and(|e| e.contains("No space")),
+        "{list}"
+    );
+
+    std::fs::remove_file(&full).unwrap();
+    settles(&mut c).await;
+    assert!(arrived(&pushes).contains(&"a.js".into()));
+    let list = c.ok("file.sync.list", json!({})).await;
+    assert!(list[0]["last_error"].is_null(), "{list}");
+    h.stop().await;
+}
+
+/// Regression: a folder that can't be scanned (too many files) failed its
+/// whole batch, and every later one, as it was added to each.
+#[tokio::test]
+async fn a_folder_with_too_many_files_holds_up_nothing_else() {
+    let h = Harness::start().await;
+    let pushes = refusing_adb(&h, |_| false);
+    let mut c = h.client().await;
+    let mut sub = h.client().await;
+    sub.ok("events.subscribe", json!({ "topics": ["file.sync."] }))
+        .await;
+    running_device(&mut c, "P").await;
+    let dir = h.tmp.path().join("dist");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.js"), "1").unwrap();
+    let s = c
+        .ok(
+            "file.sync.start",
+            json!({ "device": "P", "local": dir, "max_files": 2 }),
+        )
+        .await;
+    let id = s["id"].clone();
+    synced(&mut sub, &id, |_| true).await;
+
+    // Moved in whole, so that no scan sees it half full.
+    let big = h.tmp.path().join("big");
+    std::fs::create_dir_all(&big).unwrap();
+    for n in 0..3 {
+        std::fs::write(big.join(format!("{n}.js")), "1").unwrap();
+    }
+    std::fs::rename(&big, dir.join("big")).unwrap();
+    std::fs::write(dir.join("same_batch.js"), "1").unwrap();
+    fails(&mut sub, &id).await;
+    arrives(&pushes, "same_batch.js").await;
+    std::fs::write(dir.join("later.js"), "1").unwrap();
+    arrives(&pushes, "later.js").await;
+    let list = c.ok("file.sync.list", json!({})).await;
+    assert!(list[0]["last_error"].is_string(), "{list}");
+
+    std::fs::remove_file(dir.join("big/0.js")).unwrap();
+    settles(&mut c).await;
+    let arrived = arrived(&pushes);
+    assert!(arrived.contains(&"1.js".into()) && arrived.contains(&"2.js".into()));
+    h.stop().await;
+}
+
+/// On a full device a round stops after a few failed pushes instead of trying
+/// every file, and files that never copy don't keep the untried ones waiting.
+#[tokio::test]
+async fn a_full_device_costs_a_few_pushes_and_untried_files_go_first() {
+    const FILES: usize = 300;
+    let h = Harness::start().await;
+    let full = h.tmp.path().join("full");
+    std::fs::write(&full, "").unwrap();
+    let flag = full.clone();
+    let pushes = refusing_adb(&h, move |s| s.starts_with("0bad") || flag.exists());
+    let mut c = h.client().await;
+    let mut sub = h.client().await;
+    sub.ok("events.subscribe", json!({ "topics": ["file.sync."] }))
+        .await;
+    running_device(&mut c, "P").await;
+    let dir = h.tmp.path().join("dist");
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in 0..3 {
+        std::fs::write(dir.join(format!("0bad{n}")), "1").unwrap();
+    }
+    for n in 0..FILES {
+        std::fs::write(dir.join(format!("f{n:03}")), "1").unwrap();
+    }
+    let s = c
+        .ok("file.sync.start", json!({ "device": "P", "local": dir }))
+        .await;
+    let id = s["id"].clone();
+    fails(&mut sub, &id).await;
+    // One for the first 200 files, then three single ones.
+    let log = std::fs::read_to_string(&pushes).unwrap();
+    assert_eq!(log.lines().count(), 4, "{log}");
+
+    std::fs::remove_file(&full).unwrap();
+    arrives(&pushes, &format!("f{:03}", FILES - 1)).await;
+    let mut arrived = arrived(&pushes);
+    arrived.sort();
+    arrived.dedup();
+    let all: Vec<String> = (0..FILES).map(|n| format!("f{n:03}")).collect();
+    assert_eq!(arrived, all);
     h.stop().await;
 }
 

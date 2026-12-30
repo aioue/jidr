@@ -524,6 +524,8 @@ impl<'a> RemoteSync<'a> {
                 });
                 None
             }
+            // Said before: a file that never copies fails at each retry.
+            "file.sync.error" if ev.data["repeated"] == true => None,
             "file.sync.error" => {
                 self.send(SyncEvent::DeviceError {
                     message: ev.data["error"].as_str().unwrap_or_default().to_owned(),

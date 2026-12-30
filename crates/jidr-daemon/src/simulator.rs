@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -59,6 +60,12 @@ pub const SIM_EXPECTED_MB: u64 = 4096;
 pub const SIM_SLIM_EXPECTED_MB: u64 = 1024;
 /// How often the poller lists simulators.
 const POLL_EVERY: Duration = Duration::from_secs(3);
+/// How long a budget decision waits for the simulators to be listed. Short: a
+/// stuck CoreSimulator mustn't hold up Android devices, and MCP gives a whole
+/// host 10 s to answer.
+const BUDGET_LIST_WAIT: Duration = Duration::from_secs(2);
+/// How long that listing may go on after it, for the next decision.
+const BUDGET_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 /// A TTL lease's default lifetime (the CLI's).
 pub const DEFAULT_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -501,6 +508,85 @@ struct OwnedFile {
     slim: Vec<String>,
 }
 
+/// What [`delete_recorded_simulators`] did, by UDID.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DeletedSimulators {
+    pub deleted: Vec<String>,
+    /// Those it couldn't delete.
+    pub left: Vec<String>,
+}
+
+/// Deletes the simulators `file` (`simulators.json`) records as created by
+/// Jidr, never others: `uninstall --purge`, once the daemon has stopped.
+pub async fn delete_recorded_simulators(file: &Path) -> DeletedSimulators {
+    let mut done = DeletedSimulators::default();
+    let owned: OwnedFile = match std::fs::read_to_string(file) {
+        Ok(t) => serde_json::from_str(&t).unwrap_or_else(|e| {
+            tracing::warn!("{}: {e}", file.display());
+            OwnedFile::default()
+        }),
+        Err(_) => return done,
+    };
+    let udids: Vec<String> = owned.simulators.into_iter().map(|o| o.udid).collect();
+    // Don't look for `simctl` when there is nothing to delete.
+    if udids.is_empty() {
+        return done;
+    }
+    let simctl = match Simctl::detect().await {
+        Ok(s) => s.with_timeout(Duration::from_secs(120)),
+        Err(e) => {
+            tracing::warn!("deleting simulators: {e}");
+            done.left = udids;
+            return done;
+        }
+    };
+    for udid in udids {
+        // Best effort: it may be shut down already, and delete says the rest.
+        let _ = simctl.shutdown(&udid).await;
+        match simctl.delete(&udid).await {
+            Ok(()) => done.deleted.push(udid),
+            // Deleted outside Jidr.
+            Err(e) if e.code == jidr_core::ErrorCode::NotFound => {}
+            Err(e) => {
+                tracing::warn!("deleting simulator {udid}: {e}");
+                done.left.push(udid);
+            }
+        }
+    }
+    done
+}
+
+/// RAM held for a simulator that was let in and may not be listed as booted
+/// yet.
+#[derive(Debug)]
+struct Reservation {
+    /// Empty until `simctl create` has answered.
+    udid: String,
+    name: String,
+    mb: u64,
+}
+
+/// A request's hold on the RAM budget, released when it is dropped.
+#[derive(Debug)]
+struct Room {
+    state: Arc<State>,
+    key: Uuid,
+}
+
+impl Room {
+    fn set_udid(&self, udid: &str) {
+        if let Some(r) = lock(&self.state.sims.reserved).get_mut(&self.key) {
+            r.udid = udid.to_string();
+        }
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        lock(&self.state.sims.reserved).remove(&self.key);
+    }
+}
+
 /// Simulator state the daemon keeps: what Jidr created, leases, the last
 /// listing, recordings.
 #[derive(Debug)]
@@ -514,6 +600,12 @@ pub struct SimHub {
     footprints: Mutex<HashMap<String, u64>>,
     recordings: Mutex<HashMap<String, Arc<Notify>>>,
     watching: Mutex<bool>,
+    /// Held while the simulators are listed for the budget: one at a time.
+    budget_listing: tokio::sync::Mutex<()>,
+    /// Set once the poller has listed the simulators: from then on the
+    /// listing is its own, and a budget decision needs none.
+    polled: AtomicBool,
+    reserved: Mutex<HashMap<Uuid, Reservation>>,
     cache: PathBuf,
     logs: PathBuf,
     /// XCTest input runners by UDID.
@@ -548,6 +640,9 @@ impl SimHub {
             footprints: Mutex::new(HashMap::new()),
             recordings: Mutex::new(HashMap::new()),
             watching: Mutex::new(false),
+            budget_listing: tokio::sync::Mutex::new(()),
+            polled: AtomicBool::new(false),
+            reserved: Mutex::new(HashMap::new()),
             cache,
             logs,
             runners: crate::sim_runner::Runners::default(),
@@ -584,6 +679,11 @@ impl SimHub {
         let mut o = lock(&self.owned);
         f(&mut o);
         self.save(&o);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) async fn preset_simctl(&self, simctl: Simctl) {
+        *self.simctl.lock().await = Some(simctl);
     }
 
     pub fn owned(&self, udid: &str) -> Option<Owned> {
@@ -639,10 +739,32 @@ impl SimHub {
     }
 
     /// Booted simulators as the RAM budget counts them (D42, D51): the
-    /// expected cost, and the last measurement.
+    /// expected cost, and the last measurement. Plus those let in and not
+    /// listed as booted yet.
     pub fn budget_uses(&self) -> Vec<DeviceUse> {
         let measured = lock(&self.footprints).clone();
-        self.booted()
+        let booted = self.booted();
+        // One per simulator: a lease and the boot inside it both hold one.
+        let mut waiting: HashMap<String, DeviceUse> = HashMap::new();
+        for (key, r) in lock(&self.reserved).iter() {
+            if booted.iter().any(|(udid, _)| *udid == r.udid) {
+                continue;
+            }
+            let id = Uuid::parse_str(&r.udid).unwrap_or(*key);
+            let slot = if r.udid.is_empty() {
+                key.to_string()
+            } else {
+                r.udid.clone()
+            };
+            let held = waiting.entry(slot).or_insert_with(|| DeviceUse {
+                id,
+                name: r.name.clone(),
+                expected_mb: 0,
+                measured_mb: None,
+            });
+            held.expected_mb = held.expected_mb.max(r.mb);
+        }
+        booted
             .into_iter()
             .filter_map(|(udid, name)| {
                 Some(DeviceUse {
@@ -652,7 +774,30 @@ impl SimHub {
                     measured_mb: measured.get(&udid).copied().filter(|m| *m > 0),
                 })
             })
+            .chain(waiting.into_values())
             .collect()
+    }
+
+    /// Lists the simulators for a budget decision while no poller keeps the
+    /// listing fresh: a daemon that just started has listed none. Without
+    /// Xcode or developer tools there is nothing to count.
+    async fn refresh_for_budget(&self) {
+        if self.polled.load(Ordering::Acquire) {
+            return;
+        }
+        // `xcrun` without any developer tools asks to install them.
+        if self.simctl.lock().await.is_none() && !jidr_simctl::has_developer_tools().await {
+            return;
+        }
+        let Ok(simctl) = self.simctl().await else {
+            return;
+        };
+        if let Ok(devices) = simctl.devices().await
+            // A poller that listed them meanwhile has a newer listing.
+            && !self.polled.load(Ordering::Acquire)
+        {
+            self.set_listing(&devices);
+        }
     }
 
     /// Measures the booted simulators (the daemon samples them with the
@@ -1575,10 +1720,14 @@ impl SimulatorProvider {
                 s.hint.as_deref().unwrap_or("its runtime is missing")
             )));
         }
-        self.admit(simctl, &s.name, self.hub().expected_mb(&s.udid), force)
+        let room = self
+            .admit(simctl, &s.name, self.hub().expected_mb(&s.udid), force)
             .await?;
+        room.set_udid(&s.udid);
         ctx.report(Some(0.2), &format!("Booting {}", s.name));
         simctl.boot(&s.udid).await?;
+        // Listed as booted before `room` goes.
+        self.relist(simctl).await;
         ctx.report(Some(1.0), "Booted");
         self.state.emit(
             "simulator.changed",
@@ -1587,29 +1736,49 @@ impl SimulatorProvider {
         Ok(())
     }
 
-    /// Refuses to boot past the host RAM budget (D42) unless `force`. Lists
-    /// the simulators first: the budget counts the booted ones from the last
-    /// listing, and a daemon that just started hasn't listed any yet.
+    async fn relist(&self, simctl: &Simctl) {
+        if let Ok(devices) = simctl.devices().await {
+            self.hub().set_listing(&devices);
+        }
+    }
+
+    /// Refuses to boot past the host RAM budget (D42) unless `force`, and
+    /// holds the simulator's share until the returned [`Room`] is dropped, so
+    /// that requests made meanwhile see it. Lists the simulators first: the
+    /// budget counts the booted ones from the last listing, and a daemon that
+    /// just started hasn't listed any yet.
     async fn admit(
         &self,
         simctl: &Simctl,
         name: &str,
         need_mb: u64,
         force: bool,
-    ) -> JidrResult<()> {
-        if force {
-            return Ok(());
+    ) -> JidrResult<Room> {
+        if !force {
+            self.relist(simctl).await;
+            self.state.read_memory_ahead().await;
         }
-        if let Ok(devices) = simctl.devices().await {
-            self.hub().set_listing(&devices);
-        }
-        self.state.read_memory_ahead().await;
-        if let Ok(b) = self.state.budget()
+        // Checked and held under the gate Android starts use.
+        let _gate = lock(&self.state.budget_gate);
+        if !force
+            && let Ok(b) = self.state.budget()
             && !b.fits(need_mb)
         {
             return Err(b.refusal(name, need_mb));
         }
-        Ok(())
+        let key = Uuid::new_v4();
+        lock(&self.hub().reserved).insert(
+            key,
+            Reservation {
+                udid: String::new(),
+                name: name.to_string(),
+                mb: need_mb,
+            },
+        );
+        Ok(Room {
+            state: self.state.clone(),
+            key,
+        })
     }
 
     async fn create(&self, ctx: &CallCtx, simctl: &Simctl, p: CreateParams) -> JidrResult<Value> {
@@ -1645,13 +1814,14 @@ impl SimulatorProvider {
         } else {
             SIM_EXPECTED_MB
         };
-        self.admit(simctl, "a simulator", need, p.force).await?;
+        let room = self.admit(simctl, "a simulator", need, p.force).await?;
         let id = Uuid::new_v4();
         let name = p
             .name
             .unwrap_or_else(|| format!("Jidr agent {}", &id.simple().to_string()[..6]));
         ctx.report(Some(0.1), &format!("Creating {name} ({})", runtime.name));
         let udid = simctl.create(&name, &device_type.id, &runtime.id).await?;
+        room.set_udid(&udid);
         let now = Utc::now();
         let (holder, expires_at) = match (p.ttl_s, ctx.connection) {
             (None, Some(conn)) => (SimHolder::Connection { id: conn }, None),
@@ -1720,13 +1890,17 @@ impl SimulatorProvider {
         }
         let hub = self.hub();
         let was_booted = s.state.is_booted();
+        let need = if to_slim {
+            SIM_SLIM_EXPECTED_MB
+        } else {
+            SIM_EXPECTED_MB
+        };
+        // Held for a booted one too: the reboot below lists it as shut down.
+        let room = self
+            .admit(simctl, &s.name, need, force || was_booted)
+            .await?;
+        room.set_udid(&s.udid);
         if !was_booted {
-            let need = if to_slim {
-                SIM_SLIM_EXPECTED_MB
-            } else {
-                SIM_EXPECTED_MB
-            };
-            self.admit(simctl, &s.name, need, force).await?;
             ctx.report(Some(0.05), &format!("Booting {}", s.name));
             simctl.boot(&s.udid).await?;
         }
@@ -1858,6 +2032,7 @@ impl SimulatorProvider {
             loop {
                 if let Ok(devices) = simctl.devices().await {
                     state.sims.set_listing(&devices);
+                    state.sims.polled.store(true, Ordering::Release);
                     let now: BTreeMap<String, SimState> = devices
                         .iter()
                         .map(|d| (d.udid.clone(), SimState::from_simctl(&d.state, d.available)))
@@ -1927,6 +2102,28 @@ pub(crate) async fn booted_udid(state: Arc<State>, selector: &str) -> JidrResult
 }
 
 impl State {
+    /// Refreshes what the RAM budget knows about simulators (D42), for at most
+    /// [`BUDGET_LIST_WAIT`]. A listing that takes longer goes on by itself.
+    pub(crate) async fn list_simulators_for_budget(self: &Arc<Self>) {
+        if self.sims.polled.load(Ordering::Acquire) {
+            return;
+        }
+        let state = self.clone();
+        let listing = tokio::spawn(async move {
+            match state.sims.budget_listing.try_lock() {
+                Ok(_one) => {
+                    // Finding Xcode's tools counts too: a hang there would
+                    // keep every later request from listing.
+                    let refresh = state.sims.refresh_for_budget();
+                    let _ = tokio::time::timeout(BUDGET_LIST_TIMEOUT, refresh).await;
+                }
+                // Another request lists them already: its answer will do.
+                Err(_) => drop(state.sims.budget_listing.lock().await),
+            }
+        });
+        let _ = tokio::time::timeout(BUDGET_LIST_WAIT, listing).await;
+    }
+
     /// Ends a simulator lease: the simulator is shut down and deleted.
     pub async fn release_simulator(&self, lease: Uuid) -> JidrResult<Value> {
         let l = self
@@ -2968,6 +3165,132 @@ mod tests {
             .call(&ctx, "simulator.unslim", json!({ "device": PROBE }))
             .await
             .unwrap();
+    }
+
+    /// Regression: several requests at once all passed the budget, because
+    /// letting one in reserved nothing until it was listed as booted.
+    #[tokio::test]
+    async fn an_admitted_simulator_counts_until_its_request_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        // 75% of 8 GB: room for one stock simulator.
+        let td = daemon(dir.path(), 8192).await;
+        let fake = install_fake(
+            dir.path(),
+            "simctl",
+            &json!([{ "stdout": r#"{"devices":{}}"# }]),
+        )
+        .unwrap();
+        let simctl = Simctl::new(&fake);
+        let provider = SimulatorProvider::new(td.daemon.state().clone());
+        let first = provider
+            .admit(&simctl, "a simulator", SIM_EXPECTED_MB, false)
+            .await
+            .unwrap();
+        let e = provider
+            .admit(&simctl, "a simulator", SIM_EXPECTED_MB, false)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, jidr_core::ErrorCode::ResourceExhausted, "{e}");
+        // Android starts see it too.
+        assert_eq!(td.daemon.state().budget().unwrap().used_mb, SIM_EXPECTED_MB);
+        // The request fails or ends.
+        drop(first);
+        assert_eq!(td.daemon.state().budget().unwrap().used_mb, 0);
+    }
+
+    #[tokio::test]
+    async fn a_booted_simulator_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let td = daemon(dir.path(), 65536).await;
+        let provider = provider_with(&td, slim_fake(&dir.path().join("fake"), "26-1")).await;
+        let ctx = CallCtx::new(td.daemon.state().clone());
+        let simctl = provider.hub().simctl().await.unwrap();
+        let room = provider
+            .admit(&simctl, "a simulator", SIM_EXPECTED_MB, false)
+            .await
+            .unwrap();
+        room.set_udid(PROBE);
+        provider
+            .call(&ctx, "simulator.boot", json!({ "device": PROBE }))
+            .await
+            .unwrap();
+        assert_eq!(td.daemon.state().budget().unwrap().used_mb, SIM_EXPECTED_MB);
+        drop(room);
+        assert_eq!(td.daemon.state().budget().unwrap().used_mb, SIM_EXPECTED_MB);
+        assert!(lock(&provider.hub().reserved).is_empty());
+    }
+
+    /// Regression: after a daemon start `host.budget` and `device.start` left
+    /// out booted simulators until a `simulator.*` call.
+    #[tokio::test]
+    async fn the_budget_counts_simulators_before_any_simulator_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let td = daemon(dir.path(), 8192).await;
+        let fake = install_fake(
+            dir.path(),
+            "simctl",
+            &json!([{ "stdout": r#"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-1":[{"udid":"7883BE7C-9443-46AF-A2AB-40AB0A0D6FE4","name":"Busy","state":"Booted","isAvailable":true,"deviceTypeIdentifier":"x"}]}}"# }]),
+        )
+        .unwrap();
+        let simctl = Simctl::new(&fake);
+        // The first run of a new binary can be slow; the budget waits 2 s.
+        simctl.devices().await.unwrap();
+        *td.daemon.state().sims.simctl.lock().await = Some(simctl);
+        // A poller that has started and listed nothing yet doesn't count.
+        *lock(&td.daemon.state().sims.watching) = true;
+        let client = jidr_client::Client::connect(&td.paths.endpoint(), "test")
+            .await
+            .unwrap();
+        client
+            .call("device.create", json!({ "name": "P", "image": "35" }))
+            .await
+            .unwrap();
+        // The start first: it must not depend on `host.budget`.
+        let id = td.daemon.state().with_store(|s| s.find("P").unwrap().id);
+        let e = td
+            .daemon
+            .state()
+            .start_admitted(id, false, false, &jidr_core::Cancel::new())
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, jidr_core::ErrorCode::ResourceExhausted, "{e}");
+        td.daemon.state().sims.set_listing(&[]);
+        let b = client.call("host.budget", json!({})).await.unwrap();
+        assert_eq!(b["used_mb"], SIM_EXPECTED_MB, "{b}");
+    }
+
+    /// A slow CoreSimulator holds up a budget decision for a moment only, and
+    /// what it lists in the end counts for the next one.
+    #[tokio::test]
+    async fn a_slow_simulator_listing_does_not_hold_up_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let td = daemon(dir.path(), 8192).await;
+        let fake = install_fake(
+            dir.path(),
+            "simctl",
+            &json!([{ "log_args_to": "calls", "sleep_ms": 5000, "stdout": r#"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-1":[{"udid":"7883BE7C-9443-46AF-A2AB-40AB0A0D6FE4","name":"Busy","state":"Booted","isAvailable":true,"deviceTypeIdentifier":"x"}]}}"# }]),
+        )
+        .unwrap();
+        let state = td.daemon.state();
+        *state.sims.simctl.lock().await = Some(Simctl::new(&fake));
+
+        let asked = std::time::Instant::now();
+        tokio::join!(
+            state.list_simulators_for_budget(),
+            state.list_simulators_for_budget()
+        );
+        assert!(asked.elapsed() < Duration::from_secs(4), "it waited");
+        assert_eq!(state.budget().unwrap().used_mb, 0);
+
+        for _ in 0..200 {
+            if state.budget().unwrap().used_mb > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(state.budget().unwrap().used_mb, SIM_EXPECTED_MB);
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 1, "one listing for both: {calls}");
     }
 
     #[test]

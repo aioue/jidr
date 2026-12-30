@@ -306,7 +306,7 @@ pub async fn listen(c: &Client, out: Out, addr: Option<&str>, off: bool) -> Jidr
     if v["listening"] == true
         && let Some(w) = v["addr"].as_str().and_then(wildcard_warning)
     {
-        eprintln!("{w}");
+        output::note(w);
     }
     out.ok(&v, listen_text);
     Ok(())
