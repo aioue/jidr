@@ -114,11 +114,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 pub fn check(lat: f64, lon: f64) -> JidrResult<()> {
-    if !(-90.0..=90.0).contains(&lat)
-        || !(-180.0..=180.0).contains(&lon)
-        || lat.is_nan()
-        || lon.is_nan()
-    {
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
         return Err(JidrError::usage(
             "latitude must be −90…90 and longitude −180…180",
         ));

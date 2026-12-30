@@ -43,7 +43,6 @@ use jidr_backend::Backend;
 use jidr_core::JidrResult;
 use jidr_core::provider::CommandProvider;
 
-pub use jidr_core::rpc::Event;
 pub use registry::Registry;
 pub use state::{DaemonConfig, State};
 
@@ -260,10 +259,6 @@ impl Daemon {
 
     pub fn client_count(&self) -> usize {
         self.clients.load(Ordering::Relaxed)
-    }
-
-    pub fn jobs(&self) -> &Arc<jobs::JobManager> {
-        &self.jobs
     }
 
     /// No running devices, no connected clients, no active jobs and no pool

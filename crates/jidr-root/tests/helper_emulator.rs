@@ -14,11 +14,13 @@
 #![cfg(feature = "emulator")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
+mod common;
+
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::{call, test_image, test_sdk};
 use jidr_backend::AospBackend;
 use jidr_backend::testing::{AvdGuard, kill_orphans, unique_avd};
 use jidr_core::provider::{CallCtx, DaemonContext};
@@ -27,24 +29,6 @@ use jidr_daemon::{Daemon, DaemonConfig};
 use jidr_helper::netem::NO_ROUTE;
 use serde_json::{Value, json};
 
-fn test_sdk() -> PathBuf {
-    std::env::var_os("JIDR_TEST_SDK")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Android/sdk")))
-        .unwrap()
-}
-
-fn test_image() -> String {
-    std::env::var("JIDR_TEST_IMAGE").unwrap_or_else(|_| {
-        let abi = if cfg!(target_arch = "aarch64") {
-            "arm64-v8a"
-        } else {
-            "x86_64"
-        };
-        format!("system-images;android-31;google_apis;{abi}")
-    })
-}
-
 /// The image's API level (`JIDR_TEST_API`, default 31 like the image); `37`
 /// for a minor version such as `37.0`.
 fn test_api() -> u32 {
@@ -52,13 +36,6 @@ fn test_api() -> u32 {
         .ok()
         .and_then(|a| a.split('.').next()?.parse().ok())
         .unwrap_or(31)
-}
-
-async fn call(daemon: &Arc<Daemon>, ctx: &CallCtx, method: &str, params: Value) -> Value {
-    let (p, _) = daemon.registry().get(method).unwrap();
-    p.call(ctx, method, params)
-        .await
-        .unwrap_or_else(|e| panic!("{method}: {e}"))
 }
 
 /// How long a shaping call waits for a default route.

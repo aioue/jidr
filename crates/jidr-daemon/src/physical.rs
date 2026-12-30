@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::core_provider::{logcat_args, tail_lines};
+use crate::state::lock;
 
 /// Quick adb calls (props, battery, input).
 const QUICK: Duration = Duration::from_secs(10);
@@ -40,8 +41,6 @@ const SLOW: Duration = Duration::from_secs(600);
 pub const RECORD_MAX_S: u32 = 180;
 /// Wait before re-running `track-devices` after it ends.
 const RETRACK: Duration = Duration::from_secs(2);
-
-// ---- params -------------------------------------------------------------
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -82,10 +81,15 @@ pub struct RecordParams {
 #[serde(deny_unknown_fields)]
 pub struct InstallParams {
     pub device: String,
-    /// Path of the APK on this machine.
+    /// Path of the APK on this machine (the base APK of a split app).
     pub apk: PathBuf,
-    /// Replace an installed app (`-r`).
+    /// Paths of the app's split APKs, installed together with `apk`.
     #[serde(default)]
+    pub splits: Vec<PathBuf>,
+    /// Replace an installed app (`-r`); `false` refuses to (`-R`).
+    // Defaults to true: an omitted value replaced before too, on Android 9
+    // and later.
+    #[serde(default = "yes")]
     pub replace: bool,
     /// Grant runtime permissions (`-g`).
     #[serde(default)]
@@ -93,6 +97,10 @@ pub struct InstallParams {
     /// Allow a version downgrade (`-d`).
     #[serde(default)]
     pub downgrade: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -177,8 +185,6 @@ pub struct TextParams {
     pub text: String,
 }
 
-// ---- the provider -------------------------------------------------------
-
 /// A recording in progress, by serial.
 type Recordings = Arc<Mutex<HashMap<String, Arc<Notify>>>>;
 
@@ -234,7 +240,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stop a phone's screen recording and save it",
         ),
         CommandSpec::new::<InstallParams>("physical.install", "Install an APK on a phone")
-            .path_in("apk"),
+            .path_in("apk")
+            .path_in("splits"),
         CommandSpec::new::<PushParams>(
             "physical.push",
             "Copy a file to a phone (default /sdcard/Download/)",
@@ -271,12 +278,12 @@ impl CommandProvider for PhysicalProvider {
         match method {
             "physical.list" => {
                 parse_params::<NoParams>(params)?;
-                let phones = self.scan(ctx, false).await?;
+                let phones = self.scan(ctx, true, false).await?;
                 Ok(serde_json::to_value(phones).unwrap_or(Value::Null))
             }
             "physical.details" => {
                 let p: PhoneParams = parse_params(params)?;
-                let phones = self.scan(ctx, true).await?;
+                let phones = self.scan(ctx, true, true).await?;
                 let phone = pick(&phones, &p.device)?;
                 Ok(serde_json::to_value(phone).unwrap_or(Value::Null))
             }
@@ -326,7 +333,7 @@ impl CommandProvider for PhysicalProvider {
             }
             "physical.record_stop" => {
                 let p: PhoneParams = parse_params(params)?;
-                let phones = self.scan(ctx, false).await?;
+                let phones = self.scan(ctx, false, false).await?;
                 let serial = pick(&phones, &p.device)
                     .map(|ph| ph.serial.clone())
                     .unwrap_or(p.device);
@@ -341,10 +348,13 @@ impl CommandProvider for PhysicalProvider {
             }
             "physical.install" => {
                 let p: InstallParams = parse_params(params)?;
-                if !p.apk.is_file() {
+                if let Some(missing) = std::iter::once(&p.apk)
+                    .chain(&p.splits)
+                    .find(|f| !f.is_file())
+                {
                     return Err(JidrError::usage(format!(
                         "no such APK: {}",
-                        p.apk.display()
+                        missing.display()
                     )));
                 }
                 let (adb, _) = self.ready(ctx, &p.device).await?;
@@ -353,7 +363,9 @@ impl CommandProvider for PhysicalProvider {
                     grant_permissions: p.grant_permissions,
                     downgrade: p.downgrade,
                 };
-                adb.with_timeout(SLOW).install(&p.apk, opts).await?;
+                adb.with_timeout(SLOW)
+                    .install_with_splits(&p.apk, &p.splits, opts)
+                    .await?;
                 Ok(json!({ "installed": p.apk }))
             }
             "physical.push" => {
@@ -377,8 +389,8 @@ impl CommandProvider for PhysicalProvider {
             }
             "physical.logcat" => {
                 let p: LogcatParams = parse_params(params)?;
+                let args = logcat_args(p.lines, &p.filter)?;
                 let (adb, _) = self.ready(ctx, &p.device).await?;
-                let args = logcat_args(p.lines, &p.filter);
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 let text = adb
                     .with_timeout(Duration::from_secs(60))
@@ -485,9 +497,15 @@ impl PhysicalProvider {
         Self::default()
     }
 
-    /// The phones adb sees now, emulators left out. `details` adds the
-    /// screen size.
-    async fn scan(&self, ctx: &CallCtx, details: bool) -> JidrResult<Vec<PhysicalDevice>> {
+    /// The phones adb sees now, emulators left out. `battery` asks each one
+    /// for it (only what returns the phones needs that: one slow phone delays
+    /// every answer), `details` adds the screen size.
+    async fn scan(
+        &self,
+        ctx: &CallCtx,
+        battery: bool,
+        details: bool,
+    ) -> JidrResult<Vec<PhysicalDevice>> {
         let adb = Adb::new(ctx.daemon.adb_path()?).with_timeout(QUICK);
         let entries = adb.devices_long().await?;
         let ours = emulator_serials(ctx.daemon.as_ref()).await;
@@ -504,12 +522,14 @@ impl PhysicalProvider {
                     continue;
                 }
                 apply_props(&mut phone, &props);
-                phone.battery = one
-                    .shell("dumpsys battery")
-                    .await
-                    .ok()
-                    .and_then(|t| adbp::parse_battery(&t))
-                    .map(|(level, charging)| PhoneBattery { level, charging });
+                if battery {
+                    phone.battery = one
+                        .shell("dumpsys battery")
+                        .await
+                        .ok()
+                        .and_then(|t| adbp::parse_battery(&t))
+                        .map(|(level, charging)| PhoneBattery { level, charging });
+                }
                 if details {
                     phone.screen = screen_of(&one).await;
                 }
@@ -540,7 +560,7 @@ impl PhysicalProvider {
     /// A ready phone and its adb; `not_found` with the reason (and what to
     /// do) otherwise.
     async fn ready(&self, ctx: &CallCtx, selector: &str) -> JidrResult<(Adb, PhysicalDevice)> {
-        let phones = self.scan(ctx, false).await?;
+        let phones = self.scan(ctx, false, false).await?;
         let phone = pick(&phones, selector)?.clone();
         if phone.state != PhoneState::Ready {
             let state = serde_json::to_value(phone.state).unwrap_or(Value::Null);
@@ -657,10 +677,6 @@ impl Drop for Forget {
     fn drop(&mut self) {
         lock(&self.0).remove(&self.1);
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Emits events for what changed between `known` and a new listing.
@@ -840,7 +856,7 @@ pub(crate) fn pick<'a>(
     }
 }
 
-fn write_file(path: &std::path::Path, bytes: &[u8]) -> JidrResult<()> {
+pub(crate) fn write_file(path: &std::path::Path, bytes: &[u8]) -> JidrResult<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| JidrError::unexpected(format!("{}: {e}", dir.display())))?;

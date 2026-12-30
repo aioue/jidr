@@ -101,7 +101,6 @@ pub(crate) async fn magisk_version(adb: &Adb) -> JidrResult<String> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn record(
     ctx: &CallCtx,
     device: &Device,

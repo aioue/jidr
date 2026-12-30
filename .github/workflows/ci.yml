@@ -24,6 +24,14 @@ jobs:
       - name: Install Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        # Only main saves. A pull request reads main's cache; a copy of its own
+        # is readable by that pull request alone and, at 0.4 to 0.9 GB a job,
+        # pushes the caches every branch reads out of the 10 GB the repository
+        # gets. The other jobs below do the same, except the three release
+        # packaging jobs: main rarely runs them, so a pull request that does
+        # keeps its own cache from one push to the next.
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -86,6 +94,8 @@ jobs:
       - name: Install Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: arduino/setup-protoc@v3
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -107,6 +117,8 @@ jobs:
       - name: Install Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -243,12 +255,72 @@ jobs:
           path: dist/jidr-*-x86_64.msi
           if-no-files-found: error
 
+  # Every Linux emulator shard runs the same test binaries, so they are built
+  # once here (about 3 minutes of compiling that each of the 20 shards used to
+  # repeat) and handed over as a nextest archive, with the on-device helper,
+  # the fake tools and the fingerprint injector the tests use.
+  emulator-build:
+    name: emulator tests (Linux KVM, build)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The cache the shards saved when they built for themselves.
+          shared-key: emulator
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: GUI build deps
+        # `--workspace --features emulator` also builds the Slint crates.
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libudev-dev
+      - name: Build the on-device helper (ADR-0003)
+        run: cargo xtask helper --arch x86_64
+      - name: Build the tests' fake tools once (jidr-fake-tool)
+        run: cargo build -p jidr-fake-tool --locked
+      - uses: actions/setup-java@v4
+        # The fingerprint scenario injector is a dex (D52): javac, then D8 from
+        # R8's Maven release. Nothing from the Android SDK is needed.
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build the fingerprint scenario injector (D52)
+        run: cargo xtask fingerprint-dex
+      - name: Build the emulator test binaries
+        run: |
+          mkdir -p "$RUNNER_TEMP/emulator-tests"
+          cargo nextest archive --workspace --features emulator --archive-file "$RUNNER_TEMP/emulator-tests/tests.tar.zst"
+          # A tar keeps the executable bits an artifact would drop.
+          tar -cf "$RUNNER_TEMP/emulator-tests/extras.tar" -C target \
+            debug/jidr-fake-tool jidr-helper/x86_64/jidr-helper jidr-helper/jidr-fingerprint.dex
+          ls -lh "$RUNNER_TEMP/emulator-tests"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emulator-tests
+          path: ${{ runner.temp }}/emulator-tests
+          # Already compressed; only this run's shards read it.
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   emulator:
     # Emulator integration tests on Linux KVM with x86_64 images (D28).
     # The arm64 run happens on an Apple Silicon Mac via `cargo xtask e2e-mac` before release.
     # Skipped when only docs/site/Markdown change, like clippy-macos.
     name: emulator tests (Linux KVM, API ${{ matrix.api }}, ${{ matrix.shard.name }})
-    needs: changes
+    # After `check` too: it takes about as long as `emulator-build`, so the
+    # shards start no later, and a change that fails fmt, clippy or the
+    # offline tests doesn't spend 20 runners on booting emulators.
+    needs: [changes, check, emulator-build]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -260,26 +332,27 @@ jobs:
         api: [30, 33, 35, "37.0"]
         # Every emulator test boots its own device, so the tests are split
         # across five jobs per API level, balanced by measured run times
-        # (each under about 15 minutes of tests). `rest` takes every binary
-        # the other shards don't name, so a new `*_emulator` binary always
-        # runs; keep its exclusion list in sync and move binaries out when it
-        # gets slow.
+        # (each about 12 minutes of tests on API 37.0, the slowest). `rest`
+        # takes every binary the other shards don't name, so a new
+        # `*_emulator` binary always runs; keep its exclusion list in sync and
+        # move binaries out when it gets slow.
         shard:
           - name: daemon
-            filter: binary(~pool_emulator) | binary(~budget_emulator) | binary(~hibernate_emulator) | binary(~resilience_emulator)
+            filter: binary(~pool_emulator) | binary(~budget_emulator) | binary(~hibernate_emulator) | binary(~resilience_emulator) | binary(~launch_emulator) | binary(~avd_emulator)
           - name: root
-            filter: binary(~props_emulator) | binary(~magisk_emulator) | binary(~adb_emulator)
+            filter: binary(~props_emulator) | binary(~magisk_emulator) | binary(~adb_emulator) | binary(~magisk_base_emulator)
           - name: cacert, mcp, ui
             filter: binary(~cacert_emulator) | binary(agent_tasks) | binary(~player_emulator) | binary(~media_emulator)
           - name: root, helper
-            filter: binary(~magisk_base_emulator) | binary(~module_emulator) | binary(~writable_emulator) | binary(~helper_emulator)
+            filter: binary(~module_emulator) | binary(~writable_emulator) | binary(~helper_emulator) | binary(~identity_emulator)
           - name: rest
             filter: >-
               (binary(~_emulator) | binary(agent_tasks))
               - (binary(~pool_emulator) | binary(~budget_emulator) | binary(~hibernate_emulator) | binary(~resilience_emulator)
-              | binary(~props_emulator) | binary(~magisk_emulator) | binary(~adb_emulator)
+              | binary(~launch_emulator) | binary(~avd_emulator)
+              | binary(~props_emulator) | binary(~magisk_emulator) | binary(~adb_emulator) | binary(~magisk_base_emulator)
               | binary(~cacert_emulator) | binary(agent_tasks) | binary(~player_emulator) | binary(~media_emulator)
-              | binary(~magisk_base_emulator) | binary(~module_emulator) | binary(~writable_emulator) | binary(~helper_emulator))
+              | binary(~module_emulator) | binary(~writable_emulator) | binary(~helper_emulator) | binary(~identity_emulator))
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -303,16 +376,9 @@ jobs:
           fi
       - name: Install Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - uses: arduino/setup-protoc@v3
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: GUI build deps
-        # `--workspace --features emulator` also builds the Slint crates.
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libudev-dev
       - name: ffmpeg for media_emulator
         # It checks recordings with ffprobe: WebM on Linux (D55), as the
         # Mac's release gate checks MP4. Only this shard runs media_emulator;
@@ -335,24 +401,29 @@ jobs:
             sleep $((attempt * 20))
           done
           exit 1
-      - name: Build the on-device helper (ADR-0003)
-        run: cargo xtask helper --arch x86_64
-      - name: Build the tests' fake tools once (jidr-fake-tool)
-        # Without JIDR_FAKE_TOOL, jidr-testkit builds it in every test process.
-        run: |
-          cargo build -p jidr-fake-tool --locked
-          echo "JIDR_FAKE_TOOL=$PWD/target/debug/jidr-fake-tool" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
-        # The fingerprint scenario injector is a dex (D52): javac, then D8 from
-        # R8's Maven release. Nothing from the Android SDK is needed.
+        # javac for the test apps that tests/fixtures/build-hello-apk.sh builds.
         with:
           distribution: temurin
           java-version: "17"
-      - name: Build the fingerprint scenario injector (D52)
-        run: cargo xtask fingerprint-dex
+      - uses: actions/download-artifact@v4
+        with:
+          name: emulator-tests
+          path: ${{ runner.temp }}/emulator-tests
+      - name: Unpack the helper, the fake tools and the fingerprint injector
+        # Where the build job had them: tests look for the helper and the dex
+        # in target/jidr-helper. Without JIDR_FAKE_TOOL, jidr-testkit builds
+        # the fake tool in every test process.
+        run: |
+          mkdir -p target
+          tar -xf "$RUNNER_TEMP/emulator-tests/extras.tar" -C target
+          echo "JIDR_FAKE_TOOL=$PWD/target/debug/jidr-fake-tool" >> "$GITHUB_ENV"
       - name: Emulator tests
         # Only this shard's tests, all of which boot a device; the check job
-        # already runs the offline tests. `--no-fail-fast` so one flaky test
+        # already runs the offline tests. The binaries come from the
+        # `emulator-build` job's archive, unpacked into the checkout so the
+        # paths compiled into them (CARGO_MANIFEST_DIR, CARGO_BIN_EXE_jidr)
+        # still exist. `--no-fail-fast` so one flaky test
         # doesn't hide the result of the ones after it. `--retries 1` because
         # hosted runners have 4 vCPUs and the emulator occasionally dies while
         # booting (a hung QEMU main loop); a test that passes on the retry is
@@ -362,7 +433,9 @@ jobs:
           JIDR_TEST_IMAGE: system-images;android-${{ matrix.api }};google_apis;x86_64
           JIDR_TEST_API: ${{ matrix.api }}
         run: >-
-          cargo nextest run --workspace --features emulator --no-tests=pass --test-threads 1
+          cargo nextest run --archive-file "$RUNNER_TEMP/emulator-tests/tests.tar.zst"
+          --extract-to "$GITHUB_WORKSPACE" --extract-overwrite
+          --no-tests=pass --test-threads 1
           --no-fail-fast --retries 1 -E '${{ matrix.shard.filter }}'
 
   emulator-windows:
@@ -371,17 +444,17 @@ jobs:
     # part of `emulator-gate`, so a red run here never blocks a merge.
     # Skipped when only docs/site/Markdown change, like the Linux job.
     #
-    # Three shards, written out (the Linux `rest` catch-all is not reused).
+    # Six shards, written out (the Linux `rest` catch-all is not reused), each
+    # about 12 minutes of tests or less: a test takes 3 to 8 minutes under WHPX.
     # Left out on purpose; docs/parity.md lists them:
     #   cacert_emulator, agent_tasks, module_emulator, writable_emulator,
-    #   helper_emulator, media_emulator, player_emulator, identity_emulator,
-    #   screen_emulator, and the widget binaries audio, gamepad, gps, proxy and
-    #   widgets_emulator.
+    #   helper_emulator, media_emulator, identity_emulator, screen_emulator, and
+    #   the widget binaries audio, gamepad, gps, proxy and widgets_emulator.
     #
-    # No on-device helper and no fingerprint dex steps: nothing in these three
+    # No on-device helper and no fingerprint dex steps: nothing in these
     # shards uses them. The helper is started by `root.helper.status`,
     # `identity.set` and `network.shaping.*` (helper_emulator and
-    # identity_emulator call them; none of the three shards does), and the
+    # identity_emulator call them; none of these shards does), and the
     # dex only by the fingerprint widget (widgets_emulator). Neither is built
     # on a Windows host (see the `windows-helper` job).
     name: emulator tests (Windows WHPX, API 35, ${{ matrix.shard.name }})
@@ -402,11 +475,17 @@ jobs:
       matrix:
         shard:
           - name: daemon
-            filter: binary(~pool_emulator) | binary(~budget_emulator) | binary(~hibernate_emulator) | binary(~resilience_emulator)
+            filter: binary(~budget_emulator) | binary(~hibernate_emulator) | binary(~resilience_emulator)
+          - name: pool, snapshot
+            filter: binary(~pool_emulator) | binary(~snapshot_emulator)
           - name: root
-            filter: binary(~props_emulator) | binary(~magisk_emulator) | binary(~adb_emulator) | binary(~magisk_base_emulator)
+            filter: binary(~props_emulator) | binary(~magisk_emulator)
+          - name: root, base
+            filter: binary(~adb_emulator) | binary(~magisk_base_emulator)
           - name: lifecycle
-            filter: binary(~launch_emulator) | binary(~avd_emulator) | binary(~snapshot_emulator)
+            filter: binary(~launch_emulator) | binary(~avd_emulator)
+          - name: ui
+            filter: binary(~player_emulator)
     steps:
       - name: Allow long paths in the git checkout
         run: git config --global core.longpaths true
@@ -436,6 +515,8 @@ jobs:
       - name: Install Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain; if ($LASTEXITCODE -ne 0) { rustup toolchain install }
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -495,20 +576,28 @@ jobs:
     # per API level. The emulator job is sharded (its checks carry a shard
     # suffix), so these report the result of all of its shards under the
     # required names. A matrix job's result covers every shard and API, so a
-    # failure anywhere fails all three. Skipped emulator tests (docs-only
-    # changes) pass.
+    # failure anywhere fails all three. Skipped emulator tests pass only for
+    # docs-only changes. The tests are also skipped when `changes` fails, so
+    # the gate needs that job too and passes a skip only when it says so. A
+    # failed build also skips the shards, which fails here the same way.
     name: emulator tests (Linux KVM, API ${{ matrix.api }})
-    needs: emulator
+    needs: [changes, emulator-build, emulator]
     if: always()
     runs-on: ubuntu-latest
     strategy:
       matrix:
         api: [30, 33, 35, "37.0"]
     steps:
-      - name: Emulator shards passed or were skipped
+      - name: Emulator shards passed, or the change needs none
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          EMULATOR: ${{ needs.emulator.result }}
         run: |
-          echo "emulator shards: ${{ needs.emulator.result }}"
-          case "${{ needs.emulator.result }}" in
-            success|skipped) exit 0 ;;
+          echo "changed paths: $CHANGES (code=$CODE), emulator shards: $EMULATOR"
+          [ "$CHANGES" = success ] || exit 1
+          case "$EMULATOR" in
+            success) exit 0 ;;
+            skipped) [ "$CODE" = false ] ;;
             *) exit 1 ;;
           esac

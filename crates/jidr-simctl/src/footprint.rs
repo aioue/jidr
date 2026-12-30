@@ -8,7 +8,6 @@ use std::process::Stdio;
 
 use tokio::process::Command;
 
-/// One simulator's measurement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Footprint {
     pub processes: usize,

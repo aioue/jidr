@@ -404,6 +404,66 @@ async fn exec(client: &Client, out: Out, method: &str, params: Value) -> JidrRes
     result
 }
 
+/// `install` and `phone install`: `method` with the APK, its splits and
+/// `flags`. `splits` is left out when there are none, so a server from before
+/// it still installs a plain APK.
+async fn install(
+    client: &Client,
+    out: Out,
+    method: &str,
+    device: &str,
+    apk: PathBuf,
+    splits: Vec<PathBuf>,
+    flags: Value,
+) -> JidrResult<()> {
+    let absolute = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
+    let apk = absolute(apk);
+    let splits: Vec<PathBuf> = splits.into_iter().map(absolute).collect();
+    let mut params = flags;
+    params["device"] = json!(device);
+    params["apk"] = json!(apk);
+    if !splits.is_empty() {
+        params["splits"] = json!(splits);
+    }
+    let v = exec(client, out, method, params).await?;
+    out.ok(&v, |_| {
+        let with = match splits.len() {
+            0 => String::new(),
+            1 => " and 1 split".into(),
+            n => format!(" and {n} splits"),
+        };
+        format!("Installed {}{with} on {device}.", apk.display())
+    });
+    Ok(())
+}
+
+/// `logcat.follow` with `params`: prints each line until Ctrl-C.
+async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
+    let mut rx = c.events();
+    c.call("logcat.follow", params).await?;
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            ev = rx.recv() => match ev {
+                Ok(ev) if ev.topic == "logcat" => {
+                    let open = if out.json {
+                        output::line(json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }))
+                    } else {
+                        output::line(ev.data["line"].as_str().unwrap_or_default())
+                    };
+                    // Nobody reads any more (`| head`).
+                    if !open {
+                        break;
+                    }
+                }
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A `record` command (`media.record`, `physical.record`, `simulator.record`):
 /// starts it, stops it on Ctrl-C and returns the finished job's result, with
 /// the recording on this machine (fetched first when the host is remote).
@@ -616,7 +676,7 @@ fn hw_params(m: &mut Map<String, Value>, hw: &Hardware) {
 async fn select(
     client: &Client,
     sel: &Selection,
-    keep: impl Fn(&Value) -> bool,
+    mut keep: impl FnMut(&Value) -> bool,
 ) -> JidrResult<Vec<String>> {
     if sel.all {
         let list = client.call("device.list", json!({})).await?;
@@ -624,7 +684,7 @@ async fn select(
             .as_array()
             .map(|a| {
                 a.iter()
-                    .filter(|d| keep(d))
+                    .filter(|&d| keep(d))
                     .filter_map(|d| d["name"].as_str().map(str::to_string))
                     .collect()
             })
@@ -634,6 +694,20 @@ async fn select(
         return Err(JidrError::usage("name at least one device, or pass --all"));
     }
     Ok(sel.names.clone())
+}
+
+/// Notes `d` in `left_out` and returns true when `--all` must skip it: a
+/// base, and with `leased_too` a leased clone. The daemon refuses these.
+fn skip_for_all(d: &Value, leased_too: bool, left_out: &mut Vec<String>) -> bool {
+    let why = if d["base"] == true {
+        "a base"
+    } else if leased_too && !d["pool_base"].is_null() {
+        "a leased clone"
+    } else {
+        return false;
+    };
+    left_out.push(format!("{} ({why})", d["name"].as_str().unwrap_or("?")));
+    true
 }
 
 fn state_of(d: &Value) -> &str {
@@ -1361,13 +1435,13 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
         Cmd::Install {
             device,
             apk,
+            splits,
             no_replace,
             grant,
             downgrade,
         } => {
-            let apk = std::path::absolute(&apk).unwrap_or(apk);
-            let v = exec(c, out, "file.install", json!({ "device": device, "apk": apk, "replace": !no_replace, "grant_permissions": grant, "downgrade": downgrade })).await?;
-            out.ok(&v, |_| format!("Installed {} on {device}.", apk.display()));
+            let flags = json!({ "replace": !no_replace, "grant_permissions": grant, "downgrade": downgrade });
+            install(c, out, "file.install", &device, apk, splits, flags).await?;
         }
         Cmd::Push {
             device,
@@ -1422,32 +1496,11 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
                 let v = exec(c, out, "logcat.clear", json!({ "device": device })).await?;
                 out.ok(&v, |_| String::new());
             } else if follow {
-                let mut rx = c.events();
-                c.call(
-                    "logcat.follow",
-                    json!({ "device": device, "filter": filter }),
-                )
-                .await?;
-                loop {
-                    tokio::select! {
-                        _ = tokio::signal::ctrl_c() => break,
-                        ev = rx.recv() => match ev {
-                            Ok(ev) if ev.topic == "logcat" => {
-                                let open = if out.json {
-                                    output::line(json!({ "jidr_json": output::JSON_VERSION, "ok": true, "event": ev.data }))
-                                } else {
-                                    output::line(ev.data["line"].as_str().unwrap_or_default())
-                                };
-                                // Nobody reads any more (`| head`).
-                                if !open {
-                                    break;
-                                }
-                            }
-                            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                            Err(_) => break,
-                        }
-                    }
+                let mut p = json!({ "device": device, "filter": filter });
+                if let Some(n) = lines {
+                    p["lines"] = json!(n);
                 }
+                follow_logcat(c, out, p).await?;
             } else {
                 let mut p = json!({ "device": device, "filter": filter });
                 if let Some(n) = lines {
@@ -2055,10 +2108,15 @@ async fn device(c: &Client, out: Out, cmd: DeviceCmd) -> JidrResult<()> {
             timeout,
             force,
         } => {
+            let mut left_out = Vec::new();
             let names = select(c, &sel, |d| {
                 matches!(state_of(d), "stopped" | "crashed" | "hibernated")
+                    && !skip_for_all(d, false, &mut left_out)
             })
             .await?;
+            if !left_out.is_empty() {
+                out.info(&format!("Not starting {}.", left_out.join(", ")));
+            }
             let mut results = Vec::new();
             for name in names {
                 let v = c
@@ -2100,7 +2158,7 @@ async fn device(c: &Client, out: Out, cmd: DeviceCmd) -> JidrResult<()> {
             out.ok(&Value::Array(results.clone()), |_| {
                 results
                     .iter()
-                    .map(output::device)
+                    .map(output::stopped)
                     .collect::<Vec<_>>()
                     .join("\n")
             });
@@ -2161,8 +2219,17 @@ async fn device(c: &Client, out: Out, cmd: DeviceCmd) -> JidrResult<()> {
             out.ok(&v, |_| format!("{device} was reset to factory state."));
         }
         DeviceCmd::Delete { sel, yes } => {
-            let names = select(c, &sel, |_| true).await?;
-            confirm(out, yes, &format!("Delete {}", names.join(", ")))?;
+            let mut left_out = Vec::new();
+            let names = select(c, &sel, |d| !skip_for_all(d, true, &mut left_out)).await?;
+            if !left_out.is_empty() {
+                out.info(&format!(
+                    "Not deleting {}; use `jidr base rm` or `jidr pool release`.",
+                    left_out.join(", ")
+                ));
+            }
+            if !names.is_empty() {
+                confirm(out, yes, &format!("Delete {}", names.join(", ")))?;
+            }
             let mut results = Vec::new();
             for name in names {
                 results.push(exec(c, out, "device.delete", json!({ "device": name })).await?);

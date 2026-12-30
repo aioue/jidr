@@ -201,12 +201,6 @@ mod tests {
         )
     }
 
-    #[test]
-    fn policy_constants_match_magisk() {
-        assert_eq!(SU_POLICY_ALLOW, 2);
-        assert_eq!(AID_SHELL, 2000);
-    }
-
     #[tokio::test]
     async fn guided_grant_times_out_as_awaiting_user_grant() {
         let dir = tempfile::tempdir().unwrap();

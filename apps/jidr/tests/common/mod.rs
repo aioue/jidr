@@ -28,7 +28,7 @@ impl Env {
     }
 
     fn with_server_flag(server: bool) -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let daemon = rt
             .block_on(async {
@@ -117,6 +117,38 @@ impl Env {
 
     pub fn jidr(&self, args: &[&str]) -> std::process::Output {
         self.command(args).output().unwrap()
+    }
+
+    /// Starts `jidr <args>` with its output piped, for a test that reads it
+    /// while the command still runs.
+    pub fn spawn(&self, args: &[&str]) -> std::process::Child {
+        self.spawn_with(args, std::process::Stdio::piped)
+    }
+
+    /// Starts `jidr <args>` for a test that ends it; its output is dropped.
+    pub fn spawn_quiet(&self, args: &[&str]) -> std::process::Child {
+        self.spawn_with(args, std::process::Stdio::null)
+    }
+
+    fn spawn_with(
+        &self,
+        args: &[&str],
+        output: fn() -> std::process::Stdio,
+    ) -> std::process::Child {
+        let c = self.command(args);
+        let mut std = std::process::Command::new(c.get_program());
+        std.args(c.get_args());
+        for (k, v) in c.get_envs() {
+            match v {
+                Some(v) => std.env(k, v),
+                None => std.env_remove(k),
+            };
+        }
+        std.stdin(std::process::Stdio::null())
+            .stdout(output())
+            .stderr(output())
+            .spawn()
+            .unwrap()
     }
 
     fn parse(args: &[&str], o: &std::process::Output) -> (i32, Value) {

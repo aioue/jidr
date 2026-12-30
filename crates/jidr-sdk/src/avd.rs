@@ -132,7 +132,6 @@ impl std::fmt::Display for ConfigIni {
     }
 }
 
-/// What to create.
 #[derive(Debug, Clone)]
 pub struct AvdSpec {
     /// AVD id: `[A-Za-z0-9._-]`, ≤ 64 chars.
@@ -404,23 +403,19 @@ impl AvdManager {
         }
         let to = self.dir(dst);
         let result = copy_tree(&from, &to, RUNTIME_ENTRIES).and_then(|()| {
-            let mut c = ConfigIni::read(&to.join("config.ini"))?;
-            c.set("AvdId", dst);
-            c.set("avd.ini.displayname", display_name);
-            c.write(&to.join("config.ini"))?;
-            let api = c
-                .get("target")
-                .and_then(|t| t.strip_prefix("android-"))
-                .and_then(|a| a.parse().ok())
-                .unwrap_or(0);
+            let api = rename_clone(&to, dst, display_name)?;
             self.write_pointer(dst, api)?;
             self.info(dst)
         });
         if result.is_err() {
-            let _ = std::fs::remove_dir_all(&to);
-            let _ = std::fs::remove_file(self.ini(dst));
+            self.discard_clone(dst);
         }
         result
+    }
+
+    fn discard_clone(&self, dst: &str) {
+        let _ = std::fs::remove_dir_all(self.dir(dst));
+        let _ = std::fs::remove_file(self.ini(dst));
     }
 
     /// Copies an AVD with one of its snapshots (D42, Phase 13b): a
@@ -446,10 +441,7 @@ impl AvdManager {
         let to = self.dir(dst);
         let result = crate::cow::cow_copy(&from, &to).and_then(|method| {
             prune_clone(&to, snapshot)?;
-            let mut c = ConfigIni::read(&to.join("config.ini"))?;
-            c.set("AvdId", dst);
-            c.set("avd.ini.displayname", display_name);
-            c.write(&to.join("config.ini"))?;
+            let api = rename_clone(&to, dst, display_name)?;
             for ini in [
                 to.join("hardware-qemu.ini"),
                 to.join("snapshots").join(snapshot).join("hardware.ini"),
@@ -461,17 +453,11 @@ impl AvdManager {
                         .ctx(ErrorCode::Sdk, format!("writing {}", ini.display()))?;
                 }
             }
-            let api = c
-                .get("target")
-                .and_then(|t| t.strip_prefix("android-"))
-                .and_then(|a| a.parse().ok())
-                .unwrap_or(0);
             self.write_pointer(dst, api)?;
             Ok(method)
         });
         if result.is_err() {
-            let _ = std::fs::remove_dir_all(&to);
-            let _ = std::fs::remove_file(self.ini(dst));
+            self.discard_clone(dst);
         }
         result
     }
@@ -493,18 +479,7 @@ impl AvdManager {
         let dir = self.require(name)?;
         self.ensure_stopped(name)?;
         for entry in USER_DATA_ENTRIES {
-            let p = dir.join(entry);
-            let res = if p.is_dir() {
-                std::fs::remove_dir_all(&p)
-            } else {
-                std::fs::remove_file(&p)
-            };
-            match res {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(JidrError::sdk(format!("removing {}: {e}", p.display())));
-                }
-                _ => {}
-            }
+            remove_any(&dir.join(entry))?;
         }
         Ok(())
     }
@@ -577,6 +552,21 @@ pub fn check_snapshot(avd_dir: &Path, name: &str) -> JidrResult<()> {
     Ok(())
 }
 
+/// True when `snapshots/<name>/` exists but the emulator didn't finish
+/// writing it (killed mid-save): the guest memory or `textures.bin` is empty,
+/// or `snapshot.pb` is only its placeholder. Loading one can hang the start.
+pub fn snapshot_unfinished(avd_dir: &Path, name: &str) -> bool {
+    let dir = avd_dir.join("snapshots").join(name);
+    if !dir.is_dir() {
+        return false;
+    }
+    let len = |f: &str| std::fs::metadata(dir.join(f)).map(|m| m.len()).unwrap_or(0);
+    // A file-backed quick boot maps `ram.img`, dirty until it is saved.
+    let ram = len("ram.bin") > 0 || (len("ram.img") > 0 && !dir.join("ram.img.dirty").exists());
+    // A killed save left 11 bytes of `snapshot.pb`; a complete one is over 1 KB.
+    !ram || len("textures.bin") == 0 || len("snapshot.pb") <= 64
+}
+
 /// In a fresh clone: every lock, the per-session files and every snapshot
 /// but `keep` go; `jidr/snapshots.json` keeps only `keep`'s tag (D29: the
 /// root-mode tag travels with the snapshot).
@@ -619,6 +609,17 @@ fn remove_locks(dir: &Path) -> JidrResult<()> {
         }
     }
     Ok(())
+}
+
+fn rename_clone(dir: &Path, name: &str, display_name: &str) -> JidrResult<u32> {
+    let mut c = ConfigIni::read(&dir.join("config.ini"))?;
+    c.set("AvdId", name);
+    c.set("avd.ini.displayname", display_name);
+    c.write(&dir.join("config.ini"))?;
+    Ok(c.get("target")
+        .and_then(|t| t.strip_prefix("android-"))
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0))
 }
 
 fn remove_any(path: &Path) -> JidrResult<()> {
@@ -812,6 +813,29 @@ fn allocated(meta: &std::fs::Metadata) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_killed_save_is_told_from_a_complete_one() {
+        let avd = tempfile::tempdir().unwrap();
+        let dir = avd.path().join("snapshots/default_boot");
+        let unfinished = || snapshot_unfinished(avd.path(), "default_boot");
+        assert!(!unfinished(), "nothing there");
+        let write = |f: &str, len: usize| std::fs::write(dir.join(f), vec![1; len]).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        for (ram, pb, textures) in [(0, 0, 0), (4096, 11, 0), (0, 2000, 8), (4096, 2000, 0)] {
+            write("ram.bin", ram);
+            write("snapshot.pb", pb);
+            write("textures.bin", textures);
+            assert!(unfinished(), "{ram} {pb} {textures}");
+        }
+        write("textures.bin", 8);
+        assert!(!unfinished());
+        std::fs::remove_file(dir.join("ram.bin")).unwrap();
+        write("ram.img", 4096);
+        assert!(!unfinished());
+        write("ram.img.dirty", 0);
+        assert!(unfinished());
+    }
 
     const STUDIO_STYLE: &str = "\
 AvdId = Pixel_5_API_31

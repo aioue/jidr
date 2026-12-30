@@ -39,7 +39,7 @@ struct Rig {
 fn rig() -> Rig {
     let server = Env::new();
     let mut client = Env::new();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let home = server.home.to_str().unwrap().to_owned();
     let ssh_home = server
         .home

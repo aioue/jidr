@@ -459,22 +459,10 @@ impl Env {
         self.studio.join("platform-tools/su-granted").exists()
     }
 
-    /// Simulates the person tapping Grant on the Magisk prompt.
-    pub fn tap_grant(&self) {
-        std::fs::write(self.studio.join("platform-tools/su-granted"), b"1").unwrap();
-    }
-
     /// Makes the shell `su` hang after the grant, as on 2026-11-03, until
     /// the grant is written a second time.
     pub fn stick_su(&self) {
         std::fs::write(self.studio.join("platform-tools/su-stuck"), b"1").unwrap();
-    }
-
-    /// How many times the shell su policy was written.
-    pub fn grant_writes(&self) -> usize {
-        std::fs::read_to_string(self.studio.join("platform-tools/grant-writes"))
-            .map(|s| s.lines().count())
-            .unwrap_or(0)
     }
 
     pub fn revoke_su(&self) {
@@ -489,20 +477,6 @@ impl Env {
             .to_string()
     }
 
-    /// How many times the fake device was asked to shut Android down.
-    pub fn shutdowns(&self) -> usize {
-        std::fs::read_to_string(self.studio.join("platform-tools/shutdowns"))
-            .map(|s| s.lines().count())
-            .unwrap_or(0)
-    }
-
-    /// How many times the fake adb force-stopped the Magisk app.
-    pub fn force_stop_count(&self) -> usize {
-        std::fs::read_to_string(self.studio.join("platform-tools/force-stopped"))
-            .map(|s| s.lines().count())
-            .unwrap_or(0)
-    }
-
     /// The CA certificate files in the fake device's Jidr module.
     pub fn cacert_files(&self) -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(self.studio.join("platform-tools/cacerts"))
@@ -513,13 +487,6 @@ impl Env {
             .unwrap_or_default();
         v.sort();
         v
-    }
-
-    /// How many times the fake device ran the module change script.
-    pub fn cacert_applied(&self) -> usize {
-        std::fs::read_to_string(self.studio.join("platform-tools/cacert-applied"))
-            .map(|s| s.lines().count())
-            .unwrap_or(0)
     }
 
     /// SHA-256 of the pristine `ramdisk.img` the fake SDK provides.
@@ -577,4 +544,92 @@ pub fn test_module_zip(dir: &Path) -> PathBuf {
         .map(|(n, b)| (n.as_str(), b.as_slice()))
         .collect();
     zip_of(dir, "jidrtest-module.zip", &entries)
+}
+
+/// Roots `name` with Magisk the way the CLI does for a local APK
+/// (`--magisk <path>`): imports the fake APK and passes its SHA-256.
+pub async fn to_magisk(env: &Env, name: &str) -> Value {
+    let entry = env
+        .call("cache.import", json!({ "path": env.apk }))
+        .await
+        .unwrap();
+    let sha = entry["sha256"].as_str().unwrap().to_string();
+    env.call(
+        "root.set",
+        json!({ "device": name, "mode": "magisk", "magisk_sha256": sha }),
+    )
+    .await
+    .unwrap()
+}
+
+/// A file under `tests/fixtures`.
+pub fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// The SDK the emulator tests read: `JIDR_TEST_SDK`, by default Android
+/// Studio's.
+pub fn test_sdk() -> PathBuf {
+    std::env::var_os("JIDR_TEST_SDK")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Android/sdk")))
+        .unwrap()
+}
+
+/// The image the emulator tests boot: `JIDR_TEST_IMAGE`, by default API 31
+/// `google_apis` for the host ABI.
+pub fn test_image() -> String {
+    std::env::var("JIDR_TEST_IMAGE").unwrap_or_else(|_| {
+        let abi = if cfg!(target_arch = "aarch64") {
+            "arm64-v8a"
+        } else {
+            "x86_64"
+        };
+        format!("system-images;android-31;google_apis;{abi}")
+    })
+}
+
+/// Runs `method` on the emulator tests' daemon and panics, naming it, when
+/// it fails.
+pub async fn call(daemon: &Arc<Daemon>, ctx: &CallCtx, method: &str, params: Value) -> Value {
+    let (p, _) = daemon.registry().get(method).unwrap();
+    p.call(ctx, method, params)
+        .await
+        .unwrap_or_else(|e| panic!("{method}: {e}"))
+}
+
+/// A daemon on the real emulator backend with the root provider, its Jidr
+/// home at `home`.
+pub fn emulator_daemon(home: &Path) -> Arc<Daemon> {
+    Daemon::builder(
+        DaemonConfig {
+            paths: JidrPaths::under(home),
+            studio_sdk: Some(test_sdk()),
+            idle_timeout: None,
+            sdk_repo: None,
+        },
+        Arc::new(jidr_backend::AospBackend::new()),
+    )
+    .provider(jidr_root::provider())
+    .build()
+    .unwrap()
+}
+
+/// The `root.set` params that root `device` with Magisk. An optional local
+/// APK (`JIDR_TEST_MAGISK`) avoids the runtime download.
+pub async fn magisk_params(daemon: &Arc<Daemon>, ctx: &CallCtx, device: &str) -> Value {
+    let mut params = json!({ "device": device, "mode": "magisk" });
+    if let Some(apk) = std::env::var_os("JIDR_TEST_MAGISK") {
+        let entry = call(
+            daemon,
+            ctx,
+            "cache.import",
+            json!({ "path": apk.to_string_lossy() }),
+        )
+        .await;
+        params["magisk_sha256"] = entry["sha256"].clone();
+    }
+    params
 }

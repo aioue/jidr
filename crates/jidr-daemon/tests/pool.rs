@@ -5,6 +5,7 @@ mod common;
 
 use chrono::{Duration, Utc};
 use common::{Conn, Harness};
+use jidr_daemon::testing::TestDaemon;
 use serde_json::{Value, json};
 
 /// A lean base `Base` made from a running device.
@@ -416,4 +417,108 @@ async fn base_list_expected_mb_is_the_sources_measured_footprint() {
     let list = c.ok("base.list", json!({})).await;
     assert_eq!(list[0]["expected_mb"], 3000, "{list}");
     h.stop().await;
+}
+
+/// Regression: `device.reset` wiped a base's snapshot, and `device.delete`
+/// removed a base or a leased clone behind the pool's back.
+#[tokio::test]
+async fn pool_bases_and_leased_clones_refuse_reset_and_delete() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    let b = base(&mut c).await;
+    let r = c
+        .run("pool.get", json!({ "base": "Base", "ttl_s": 600 }))
+        .await;
+    let clone = r["device"]["name"].clone();
+
+    let e = c.err("device.reset", json!({ "device": "Base" })).await;
+    assert_eq!(e["data"]["code"], "usage", "{e}");
+    assert!(
+        avd_dir(&h, &b)
+            .join("snapshots/jidr-base/ram.bin")
+            .is_file()
+    );
+    let e = c.err("device.delete", json!({ "device": "Base" })).await;
+    assert!(e["message"].as_str().unwrap().contains("base rm"), "{e}");
+    let e = c.err("device.delete", json!({ "device": clone })).await;
+    assert!(
+        e["message"].as_str().unwrap().contains("pool release"),
+        "{e}"
+    );
+
+    // The pool's own removal still works.
+    c.ok("pool.release", json!({ "device": clone })).await;
+    c.ok("base.delete", json!({ "base": "Base" })).await;
+    assert_eq!(c.ok("device.list", json!({})).await[0]["name"], "Src");
+    h.stop().await;
+}
+
+/// A new daemon on the files of a stopped one.
+async fn restart(h: Harness) -> (tempfile::TempDir, TestDaemon, Conn) {
+    let tmp = h.stop_keeping_files().await;
+    let d = TestDaemon::start(tmp.path()).await.unwrap();
+    let mut c = Conn::open(&d.paths.endpoint()).await;
+    c.ok(
+        "hello",
+        json!({ "version": jidr_daemon::VERSION, "client": "test" }),
+    )
+    .await;
+    (tmp, d, c)
+}
+
+/// Regression: after a daemon restart a `--ttl` lease had a new id and
+/// ended within the 2 minute grace period.
+#[tokio::test]
+async fn pool_leases_keep_their_id_and_end_across_a_restart() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    base(&mut c).await;
+    let ttl = c
+        .run("pool.get", json!({ "base": "Base", "ttl_s": 7200 }))
+        .await["lease"]
+        .clone();
+    // Its connection stays open until the daemon stops.
+    let conn = c.run("pool.get", json!({ "base": "Base" })).await["lease"].clone();
+
+    let (_tmp, d, mut c) = restart(h).await;
+    let list = c.ok("pool.list", json!({})).await;
+    let of = |id: &Value| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["lease"]["id"] == *id)
+            .unwrap_or_else(|| panic!("lease {id} is gone: {list}"))["lease"]
+            .clone()
+    };
+    assert_eq!(of(&ttl["id"])["expires_at"], ttl["expires_at"]);
+    assert_eq!(of(&conn["id"])["holder"]["kind"], "ttl");
+    let state = d.daemon.state();
+    let reaped = state.reap(Utc::now() + Duration::seconds(121)).await;
+    assert_eq!(json!(reaped), json!([conn["id"]]), "only the connection's");
+    c.ok("pool.renew", json!({ "lease": ttl["id"] })).await;
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn pool_lease_that_expired_while_the_daemon_was_down_is_reaped() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    base(&mut c).await;
+    c.run("pool.get", json!({ "base": "Base", "ttl_s": 1 }))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    let (_tmp, d, mut c) = restart(h).await;
+    // The reaper's first pass is at start.
+    let mut left = 1;
+    for _ in 0..500 {
+        left = c.ok("pool.list", json!({})).await.as_array().unwrap().len();
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(left, 0);
+    assert_eq!(c.ok("base.list", json!({})).await[0]["leases"], 0);
+    d.stop().await;
 }
