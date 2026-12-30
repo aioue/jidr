@@ -1,5 +1,6 @@
 ---
 // From the Workbench landing design (D41).
+import Wordmark from "./Wordmark.astro";
 import { links } from "../config";
 import { strings } from "../i18n";
 
@@ -9,7 +10,7 @@ const f = t.footer;
 
 <footer class="lfoot">
   <div>
-    <h5 aria-level="2"><bdi lang="en">Jidr</bdi> <span lang="ar" style="color:var(--jidr-color-root)">جذر</span></h5>
+    <h5 aria-level="2"><Wordmark /></h5>
     <ul>
       <li>{f.licences}</li>
       <li><a href={links.repo} data-track="github" data-track-label="footer">{f.source}</a></li>

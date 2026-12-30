@@ -8,9 +8,10 @@ const t = strings(Astro.currentLocale);
 const [feature, genymotion, jidr] = t.compare.head;
 ---
 
-<section class="lp-sec">
-  <h2 class="lp-h2">{t.compare.title}</h2>
-  <p class="lead">{t.compare.lead}</p>
+<section class="w-light jidr-light">
+  <div class="wrap w-flow">
+  <h2 class="w-title">{t.compare.title}</h2>
+  <p class="w-lead">{t.compare.lead}</p>
   <div class="tblbox">
     <table class="cmpt">
       <thead><tr><th scope="col">{feature}</th><th scope="col" lang="en">{genymotion}</th><th scope="col">{jidr}</th></tr></thead>
@@ -23,4 +24,5 @@ const [feature, genymotion, jidr] = t.compare.head;
   </div>
   <p class="fine" style="margin:0">{t.compare.fine}</p>
   <p style="margin:0"><a class="doc-link" href="/vs/genymotion/" hreflang="en">{t.compare.more}</a></p>
+  </div>
 </section>

@@ -1,0 +1,24 @@
+---
+// A device as Jidr's window frames it: a plain bezel whose screen corners
+// follow it (docs/design/system/components/DeviceFrame). Everything is sized
+// from the device's own width, so it scales in one piece. The app on it is
+// the sample courier app the product shots use, in English on both pages (D33).
+interface Props {
+  kind: "phone" | "small" | "tablet";
+}
+const { kind } = Astro.props;
+---
+
+<div class:list={["w-dev", `w-${kind}`]} lang="en" dir="ltr">
+  <div class="w-bezel">
+    <div class="ascr w-screen">
+      <div class="a-h"><small>Delivering to</small><b>Martyrs' Square, Tripoli</b></div>
+      <div class="a-map"><svg viewBox="0 0 300 240" preserveAspectRatio="xMidYMid slice"><path d="M0 0H300V58C262 70 228 50 190 62S118 76 78 66 24 80 0 74Z" fill="#C9D7E0"/><path d="M0 132H300M58 70V240M148 64V240M236 58V240M0 196L300 168" stroke="#FFFFFF" stroke-width="8" fill="none"/><path d="M148 132L190 170 236 182" stroke="#1F4FB8" stroke-width="3" stroke-dasharray="6 5" fill="none"/><circle cx="148" cy="132" r="8" fill="#1F4FB8" stroke="#FFFFFF" stroke-width="3"/></svg></div>
+      <div class="a-card"><b>Courier is 4 min away</b><span>3 items · paid</span></div>
+      <div class="a-btn">Track order</div>
+      {kind !== "small" && <div class="a-list"><div><span>Bakery</span><span>0.4 km</span></div><div><span>Pharmacy</span><span>0.9 km</span></div></div>}
+      <div class="a-grow"></div>
+      <div class="a-nav"><i></i></div>
+    </div>
+  </div>
+</div>

@@ -3,22 +3,23 @@
 // Strings ending in `Html`, and feature bodies, carry inline markup and render
 // with set:html.
 //
-// The app itself is English-only for the MVP (D33), so what depicts the app
-// (the product shot, the Rooted badge, the agent transcript, commands) stays
-// English on both pages.
+// What depicts the app (the devices, the Library capture, the Rooted sheet, the
+// agent transcript, commands) stays English on both pages (D33).
 
 export const locales = ["en", "ar"] as const;
 export type Locale = (typeof locales)[number];
 
 const en = {
   lang: "en",
+  // The language's own name, shown in the language menu.
+  name: "English",
   dir: "ltr",
   home: "/",
   ogLocale: "en_US",
-  title: "Jidr: rooted Android emulators and slim iOS simulators for Mac",
+  title: "Jidr: rooted Android emulators for Mac, Linux and Windows",
   description: {
-    soon: "Jidr (جذر) is a free, open-source Android emulator for Apple Silicon Macs with one-click rooted devices, a CLI and an MCP server for AI agents. It also drives Xcode's iOS simulators, slimmed to about 1 GB of RAM each. Coming soon.",
-    launch: "Jidr (جذر) is a free, open-source Android emulator for Apple Silicon Macs with one-click rooted devices, a CLI and an MCP server for AI agents. It also drives Xcode's iOS simulators, slimmed to about 1 GB of RAM each.",
+    soon: "Jidr (جذر) is a free, open-source Android emulator for Mac, Linux and Windows with one-click rooted devices, a CLI and an MCP server for AI agents. On a Mac it also drives Xcode's iOS simulators, slimmed to about 1 GB of RAM each. Coming soon.",
+    launch: "Jidr (جذر) is a free, open-source Android emulator for Mac, Linux and Windows with one-click rooted devices, a CLI and an MCP server for AI agents. On a Mac it also drives Xcode's iOS simulators, slimmed to about 1 GB of RAM each.",
   },
   ogImageAlt: "Jidr جذر: the Jidr symbol, a root growing into a phone outline",
   skip: "Skip to content",
@@ -30,62 +31,60 @@ const en = {
     agents: "Agents",
     docs: "Docs",
     star: "Star",
+    language: "Language",
   },
-  // The link to the other language, written in that language.
-  other: { href: "/ar/", lang: "ar", label: "العربية" },
   hero: {
-    pill: { soon: "Coming soon · free and open source", launch: "Free and open source" },
-    titleHtml: "Android on your Mac.<br />Rooted in a minute.",
-    lede: "Jidr creates and runs virtual Android phones and tablets on Apple Silicon. Pick Full root and Magisk is set up and verified for you. Building for iOS too? Jidr drives your Xcode simulators, slimmed to about 1 GB each. Desktop app, CLI and MCP server.",
+    titleHtml: "Android on Mac, Linux and Windows.<br />Rooted in a minute.",
+    lede: "Pick Full root and Magisk is set up and verified for you. A desktop app, a CLI and an MCP server, free and open source.",
     star: "Star on GitHub",
     sponsor: "Sponsor",
-    download: "Download for Mac",
-    github: "View on GitHub",
-    meta: { soon: ["Free forever", "no account", "macOS 14+ on Apple Silicon"], launch: ["macOS 14+", "Apple Silicon"] },
-    version: (v: string) => `v${v}`,
-    downloads: (n: string) => `${n}+ downloads`,
-    brew: "or brew install --cask abdurahmanalmehdi/tap/jidr",
-    upgrade: "update with brew upgrade --cask jidr",
-  },
-  shotLabel: "The Jidr app: device list, a phone running a delivery app, and the GPS panel",
-  root: {
-    eyebrow: "One-click root",
-    title: "Pick Full root. Get a verified badge.",
-    lead: "Jidr does the patching you would otherwise do by hand, then checks that su really works before it says Rooted.",
-    stepsHtml: [
-      "Download Magisk 30.7",
-      "Patch the boot image, keep the original",
-      "Reboot (about 40 s)",
-      "Install the Magisk app",
-      "Verify <code>su -c id</code>",
+    download: "Download for",
+    // Each platform's name and the shortest true requirement.
+    platforms: [
+      ["mac", "Mac", "Apple Silicon"],
+      ["linux", "Linux", "x86_64"],
+      ["windows", "Windows", "11, x64"],
     ],
-    step: (n: number) => `step ${n}`,
+    meta: (version: string, downloads: string) => `v${version}, ${downloads}+ downloads`,
+    soon: "Coming soon",
+    devicesLabel: "Three Jidr devices standing side by side: a phone with no root, a phone with full root and a tablet with shell root",
+  },
+  root: {
+    modes: {
+      none: ["No root", "Stock Android."],
+      shell: ["Shell root", "adb root, after every boot."],
+    },
+    title: "Full root goes all the way down.",
+    lead: "Jidr does the patching you would otherwise do by hand, then checks that su really works before it says Rooted.",
+    steps: [
+      ["Download Magisk 30.7", ""],
+      ["Patch the boot image", "The original is kept."],
+      ["Reboot", "About 40 s."],
+      ["Install the Magisk app", ""],
+      ["Verify", "<code>su -c id</code> has to answer <code>uid=0(root)</code>."],
+    ],
+    sheetLabel: "Jidr's Rooted sheet: Magisk 30.7, app installed, boot image patched, original kept, 5 of 5 steps",
     failure: "If a step fails you see which one and why, with the log, and one click puts the device back the way it was.",
     integrity: "Rooted emulators can't pass Play Integrity. Jidr says so wherever it matters.",
   },
   features: {
     title: "Everything you test on, nothing to pay",
-    items: [
-      ["key", "One-click root", "None, Shell root or Full root with Magisk. Jidr patches, reboots and verifies, then shows the badge."],
-      ["pin", "GPS and route replay", "Set a point on the map or replay a GPX/KML route at 1×, 2× or 4×."],
-      ["battery", "Sensors", "Battery, rotation, network speed and delay, fingerprint, clipboard, microphone."],
-      ["history", "Snapshots", "Save and restore states. Each snapshot remembers the root mode it was taken in."],
-      ["bot", "Agent-native", "Every button is a CLI command and an MCP tool: screenshot, tap, type, read logs."],
-      ["shell", "CLI with JSON", "Create, boot, test and destroy headless in CI. Every command has <code>--json</code>."],
-      ["smartphone", "iOS simulators", "On a Mac with Xcode: boot your simulators, install builds, tap, type and read the UI tree from the CLI or an agent, and watch them in the app."],
-      ["slim", "Slim simulators", "Turn off about 170 background services a test doesn't need: about 1 GB of RAM instead of about 4 GB. iOS 18.5 or later."],
-      ["plug", "Your USB phones", "Android phones with USB debugging show up next to the emulators: screenshots, installs, logcat and a shell."],
-    ],
+    library: ["One library for every device", "Emulators, your Xcode simulators and Android phones on USB sit in one list, with their status and root mode in view."],
+    libraryAlt: "The Jidr app: a list of devices with their root badges, and one device's Android version, hardware, root health and snapshots",
+    platforms: ["Mac. Linux. Windows.", "The same desktop app, CLI and MCP server on all three.", "Get Jidr"],
+    gps: ["GPS and route replay", "Set a point on the map or replay a GPX/KML route at 1×, 2× or 4×."],
+    sensors: ["Sensors", "Battery, rotation, light, fingerprint, clipboard and microphone, set by hand or by script."],
+    network: ["Bad networks on demand", "Speed and delay from LTE down to GSM. On rooted devices with Android 12 or later, packet loss and bad DNS too."],
+    snapshots: ["Snapshots", "Save and restore states. Each snapshot remembers the root mode it was taken in."],
+    commands: ["Every button is a command", "Create, boot, test and destroy devices headless in CI. Every command has <code>--json</code>, and agents get the same actions as MCP tools."],
   },
   simulators: {
-    eyebrow: "iOS simulators",
     title: "Building for iOS too? Slim simulators, about 1 GB each.",
     lead: "On a Mac with Xcode, Jidr lists, boots and drives your iOS simulators from the same app, CLI and MCP server as your Android devices. Slim turns off about 170 background services a test run doesn't need, so a simulator uses about 1 GB of RAM instead of about 4 GB, and more of them fit on one Mac.",
     usageLabel: "RAM per booted simulator",
     stock: "Stock simulator",
     stockSize: "~4 GB",
-    badge: "Slim",
-    slim: "simulator",
+    slim: "Slim simulator",
     slimSize: "~1 GB",
     proof: [
       ["Mac", "16 GB, Apple Silicon"],
@@ -106,7 +105,6 @@ const en = {
     more: "Full comparison with Genymotion Desktop →",
   },
   agents: {
-    eyebrow: "MCP server",
     title: "Let an agent drive. Watch it work.",
     lead: "Add Jidr to Claude or any MCP client and the agent can see and operate a device while you watch the device window. The device shows Busy · in use by agent. On a Mac with Xcode, simulator_lease gives each session a slim iOS simulator of its own.",
     tools: [
@@ -125,12 +123,19 @@ const en = {
     terminal: "Terminal",
   },
   download: {
-    system: "macOS 14+ · Apple Silicon (arm64)",
+    title: "Get Jidr",
+    lead: "Free, with no account and no telemetry. On first launch Jidr finds or downloads the Android SDK, after you accept Google's license.",
+    platforms: {
+      mac: ["Mac", "macOS 14 or later on Apple Silicon.", "iOS simulators also need Xcode."],
+      linux: ["Linux", "x86_64 with KVM and glibc 2.35 or later.", "Also as a tarball in the release."],
+      windows: ["Windows", "Windows 11 on x64, with the Windows Hypervisor Platform on.", "The installer isn't signed yet, so SmartScreen may warn you: check the SHA-256 first."],
+    },
+    files: { dmg: "Download DMG", appimage: "Download AppImage", deb: "Download .deb", msi: "Download MSI" },
     size: (mb: string) => `${mb} MB`,
     sha: "SHA-256",
+    setup: "Setup steps",
+    brew: "Or with Homebrew",
     all: "All releases and notes on GitHub",
-    linux: "On x86_64 Linux? Get the desktop app as an AppImage, a .deb or a tarball",
-    windows: "On x86_64 Windows 11? Get the desktop app and the CLI as an MSI in the GitHub release assets",
   },
   copy: { label: "Copy", done: "Copied" },
   docs: {
@@ -157,7 +162,7 @@ const en = {
     blog: "Blog",
     copyright: "© 2026 Jidr contributors",
     analytics: "This site counts visits with cookieless PostHog. The app sends nothing.",
-    downloaded: "Downloaded on your Mac",
+    downloaded: "Downloaded on your computer",
     downloadedItems: [
       "Android Emulator and system images: Google, under the Android SDK License, accepted in the app",
       "Magisk: GPL-3.0",
@@ -182,13 +187,14 @@ export type Strings = typeof en;
 
 const ar: Strings = {
   lang: "ar",
+  name: "العربية",
   dir: "rtl",
   home: "/ar/",
   ogLocale: "ar_AR",
-  title: "جذر: محاكيات أندرويد بصلاحيات الجذر ومحاكيات iOS مُخفَّفة لأجهزة ماك",
+  title: "جذر: محاكيات أندرويد بصلاحيات الجذر لماك ولينكس وويندوز",
   description: {
-    soon: "جذر (Jidr) محاكي أندرويد مجاني ومفتوح المصدر لأجهزة ماك بمعالج Apple Silicon، مع أجهزة بصلاحيات الجذر بنقرة واحدة، وأداة سطر أوامر، وخادم MCP لوكلاء الذكاء الاصطناعي. ويشغّل أيضًا محاكيات iOS من Xcode مُخفَّفةً إلى نحو 1 GB من الذاكرة لكل منها. قريبًا.",
-    launch: "جذر (Jidr) محاكي أندرويد مجاني ومفتوح المصدر لأجهزة ماك بمعالج Apple Silicon، مع أجهزة بصلاحيات الجذر بنقرة واحدة، وأداة سطر أوامر، وخادم MCP لوكلاء الذكاء الاصطناعي. ويشغّل أيضًا محاكيات iOS من Xcode مُخفَّفةً إلى نحو 1 GB من الذاكرة لكل منها.",
+    soon: "جذر (Jidr) محاكي أندرويد مجاني ومفتوح المصدر لماك ولينكس وويندوز، مع أجهزة بصلاحيات الجذر بنقرة واحدة، وأداة سطر أوامر، وخادم MCP لوكلاء الذكاء الاصطناعي. وعلى جهاز ماك يشغّل أيضًا محاكيات iOS من Xcode مُخفَّفةً إلى نحو 1 GB من الذاكرة لكل منها. قريبًا.",
+    launch: "جذر (Jidr) محاكي أندرويد مجاني ومفتوح المصدر لماك ولينكس وويندوز، مع أجهزة بصلاحيات الجذر بنقرة واحدة، وأداة سطر أوامر، وخادم MCP لوكلاء الذكاء الاصطناعي. وعلى جهاز ماك يشغّل أيضًا محاكيات iOS من Xcode مُخفَّفةً إلى نحو 1 GB من الذاكرة لكل منها.",
   },
   ogImageAlt: "جذر Jidr: رمز جذر، جذرٌ ينمو على هيئة هاتف",
   skip: "انتقل إلى المحتوى",
@@ -200,61 +206,59 @@ const ar: Strings = {
     agents: "الوكلاء",
     docs: "التوثيق",
     star: "نجمة",
+    language: "اللغة",
   },
-  other: { href: "/", lang: "en", label: "English" },
   hero: {
-    pill: { soon: "قريبًا · مجاني ومفتوح المصدر", launch: "مجاني ومفتوح المصدر" },
-    titleHtml: "أندرويد على جهاز ماك.<br />بصلاحيات الجذر في دقيقة.",
-    lede: "جذر ينشئ هواتف وأجهزة لوحية أندرويد افتراضية ويشغّلها على Apple Silicon. اختر «جذر كامل» ويُثبَّت Magisk ويُتحقَّق منه نيابةً عنك. تطوّر لـ iOS أيضًا؟ يشغّل جذر محاكيات Xcode لديك مُخفَّفةً إلى نحو 1 GB لكل منها. تطبيق سطح مكتب وأداة سطر أوامر وخادم MCP.",
+    titleHtml: "أندرويد على ماك ولينكس وويندوز.<br />بصلاحيات الجذر في دقيقة.",
+    lede: "اختر «جذر كامل» ويُثبَّت Magisk ويُتحقَّق منه نيابةً عنك. تطبيق سطح مكتب وأداة سطر أوامر وخادم MCP، مجانًا وبمصدر مفتوح.",
     star: "ضع نجمة على GitHub",
     sponsor: "ادعم جذر",
-    download: "نزّله لجهاز ماك",
-    github: "اعرضه على GitHub",
-    meta: { soon: ["macOS 14+", "Apple Silicon"], launch: ["macOS 14+", "Apple Silicon"] },
-    version: (v: string) => `الإصدار ${v}`,
-    downloads: (n: string) => `أكثر من ${n} تنزيل`,
-    brew: "أو brew install --cask abdurahmanalmehdi/tap/jidr",
-    upgrade: "وللتحديث brew upgrade --cask jidr",
-  },
-  shotLabel: "تطبيق جذر: قائمة الأجهزة، وهاتف يشغّل تطبيق توصيل، ولوحة GPS",
-  root: {
-    eyebrow: "الجذر بنقرة واحدة",
-    title: "اختر «جذر كامل». واحصل على شارة موثَّقة.",
-    lead: "يتولى جذر الترقيع الذي كنت ستجريه بيدك، ثم يتحقق من أن su يعمل فعلًا قبل أن يعرض شارة Rooted.",
-    stepsHtml: [
-      "تنزيل Magisk 30.7",
-      "ترقيع صورة الإقلاع مع الاحتفاظ بالأصلية",
-      "إعادة التشغيل (نحو 40 ثانية)",
-      "تثبيت تطبيق Magisk",
-      "التحقق بالأمر <code>su -c id</code>",
+    download: "نزّله على",
+    platforms: [
+      ["mac", "ماك", "Apple Silicon"],
+      ["linux", "لينكس", "x86_64"],
+      ["windows", "ويندوز", "11، x64"],
     ],
-    step: (n: number) => `الخطوة ${n}`,
+    meta: (version: string, downloads: string) => `الإصدار ${version}، أكثر من ${downloads} تنزيل`,
+    soon: "قريبًا",
+    devicesLabel: "ثلاثة أجهزة في جذر جنبًا إلى جنب: هاتف بلا جذر، وهاتف بجذر كامل، وجهاز لوحي بجذر Shell",
+  },
+  root: {
+    modes: {
+      none: ["بلا جذر", "أندرويد كما هو."],
+      shell: ["جذر Shell", "adb root بعد كل إقلاع."],
+    },
+    title: "الجذر الكامل يصل إلى العمق.",
+    lead: "يتولى جذر الترقيع الذي كنت ستجريه بيدك، ثم يتحقق من أن su يعمل فعلًا قبل أن يعرض شارة Rooted.",
+    steps: [
+      ["تنزيل Magisk 30.7", ""],
+      ["ترقيع صورة الإقلاع", "مع الاحتفاظ بالأصلية."],
+      ["إعادة التشغيل", "نحو 40 ثانية."],
+      ["تثبيت تطبيق Magisk", ""],
+      ["التحقق", "يجب أن يجيب <code>su -c id</code> بـ <code>uid=0(root)</code>."],
+    ],
+    sheetLabel: "نافذة Rooted في جذر: Magisk 30.7، والتطبيق مثبَّت، وصورة الإقلاع مرقَّعة مع الاحتفاظ بالأصلية، و5 من 5 خطوات",
     failure: "إن تعثّرت خطوة، ترى أيّها ولماذا مع السجل، وبنقرة واحدة يعود الجهاز كما كان.",
     integrity: "المحاكيات ذات صلاحيات الجذر لا تجتاز فحص Play Integrity، وجذر ينبّهك إلى ذلك حيثما يهمّ.",
   },
   features: {
     title: "كل ما تختبر عليه، دون أن تدفع شيئًا",
-    items: [
-      ["key", "الجذر بنقرة واحدة", "بلا جذر، أو جذر Shell، أو جذر كامل مع Magisk. يرقّع التطبيق الجهاز ويعيد تشغيله ويتحقق منه، ثم يعرض الشارة."],
-      ["pin", "GPS وإعادة تشغيل المسارات", "حدّد نقطة على الخريطة، أو أعد تشغيل مسار GPX/KML بسرعة 1× أو 2× أو 4×."],
-      ["battery", "الحسّاسات", "البطارية، والتدوير، وسرعة الشبكة وتأخيرها، والبصمة، والحافظة، والميكروفون."],
-      ["history", "اللقطات", "احفظ حالات الجهاز واستعدها. كل لقطة تتذكر وضع الجذر الذي التُقطت فيه."],
-      ["bot", "مصمَّم للوكلاء", "كل زر هو أمر في سطر الأوامر وأداة MCP: لقطة شاشة، ونقر، وكتابة، وقراءة السجلات."],
-      ["shell", "سطر أوامر بمخرجات JSON", "أنشئ الأجهزة وشغّلها واختبرها واحذفها دون واجهة في CI. كل أمر يقبل <code>--json</code>."],
-      ["smartphone", "محاكيات iOS", "على جهاز ماك مع Xcode: شغّل محاكياتك وثبّت تطبيقاتك وانقر واكتب واقرأ شجرة الواجهة من سطر الأوامر أو عبر وكيل، وتابعها في التطبيق."],
-      ["slim", "محاكيات مُخفَّفة", "أوقف نحو 170 خدمة خلفية لا يحتاجها الاختبار: نحو 1 GB من الذاكرة بدل نحو 4 GB. يتطلب iOS 18.5 أو أحدث."],
-      ["plug", "هواتفك عبر USB", "تظهر هواتف أندرويد التي فُعّل فيها تصحيح USB بجانب المحاكيات: لقطات الشاشة وتثبيت التطبيقات وlogcat وواجهة الأوامر."],
-    ],
+    library: ["مكتبة واحدة لكل أجهزتك", "المحاكيات ومحاكيات Xcode وهواتف أندرويد الموصولة عبر USB في قائمة واحدة، مع حالة كل جهاز ووضع جذره."],
+    libraryAlt: "تطبيق جذر: قائمة أجهزة مع شارات الجذر، وتفاصيل جهاز واحد: إصدار أندرويد والعتاد وحالة الجذر واللقطات",
+    platforms: ["ماك. لينكس. ويندوز.", "تطبيق سطح المكتب وسطر الأوامر وخادم MCP نفسها على الأنظمة الثلاثة.", "نزّل جذر"],
+    gps: ["GPS وإعادة تشغيل المسارات", "حدّد نقطة على الخريطة، أو أعد تشغيل مسار GPX/KML بسرعة 1× أو 2× أو 4×."],
+    sensors: ["الحسّاسات", "البطارية والتدوير والإضاءة والبصمة والحافظة والميكروفون، يدويًا أو بسكربت."],
+    network: ["شبكة سيئة عند الطلب", "سرعة وتأخير من LTE حتى GSM. وعلى الأجهزة ذات صلاحيات الجذر بأندرويد 12 فأحدث، فقدان الحزم وأعطال DNS أيضًا."],
+    snapshots: ["اللقطات", "احفظ حالات الجهاز واستعدها. كل لقطة تتذكر وضع الجذر الذي التُقطت فيه."],
+    commands: ["كل زر هو أمر", "أنشئ الأجهزة وشغّلها واختبرها واحذفها دون واجهة في CI. كل أمر يقبل <code>--json</code>، وللوكلاء الأفعال نفسها كأدوات MCP."],
   },
   simulators: {
-    eyebrow: "محاكيات iOS",
     title: "تطوّر لـ iOS أيضًا؟ محاكيات مُخفَّفة، نحو 1 GB لكل منها.",
     lead: "على جهاز ماك مع Xcode، يعرض جذر محاكيات iOS لديك ويشغّلها ويتحكم بها من التطبيق وسطر الأوامر وخادم MCP نفسها التي تدير بها أجهزة أندرويد. يوقف التخفيف نحو 170 خدمة خلفية لا يحتاجها الاختبار، فيستهلك المحاكي نحو 1 GB من الذاكرة بدل نحو 4 GB، ويتسع جهاز ماك واحد لعدد أكبر منها.",
     usageLabel: "الذاكرة لكل محاكٍ قيد التشغيل",
     stock: "محاكٍ عادي",
     stockSize: "~4 GB",
-    badge: "مُخفَّف",
-    slim: "محاكٍ",
+    slim: "محاكٍ مُخفَّف",
     slimSize: "~1 GB",
     proof: [
       ["جهاز ماك", "16 GB، Apple Silicon"],
@@ -275,7 +279,6 @@ const ar: Strings = {
     more: "المقارنة الكاملة مع Genymotion Desktop (بالإنجليزية) ←",
   },
   agents: {
-    eyebrow: "خادم MCP",
     title: "دع وكيلًا يقود، وراقبه وهو يعمل.",
     lead: "أضف جذر إلى Claude أو أي عميل MCP، فيرى الوكيل الجهاز ويشغّله بينما تتابع نافذة الجهاز. ويظهر على الجهاز أن الوكيل يستخدمه. وعلى جهاز ماك مع Xcode، تمنح simulator_lease كل جلسة محاكي iOS مُخفَّفًا خاصًا بها.",
     tools: [
@@ -294,12 +297,19 @@ const ar: Strings = {
     terminal: "الطرفية",
   },
   download: {
-    system: "macOS 14+ · Apple Silicon (arm64)",
+    title: "نزّل جذر",
+    lead: "مجاني، بلا حساب وبلا تتبّع. عند أول تشغيل يعثر جذر على Android SDK أو ينزّله بعد أن تقبل رخصة Google.",
+    platforms: {
+      mac: ["ماك", "macOS 14 أو أحدث على Apple Silicon.", "محاكيات iOS تتطلب Xcode أيضًا."],
+      linux: ["لينكس", "معالج x86_64 مع KVM وglibc 2.35 أو أحدث.", "ومتاح أيضًا كأرشيف tar ضمن الإصدار."],
+      windows: ["ويندوز", "ويندوز 11 على x64 مع تفعيل Windows Hypervisor Platform.", "المثبِّت غير موقَّع بعد، فقد يحذّرك SmartScreen: تحقق من SHA-256 أولًا."],
+    },
+    files: { dmg: "نزّل DMG", appimage: "نزّل AppImage", deb: "نزّل ‎.deb", msi: "نزّل MSI" },
     size: (mb: string) => `${mb} MB`,
     sha: "SHA-256",
+    setup: "خطوات الإعداد",
+    brew: "أو عبر Homebrew",
     all: "كل الإصدارات وملاحظاتها على GitHub",
-    linux: "على لينكس x86_64؟ نزّل تطبيق سطح المكتب بصيغة AppImage أو ‎.deb أو أرشيف tar",
-    windows: "على ويندوز 11 x86_64؟ نزّل تطبيق سطح المكتب وأداة سطر الأوامر بصيغة MSI من ملفات إصدار GitHub",
   },
   copy: { label: "نسخ", done: "نُسخ" },
   docs: {
@@ -353,3 +363,6 @@ const all: Record<Locale, Strings> = { en, ar };
 export function strings(locale: string | undefined): Strings {
   return all[(locale as Locale) ?? "en"] ?? en;
 }
+
+/** Whether the page at `path` exists in every language: only the home page does. */
+export const translated = (path: string) => locales.some((l) => strings(l).home === path);

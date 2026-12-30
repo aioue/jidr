@@ -1304,9 +1304,9 @@ bdi.ltr,.ltr{direction:ltr;unicode-bidi:isolate}
 .lp{font-family:var(--jidr-font-family-ui);font-size:var(--jidr-type-web-body-size);line-height:var(--jidr-type-web-body-line-height);container-type:inline-size;min-width:0}
 .lp-nav{display:flex;align-items:center;gap:18px;padding:14px 4px;flex-wrap:wrap}
 .lp-nav .logo{font-size:19px;font-weight:700;letter-spacing:-.02em;display:flex;align-items:baseline;gap:8px;color:inherit;text-decoration:none}
-.lp-nav .logo span{font-family:var(--jidr-font-family-arabic);font-size:15px;font-weight:600;color:var(--jidr-color-root)}
+.lp-nav .logo [lang="ar"]{font-family:var(--jidr-font-family-arabic);font-weight:600;letter-spacing:0;color:var(--jidr-color-root)}
 .lp-nav .grow{flex:1}
-.lp-nav nav{display:flex;gap:18px;font-size:14px;flex-wrap:wrap}
+.lp-nav nav{display:flex;align-items:center;gap:18px;font-size:14px;flex-wrap:wrap}
 .lp-nav nav a{color:var(--jidr-color-text-secondary);text-decoration:none}
 .lp-nav nav a:hover{color:var(--jidr-color-text-primary)}
 .star{display:inline-flex;align-items:center;height:32px;border:1px solid var(--jidr-color-border-default);border-radius:8px;overflow:hidden;font-size:13px;font-weight:500;color:inherit;text-decoration:none}

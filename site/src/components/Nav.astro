@@ -1,6 +1,8 @@
 ---
 import symbol from "../../public/symbol.svg?raw";
 import Icon from "./Icon.astro";
+import LanguageMenu from "./LanguageMenu.astro";
+import Wordmark from "./Wordmark.astro";
 import { links, phase, stars } from "../config";
 import { strings } from "../i18n";
 
@@ -10,7 +12,7 @@ const mark = symbol.replace("<svg", '<svg class="mark" aria-hidden="true"');
 ---
 
 <header class="lp-nav">
-  <a class="logo" href={t.home}><Fragment set:html={mark} /><bdi lang="en">Jidr</bdi> <span lang="ar">جذر</span></a>
+  <a class="logo" href={t.home}><Fragment set:html={mark} /><Wordmark /></a>
   <span class="grow"></span>
   <nav aria-label={t.nav.label}>
     <a class="hide-sm" href={`${t.home}#features`}>{t.nav.features}</a>
@@ -18,7 +20,7 @@ const mark = symbol.replace("<svg", '<svg class="mark" aria-hidden="true"');
     <a class="hide-sm" href={`${t.home}#ios`}>{t.nav.ios}</a>
     {phase === "launch" && <a class="hide-sm" href={`${t.home}#agents`}>{t.nav.agents}</a>}
     {phase === "launch" && <a class="hide-sm" href={`${t.home}#docs`}>{t.nav.docs}</a>}
-    <a class="lang-switch" href={t.other.href} lang={t.other.lang} hreflang={t.other.lang}>{t.other.label}</a>
   </nav>
+  <LanguageMenu />
   <a class="star" href={links.repo} data-track="github" data-track-label="nav-star"><span><Icon name="star" class="ic i14" />{t.nav.star}</span><em>{stars}</em></a>
 </header>

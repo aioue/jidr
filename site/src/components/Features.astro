@@ -1,16 +1,58 @@
 ---
-// From the Workbench landing design (D41, concept 8A).
-import Icon, { type IconName } from "./Icon.astro";
+// The feature tiles. What they show is the app's: a real capture of the
+// Library, the sample device's values, the network panel's own figures
+// (crates/jidr-ui/ui/widgets/panels.slint) and commands from docs/cli.md.
+import library from "../assets/library.webp";
+import Icon from "./Icon.astro";
 import { strings } from "../i18n";
 
 const t = strings(Astro.currentLocale);
+const f = t.features;
+const speeds = [
+  ["LTE", "58 Mbit/s", 100],
+  ["HSDPA", "14 Mbit/s", 62],
+  ["EDGE", "474 kbit/s", 30],
+  ["GSM", "14 kbit/s", 6],
+] as const;
+const snapshots = ["Clean install", "Logged in test account", "Quick boot"];
 ---
 
-<section class="lp-sec" id="features">
-  <h2 class="lp-h2">{t.features.title}</h2>
-  <div class="fgrid">
-    {t.features.items.map(([icon, title, body]) => (
-      <div class="feat"><span class="fi"><Icon name={icon as IconName} class="ic i16" /></span><h4 aria-level="3">{title}</h4><p set:html={body} /></div>
-    ))}
+<section class="w-light jidr-light" id="features">
+  <div class="wrap">
+    <h2 class="w-title">{f.title}</h2>
+    <div class="w-tiles">
+      <div class="w-tile w-library">
+        <h3>{f.library[0]}</h3><p>{f.library[1]}</p>
+        <img src={library.src} width={library.width} height={library.height} alt={f.libraryAlt} loading="lazy" decoding="async" />
+      </div>
+      <div class="w-tile w-platforms">
+        <h3 class="w-big">{f.platforms[0]}</h3>
+        <div><p>{f.platforms[1]}</p><a href="#download">{f.platforms[2]}</a></div>
+      </div>
+      <div class="w-tile w-gps">
+        <div class="w-map" aria-hidden="true" dir="ltr"><svg viewBox="0 0 400 210" preserveAspectRatio="xMidYMid slice"><path d="M-10 152H410M70 -10V220M196 -10V220M322 -10V220M-10 62L410 34" class="st" /><path d="M36 184C96 168 88 108 150 104S214 128 262 92 322 50 372 42" class="rt" /><circle cx="262" cy="92" r="13" class="pt" /></svg></div>
+        <h3>{f.gps[0]}</h3><p>{f.gps[1]}</p>
+      </div>
+      <div class="w-tile w-sensors">
+        <div class="w-battery" aria-hidden="true" dir="ltr"><span>64%</span></div>
+        <h3>{f.sensors[0]}</h3><p>{f.sensors[1]}</p>
+      </div>
+      <div class="w-tile w-network">
+        <div class="w-speeds" aria-hidden="true" dir="ltr">
+          {speeds.map(([name, speed, width]) => <div><b>{name}</b><i style={`width:${width}%`}></i><span>≈ {speed}</span></div>)}
+        </div>
+        <h3>{f.network[0]}</h3><p>{f.network[1]}</p>
+      </div>
+      <div class="w-tile w-snapshots">
+        <div class="w-stack" aria-hidden="true" lang="en">
+          {snapshots.map((name) => <span><Icon name="history" class="ic i16" />{name}</span>)}
+        </div>
+        <h3>{f.snapshots[0]}</h3><p>{f.snapshots[1]}</p>
+      </div>
+      <div class="w-tile w-commands">
+        <pre lang="en" dir="ltr">{["jidr device create ci-phone --image 35", "jidr root set ci-phone magisk", "jidr install ci-phone app.apk", "jidr --json screenshot ci-phone"].map((line, i) => <>{i > 0 && "\n"}<span>$ </span>{line}</>)}</pre>
+        <h3>{f.commands[0]}</h3><p set:html={f.commands[1]} />
+      </div>
+    </div>
   </div>
 </section>

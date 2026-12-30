@@ -1,32 +1,57 @@
 ---
-// From the Workbench landing design (D41, concept 8A).
+// The sky: the headline, a download per platform, and three devices standing
+// on the ground line. Their roots are in RootShowcase, right below.
+import Device from "./Device.astro";
 import Icon from "./Icon.astro";
+import Nav from "./Nav.astro";
 import { downloadsFloor, links, phase, release } from "../config";
 import { strings } from "../i18n";
 
 const t = strings(Astro.currentLocale);
-const meta =
-  phase === "launch"
-    ? [...t.hero.meta.launch, t.hero.version(release.version), t.hero.downloads(downloadsFloor), ...(release.homebrew ? [t.hero.brew] : [])]
-    : t.hero.meta.soon;
+const { appimage, msi } = release.files;
+const downloads: Record<string, string> = {
+  mac: links.dmg,
+  linux: appimage?.url ?? links.releases,
+  windows: msi?.url ?? links.releases,
+};
 ---
 
-<section class="lp-hero">
-  <span class="pillnote"><Icon name="dot" class="ic fill i8" style="color:var(--jidr-color-positive)" />{t.hero.pill[phase]}</span>
-  <h1 set:html={t.hero.titleHtml} />
-  <p>{t.hero.lede}</p>
+<div class="w-sky">
+  <div class="wrap"><Nav /></div>
+  <section class="wrap w-hero">
+    <h1 set:html={t.hero.titleHtml} />
+    <p>{t.hero.lede}</p>
+    {
+      phase === "launch" ? (
+        <>
+          <div class="w-get" role="group" aria-label={t.download.title}>
+            {t.hero.platforms.map(([id, name, needs]) => (
+              <a href={downloads[id]} data-os={id} data-track="download" data-track-label={`hero-${id}`}>
+                <Icon name="download" class="ic i20" /><span><span class="w-hidden">{t.hero.download} </span><b>{name}</b><bdi>{needs}</bdi></span>
+              </a>
+            ))}
+          </div>
+          <p class="w-meta">{t.hero.meta(release.version, downloadsFloor)}</p>
+        </>
+      ) : (
+        <div class="w-get">
+          <a href={links.repo} data-os="mac" data-track="github" data-track-label="hero-star"><Icon name="star" class="ic i20" /><span><b>{t.hero.star}</b><bdi>{t.hero.soon}</bdi></span></a>
+        </div>
+      )
+    }
+  </section>
+  <div class="w-yard" role="img" aria-label={t.hero.devicesLabel}>
+    <Device kind="small" />
+    <Device kind="phone" />
+    <Device kind="tablet" />
+  </div>
+</div>
+
+<script is:inline>
+  // The visitor's own platform gets the filled button; without a match the Mac keeps it.
   {
-    phase === "launch" ? (
-      <div class="cta">
-        <a class="btn btn-primary btn-lg" href={links.dmg} data-track="download" data-track-label="hero"><Icon name="download" class="ic i16" />{t.hero.download}</a>
-        <a class="btn btn-lg" href={links.repo} data-track="github" data-track-label="hero">{t.hero.github}</a>
-      </div>
-    ) : (
-      <div class="cta">
-        <a class="btn btn-primary btn-lg" href={links.repo} data-track="github" data-track-label="hero-star"><Icon name="star" class="ic i16" />{t.hero.star}</a>
-        {links.sponsors && <a class="btn btn-lg" href={links.sponsors}><Icon name="heart" class="ic i16" />{t.hero.sponsor}</a>}
-      </div>
-    )
+    const ua = navigator.userAgent;
+    const os = /Windows/.test(ua) ? "windows" : /Linux|X11/.test(ua) && !/Android/.test(ua) ? "linux" : "mac";
+    document.querySelector(".w-get")?.setAttribute("data-mine", os);
   }
-  <span class="metaline">{meta.map((m, i) => <>{i > 0 && " · "}<bdi>{m}</bdi></>)}</span>
-</section>
+</script>

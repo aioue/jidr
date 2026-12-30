@@ -14,7 +14,7 @@ export function pickRelease(releases) {
     const version = r.tag_name.replace(/^v/, "");
     const dmg = r.assets.find((a) => a.name === `Jidr-${version}-arm64.dmg`);
     const sums = r.assets.find((a) => a.name === "SHA256SUMS.txt");
-    if (dmg && sums) return { version, dmg, sums };
+    if (dmg && sums) return { version, sums, assets: r.assets };
   }
   return null;
 }
@@ -59,7 +59,17 @@ export async function popularity(repo, { fetch = globalThis.fetch, token = proce
   return { downloads: countDownloads(releases), stars: about.stargazers_count };
 }
 
-/** `{ version, sizeMb, sha256, dmg }` for `https://github.com/<owner>/<repo>`. */
+/** The installers in a release, by the names release.yml gives them. */
+const installers = (version) => ({
+  dmg: `Jidr-${version}-arm64.dmg`,
+  appimage: `Jidr-${version}-x86_64.AppImage`,
+  deb: `jidr_${version}_amd64.deb`,
+  msi: `jidr-${version}-x86_64.msi`,
+});
+
+/** `{ version, files }` for `https://github.com/<owner>/<repo>`. `files` has a
+ * `{ url, sizeMb, sha256 }` for each installer, without the Linux and Windows
+ * ones a release doesn't carry (they upload in their own jobs). */
 export async function latestRelease(repo, { fetch = globalThis.fetch, token = process.env.GITHUB_TOKEN } = {}) {
   const api = `https://api.github.com/repos${new URL(repo).pathname}/releases?per_page=10`;
   const res = await fetch(api, { headers: headers(token) });
@@ -68,12 +78,13 @@ export async function latestRelease(repo, { fetch = globalThis.fetch, token = pr
   if (!picked) throw new Error("no published release has its DMG and SHA256SUMS.txt yet");
   const sums = await fetch(picked.sums.browser_download_url);
   if (!sums.ok) throw new Error(`SHA256SUMS.txt: HTTP ${sums.status}`);
-  const sha256 = shaFor(await sums.text(), picked.dmg.name);
-  if (!sha256) throw new Error(`SHA256SUMS.txt has no line for ${picked.dmg.name}`);
-  return {
-    version: picked.version,
-    sizeMb: sizeMb(picked.dmg.size),
-    sha256,
-    dmg: picked.dmg.browser_download_url,
-  };
+  const listing = await sums.text();
+  const files = {};
+  for (const [kind, name] of Object.entries(installers(picked.version))) {
+    const asset = picked.assets.find((a) => a.name === name);
+    const sha256 = shaFor(listing, name);
+    if (asset && sha256) files[kind] = { url: asset.browser_download_url, sizeMb: sizeMb(asset.size), sha256 };
+  }
+  if (!files.dmg) throw new Error(`SHA256SUMS.txt has no line for ${installers(picked.version).dmg}`);
+  return { version: picked.version, files };
 }

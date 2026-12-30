@@ -24,7 +24,8 @@ async function currentRelease() {
   } catch (e) {
     if (import.meta.env.PROD) throw e;
     console.warn(`release lookup failed, using placeholders: ${e}`);
-    return { version: "0.0.0", sizeMb: "?", sha256: "(offline)", dmg: `${repo}/releases/latest` };
+    const file = { url: `${repo}/releases/latest`, sizeMb: "?", sha256: "(offline)" };
+    return { version: "0.0.0", files: { dmg: file, appimage: file, deb: file, msi: file } };
   }
 }
 
@@ -57,7 +58,7 @@ export const links = {
   x,
   xHandle: "@Jidr_ly",
   releases: `${repo}/releases`,
-  dmg: release.dmg,
+  dmg: release.files.dmg.url,
   doc: (path: string) => `${repo}/blob/main/${path}`,
 };
 

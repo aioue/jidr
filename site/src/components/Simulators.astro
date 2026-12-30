@@ -12,33 +12,35 @@ const t = strings(Astro.currentLocale);
 const s = t.simulators;
 ---
 
-<section class="lp-sec" id="ios">
-  <span class="eyebrow">{s.eyebrow}</span>
-  <h2 class="lp-h2">{s.title}</h2>
-  <p class="lead">{s.lead}</p>
-  <div class="rshow">
-    <div class="rres" style="align-items:stretch;min-width:0">
-      <div class="usage" role="list" aria-label={s.usageLabel}>
-        <div class="ur" role="listitem"><span>{s.stock}</span><span class="meter"><i style="width:100%"></i></span><span class="num"><bdi>{s.stockSize}</bdi></span></div>
-        <div class="ur" role="listitem"><span><span class="tag p-positive"><Icon name="slim" class="ic" />{s.badge}</span> {s.slim}</span><span class="meter"><i style="width:25%;background:var(--jidr-color-positive)"></i></span><span class="num"><bdi>{s.slimSize}</bdi></span></div>
+<section class="w-ios jidr-light" id="ios">
+  <div class="wrap w-pair">
+    <div>
+      <h2 class="w-title">{s.title}</h2>
+      <p class="w-lead">{s.lead}</p>
+      <p>{s.works}</p>
+      <p class="w-note"><Icon name="info" class="ic i16" /><span>{s.needs}</span></p>
+    </div>
+    <div>
+      {/* The squares' areas are 4 to 1, like the RAM. */}
+      <div class="w-ram" role="list" aria-label={s.usageLabel}>
+        <div role="listitem"><b><bdi>{s.stockSize}</bdi></b><span>{s.stock}</span></div>
+        <div role="listitem"><b><bdi>{s.slimSize}</bdi></b><span>{s.slim}</span></div>
       </div>
       <dl class="proof">
         {s.proof.map(([k, v]) => <><dt>{k}</dt><dd><bdi>{v}</bdi></dd></>)}
       </dl>
-      <p class="mut" style="margin:0;font-size:15px;line-height:24px">{s.works}</p>
-    </div>
-    <div class="rres" style="align-items:stretch;min-width:0">
-      <Terminal
-        title={t.cli.terminal}
-        lines={[
-          "jidr sim lease --slim",
-          "jidr sim install <udid> build/MyApp.app",
-          "jidr sim launch <udid> com.example.app",
-          "jidr sim tap <udid> 600 1400",
-          "jidr sim release <udid>",
-        ]}
-      />
-      <div class="banner p-neutral"><Icon name="info" class="ic i14" /><span>{s.needs}</span></div>
+      <div class="jidr-dark">
+        <Terminal
+          title={t.cli.terminal}
+          lines={[
+            "jidr sim lease --slim",
+            "jidr sim install <udid> build/MyApp.app",
+            "jidr sim launch <udid> com.example.app",
+            "jidr sim tap <udid> 600 1400",
+            "jidr sim release <udid>",
+          ]}
+        />
+      </div>
     </div>
   </div>
 </section>

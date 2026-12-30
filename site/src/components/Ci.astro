@@ -1,18 +1,18 @@
 ---
-// From the Workbench landing design (D41), phase "launch": the CI
-// snippet and the download. Commands are the real ones from docs/cli.md and
-// docs/root.md; the release comes from src/config.ts.
-import Icon from "./Icon.astro";
+// From the Workbench landing design (D41), phase "launch": the CI snippet.
+// Commands are the real ones from docs/cli.md and docs/root.md.
 import Terminal from "./Terminal.astro";
-import { links, release } from "../config";
 import { strings } from "../i18n";
 
 const t = strings(Astro.currentLocale);
 ---
 
-<section class="lp-sec" id="download">
-  <h2 class="lp-h2">{t.cli.title}</h2>
-  <p class="lead" set:html={t.cli.leadHtml} />
+<section class="wrap w-pair w-ci">
+  <div>
+    <h2 class="w-title">{t.cli.title}</h2>
+    <p class="w-lead" set:html={t.cli.leadHtml} />
+  </div>
+  <div>
   <Terminal
     title={t.cli.terminal}
     lines={[
@@ -23,16 +23,5 @@ const t = strings(Astro.currentLocale);
       "jidr device delete ci-phone --yes",
     ]}
   />
-  <div class="sponsorband" style="align-items:center;text-align:center">
-    <div class="dl">
-      <a class="btn btn-primary btn-lg" href={links.dmg} data-track="download" data-track-label="ci"><Icon name="download" class="ic i16" />{t.hero.download}</a>
-      <span class="sum"><bdi>{t.download.system}</bdi> · <bdi>{t.download.size(release.sizeMb)}</bdi></span>
-      <span class="sum" lang="en" dir="ltr"><span>{t.download.sha}</span><code class="sha">{release.sha256}</code></span>
-      {release.homebrew && <span class="sum"><bdi>{t.hero.brew}</bdi></span>}
-      {release.homebrew && <span class="sum"><bdi>{t.hero.upgrade}</bdi></span>}
-      <a class="sum" href={links.doc("docs/cli.md#linux")}>{t.download.linux}</a>
-      <a class="sum" href={links.doc("docs/cli.md#windows")}>{t.download.windows}</a>
-      <a class="sum" href={links.releases}>{t.download.all}</a>
-    </div>
   </div>
 </section>

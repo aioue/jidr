@@ -1,0 +1,55 @@
+---
+// The downloads: the release's installers per platform, from src/config.ts.
+// A file the release doesn't carry is left out. Requirements are README.md's.
+import Icon from "./Icon.astro";
+import Terminal from "./Terminal.astro";
+import { links, release } from "../config";
+import { strings } from "../i18n";
+
+const t = strings(Astro.currentLocale);
+const d = t.download;
+type Kind = keyof typeof d.files;
+const platforms = [
+  { id: "mac", kinds: ["dmg"], setup: "docs/cli.md#quick-start" },
+  { id: "linux", kinds: ["appimage", "deb"], setup: "docs/cli.md#linux" },
+  { id: "windows", kinds: ["msi"], setup: "docs/cli.md#windows" },
+] as const;
+const files = (kinds: readonly Kind[]) =>
+  kinds.flatMap((kind) => {
+    const file = release.files[kind];
+    return file ? [{ kind, ...file }] : [];
+  });
+---
+
+<section class="w-get-all" id="download">
+  <div class="wrap w-flow">
+    <h2 class="w-title">{d.title}</h2>
+    <p class="w-lead">{d.lead}</p>
+    <div class="w-os">
+      {platforms.map(({ id, kinds, setup }) => {
+        const [name, needs, note] = d.platforms[id];
+        return (
+          <div class="jidr-light">
+            <h3>{name}</h3>
+            <p>{needs}</p>
+            <p>{note}</p>
+            <div class="w-files">
+              {files(kinds).map((file) => (
+                <a class="btn btn-primary btn-lg" href={file.url} data-track="download" data-track-label={`download-${file.kind}`}><Icon name="download" class="ic i16" />{d.files[file.kind]}</a>
+              ))}
+              {files(kinds).map((file) => (
+                <details>
+                  <summary><bdi dir="ltr" lang="en">{file.kind === "appimage" ? "AppImage" : `.${file.kind}`}, {d.size(file.sizeMb)}, {d.sha}</bdi></summary>
+                  <code dir="ltr">{file.sha256}</code>
+                </details>
+              ))}
+            </div>
+            <a class="doc-link" href={links.doc(setup)}>{d.setup}</a>
+          </div>
+        );
+      })}
+    </div>
+    {release.homebrew && <div class="w-brew jidr-dark"><Terminal title={d.brew} lines={["brew install --cask abdurahmanalmehdi/tap/jidr"]} /></div>}
+    <p><a href={links.releases}>{d.all}</a></p>
+  </div>
+</section>

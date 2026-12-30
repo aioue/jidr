@@ -1,8 +1,8 @@
 ---
 // Fonts are self-hosted from @fontsource (OFL-1.1, D41): only the weights and
-// subsets the pages use. These are the faces both pages need (the English page
-// sets جذر and العربية at 600 and 400); pages/ar/index.astro adds the rest of
-// Noto Kufi Arabic. Each locale preloads only its hero's faces.
+// subsets the pages use. These are the faces both pages need (the language menu
+// sets العربية at 400); pages/ar/index.astro adds the rest of Noto Kufi Arabic.
+// Each locale preloads only its hero's faces.
 import "@fontsource/geist/latin-400.css";
 import "@fontsource/geist/latin-500.css";
 import "@fontsource/geist/latin-600.css";
@@ -10,7 +10,6 @@ import "@fontsource/geist/latin-700.css";
 import "@fontsource/geist-mono/latin-400.css";
 import "@fontsource/geist-mono/latin-500.css";
 import "@fontsource/noto-kufi-arabic/arabic-400.css";
-import "@fontsource/noto-kufi-arabic/arabic-600.css";
 import geist400 from "@fontsource/geist/files/geist-latin-400-normal.woff2?url";
 import geist500 from "@fontsource/geist/files/geist-latin-500-normal.woff2?url";
 import geist700 from "@fontsource/geist/files/geist-latin-700-normal.woff2?url";
@@ -22,7 +21,7 @@ import "../styles/workbench.css";
 import "../styles/site.css";
 import { analytics, links, phase, release } from "../config";
 import Analytics from "../components/Analytics.astro";
-import { locales, strings } from "../i18n";
+import { locales, strings, translated } from "../i18n";
 
 interface Props {
   /** Keep the page out of search indexes (the 404 page). */
@@ -36,7 +35,9 @@ const t = strings(Astro.currentLocale);
 const { noindex = false, title = t.title, description = t.description[phase] } = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
 const ogImage = new URL("/og-image.png", Astro.site);
-const alternates = locales.map((l) => ({ lang: l, href: new URL(strings(l).home, Astro.site) }));
+const alternates = translated(Astro.url.pathname)
+  ? [...locales.map((l) => ({ lang: l, href: strings(l).home })), { lang: "x-default", href: "/" }]
+  : [];
 // schema.org data for search engines and AI assistants: only what's true in
 // this phase (no download or version before launch, no ratings).
 const jsonLd = {
@@ -73,8 +74,7 @@ const fonts = t.lang === "ar" ? [kufi600, kufi400] : [geist700, geist400, geist5
     <title>{title}</title>
     <meta name="description" content={description} />
     {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={canonical} />}
-    {alternates.map((a) => <link rel="alternate" hreflang={a.lang} href={a.href} />)}
-    <link rel="alternate" hreflang="x-default" href={new URL("/", Astro.site)} />
+    {alternates.map((a) => <link rel="alternate" hreflang={a.lang} href={new URL(a.href, Astro.site)} />)}
     {fonts.map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
     <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
