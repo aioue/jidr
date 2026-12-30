@@ -9,23 +9,13 @@
 #![cfg(feature = "emulator")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
+use common::{call, emulator_daemon, fixture, magisk_params};
 use jidr_adb::Adb;
-use jidr_backend::AospBackend;
 use jidr_backend::testing::{AvdGuard, kill_orphans, unique_avd};
-use jidr_core::JidrPaths;
 use jidr_core::provider::{CallCtx, DaemonContext};
-use jidr_daemon::{Daemon, DaemonConfig};
-use serde_json::{Value, json};
-
-fn test_sdk() -> PathBuf {
-    std::env::var_os("JIDR_TEST_SDK")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Android/sdk")))
-        .unwrap()
-}
+use serde_json::json;
 
 fn test_image() -> String {
     std::env::var("JIDR_TEST_IMAGE").unwrap_or_else(|_| {
@@ -36,19 +26,6 @@ fn test_image() -> String {
         };
         format!("system-images;android-35;google_apis;{abi}")
     })
-}
-
-fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
-
-async fn call(daemon: &Arc<Daemon>, ctx: &CallCtx, method: &str, params: Value) -> Value {
-    let (p, _) = daemon.registry().get(method).unwrap();
-    p.call(ctx, method, params)
-        .await
-        .unwrap_or_else(|e| panic!("{method}: {e}"))
 }
 
 /// `su -c <cmd>` in Zygote's mount namespace: what every app sees.
@@ -64,18 +41,7 @@ async fn as_zygote(adb: &Adb, cmd: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn cacert_install_verify_and_remove() {
     let tmp = tempfile::tempdir().unwrap();
-    let daemon = Daemon::builder(
-        DaemonConfig {
-            paths: JidrPaths::under(tmp.path()),
-            studio_sdk: Some(test_sdk()),
-            idle_timeout: None,
-            sdk_repo: None,
-        },
-        Arc::new(AospBackend::new()),
-    )
-    .provider(jidr_root::provider())
-    .build()
-    .unwrap();
+    let daemon = emulator_daemon(tmp.path());
     let ctx = CallCtx::new(daemon.state().clone());
     let state = daemon.state().clone();
     let image = test_image();
@@ -93,17 +59,7 @@ async fn cacert_install_verify_and_remove() {
     let device = state.device(&name).await.unwrap();
     let _guard = AvdGuard::new(&device.avd);
 
-    let mut params = json!({ "device": name, "mode": "magisk" });
-    if let Some(apk) = std::env::var_os("JIDR_TEST_MAGISK") {
-        let entry = call(
-            &daemon,
-            &ctx,
-            "cache.import",
-            json!({ "path": apk.to_string_lossy() }),
-        )
-        .await;
-        params["magisk_sha256"] = entry["sha256"].clone();
-    }
+    let params = magisk_params(&daemon, &ctx, &name).await;
     let r = call(&daemon, &ctx, "root.set", params).await;
     assert_eq!(r["verification"]["uid"], 0, "{r}");
 

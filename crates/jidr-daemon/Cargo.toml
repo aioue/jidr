@@ -60,6 +60,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 proptest.workspace = true
 jidr-client.workspace = true
+tracing-subscriber.workspace = true
 # Decodes screen stream frames in tests (#140, D53).
 zune-jpeg.workspace = true
 # Real PNGs for a fake adb's `screencap` (#140, D53).

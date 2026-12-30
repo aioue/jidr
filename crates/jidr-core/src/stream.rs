@@ -676,9 +676,5 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(
-            [TARGET_PHYSICAL, TARGET_SIMULATOR, "x"].len() as u32 + SCREEN_ACK_WINDOW,
-            5
-        );
     }
 }

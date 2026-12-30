@@ -28,7 +28,7 @@ impl Env {
     }
 
     fn with_server_flag(server: bool) -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let daemon = rt
             .block_on(async {
@@ -60,6 +60,13 @@ impl Env {
     /// a fake tool whose rules a test can replace (`set_rules`).
     pub fn studio(&self) -> &Path {
         &self.daemon.as_ref().unwrap().studio
+    }
+
+    /// Ends the daemon while a `jidr` of this `Env` may still talk to it.
+    pub fn stop_daemon(&mut self) {
+        if let Some(d) = self.daemon.take() {
+            self.rt.block_on(d.stop());
+        }
     }
 
     pub fn backend(&self) -> &jidr_backend::fake::FakeBackend {
@@ -121,6 +128,38 @@ impl Env {
         self.command(args).output().unwrap()
     }
 
+    /// Starts `jidr <args>` with its output piped, for a test that reads it
+    /// while the command still runs.
+    pub fn spawn(&self, args: &[&str]) -> std::process::Child {
+        self.spawn_with(args, std::process::Stdio::piped)
+    }
+
+    /// Starts `jidr <args>` for a test that ends it; its output is dropped.
+    pub fn spawn_quiet(&self, args: &[&str]) -> std::process::Child {
+        self.spawn_with(args, std::process::Stdio::null)
+    }
+
+    fn spawn_with(
+        &self,
+        args: &[&str],
+        output: fn() -> std::process::Stdio,
+    ) -> std::process::Child {
+        let c = self.command(args);
+        let mut std = std::process::Command::new(c.get_program());
+        std.args(c.get_args());
+        for (k, v) in c.get_envs() {
+            match v {
+                Some(v) => std.env(k, v),
+                None => std.env_remove(k),
+            };
+        }
+        std.stdin(std::process::Stdio::null())
+            .stdout(output())
+            .stderr(output())
+            .spawn()
+            .unwrap()
+    }
+
     fn parse(args: &[&str], o: &std::process::Output) -> (i32, Value) {
         let stdout = String::from_utf8_lossy(&o.stdout);
         let v: Value = serde_json::from_str(stdout.lines().last().unwrap_or("null"))
@@ -174,9 +213,7 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        if let Some(d) = self.daemon.take() {
-            self.rt.block_on(d.stop());
-        }
+        self.stop_daemon();
     }
 }
 

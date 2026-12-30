@@ -1,13 +1,13 @@
 ---
 // From the Workbench landing design (D41, concept 8A).
 import Icon from "./Icon.astro";
-import { links, phase, release } from "../config";
+import { downloadsFloor, links, phase, release } from "../config";
 import { strings } from "../i18n";
 
 const t = strings(Astro.currentLocale);
 const meta =
   phase === "launch"
-    ? [...t.hero.meta.launch, t.hero.version(release.version), ...(release.homebrew ? [t.hero.brew] : [])]
+    ? [...t.hero.meta.launch, t.hero.version(release.version), t.hero.downloads(downloadsFloor), ...(release.homebrew ? [t.hero.brew] : [])]
     : t.hero.meta.soon;
 ---
 

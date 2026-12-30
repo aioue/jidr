@@ -2,14 +2,16 @@
 //! when. A lease is tied to the client connection that took it (MCP: the
 //! agent's process; 2 minutes of grace after it disconnects) or to a TTL
 //! (the CLI's default is 2 hours). The daemon's reaper releases expired ones.
+//! They are saved to `pool-leases.json`, so a daemon restart keeps them.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use jidr_core::{JidrError, JidrResult};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// How long a connection lease outlives its connection.
@@ -18,7 +20,7 @@ pub const GRACE: Duration = Duration::from_secs(120);
 pub const REAP_EVERY: Duration = Duration::from_secs(30);
 
 /// What keeps a lease alive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Holder {
     /// The client connection that took it (until it closes, plus grace).
@@ -27,7 +29,7 @@ pub enum Holder {
     Ttl,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Lease {
     pub id: Uuid,
     pub base: Uuid,
@@ -41,11 +43,66 @@ pub struct Lease {
 #[derive(Debug, Default)]
 pub struct Leases {
     by_id: HashMap<Uuid, Lease>,
+    /// Where they are saved; `None` keeps them in memory only.
+    file: Option<PathBuf>,
 }
 
 impl Leases {
+    /// Loads the saved leases. Those of a connection have none any more: they
+    /// get the grace period, then the reaper takes them. TTL leases keep
+    /// their end time.
+    pub fn load(file: PathBuf, now: DateTime<Utc>) -> Self {
+        let saved: Vec<Lease> = match std::fs::read(&file) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                tracing::warn!(file = %file.display(), "reading pool leases: {e}");
+                Vec::new()
+            }),
+            Err(_) => Vec::new(),
+        };
+        let deadline = now + grace();
+        let by_id = saved
+            .into_iter()
+            .map(|mut l| {
+                if let Holder::Connection { .. } = l.holder {
+                    l.holder = Holder::Ttl;
+                    l.expires_at = Some(l.expires_at.map_or(deadline, |e| e.min(deadline)));
+                }
+                (l.id, l)
+            })
+            .collect();
+        Self {
+            by_id,
+            file: Some(file),
+        }
+    }
+
+    fn save(&self) {
+        let Some(file) = &self.file else { return };
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let tmp = file.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&self.all())?)?;
+            std::fs::rename(&tmp, file)
+        };
+        if let Err(e) = write() {
+            tracing::warn!(file = %file.display(), "saving pool leases: {e}");
+        }
+    }
+
     pub fn insert(&mut self, lease: Lease) {
         self.by_id.insert(lease.id, lease);
+        self.save();
+    }
+
+    /// Drops the leases `keep` rejects.
+    pub fn retain(&mut self, keep: impl Fn(&Lease) -> bool) {
+        let n = self.by_id.len();
+        self.by_id.retain(|_, l| keep(l));
+        if self.by_id.len() != n {
+            self.save();
+        }
     }
 
     pub fn get(&self, id: Uuid) -> Option<&Lease> {
@@ -58,7 +115,11 @@ impl Leases {
     }
 
     pub fn remove(&mut self, id: Uuid) -> Option<Lease> {
-        self.by_id.remove(&id)
+        let l = self.by_id.remove(&id);
+        if l.is_some() {
+            self.save();
+        }
+        l
     }
 
     pub fn all(&self) -> Vec<Lease> {
@@ -81,10 +142,15 @@ impl Leases {
 
     /// Connection `conn` closed: its leases expire after the grace period.
     pub fn disconnected(&mut self, conn: u64, now: DateTime<Utc>) {
+        let mut changed = false;
         for l in self.by_id.values_mut() {
             if l.holder == (Holder::Connection { id: conn }) && l.expires_at.is_none() {
                 l.expires_at = Some(now + grace());
+                changed = true;
             }
+        }
+        if changed {
+            self.save();
         }
     }
 
@@ -124,7 +190,9 @@ impl Leases {
                 )));
             }
         }
-        Ok(l.clone())
+        let l = l.clone();
+        self.save();
+        Ok(l)
     }
 
     /// Leases due for release at `now`.

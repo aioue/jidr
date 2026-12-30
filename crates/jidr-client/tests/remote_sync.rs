@@ -236,7 +236,7 @@ async fn gone(path: &Path) {
 
 #[tokio::test]
 async fn a_folder_is_mirrored_its_changes_follow_and_stop_removes_staging() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, remote, local, _stop) = setup(tmp.path()).await;
     let root = site(tmp.path());
     let mut watched = local.subscribe(&["file.sync."]).await.unwrap();
@@ -291,7 +291,7 @@ async fn a_folder_is_mirrored_its_changes_follow_and_stop_removes_staging() {
 
 #[tokio::test]
 async fn a_killed_ssh_leads_to_a_sync_that_replaces_the_old_one() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, remote, local, stop) = setup(tmp.path()).await;
     let root = site(tmp.path());
 
@@ -374,7 +374,7 @@ async fn a_killed_ssh_leads_to_a_sync_that_replaces_the_old_one() {
 /// the file in it deletes it on the device.
 #[tokio::test]
 async fn a_file_deleted_while_disconnected_goes_from_the_device_too() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, remote, local, stop) = setup_with(tmp.path(), true).await;
     let root = tmp.path().join("site");
     write(&root, "keep.txt", b"keep");

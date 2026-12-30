@@ -294,7 +294,6 @@ pub fn wire(ctx: &Rc<Ctx>) {
         let f = !c.app.get_log_following();
         c.app.set_log_following(f);
     });
-    app.on_log_open(|_| {});
 
     // Refresh the logcat model at most 5× a second.
     let c = ctx.clone();
@@ -513,7 +512,6 @@ fn follow_logcat(ctx: &Rc<Ctx>, key: (HostKey, Uuid)) -> JoinHandle<()> {
     let endpoint = ctx.paths.endpoint();
     let paths = ctx.paths.clone();
     let (host, device) = key.clone();
-    let c = ctx.clone();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<LogLine>>();
     // UI side: drain batches on the event loop.
     let weak = ctx.app.as_weak();
@@ -540,7 +538,6 @@ fn follow_logcat(ctx: &Rc<Ctx>, key: (HostKey, Uuid)) -> JoinHandle<()> {
             });
         }
     });
-    let _ = c;
     ctx.bridges.handle().spawn(async move {
         let _ui = AbortOnDrop(ui);
         let client = match &host {

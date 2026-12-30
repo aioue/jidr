@@ -200,7 +200,7 @@ fn wait_for(what: &str, check: impl Fn() -> bool) {
 }
 
 fn rig() -> Rig {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let audio = FakeAudio {
         done: tmp.path().join("audio.done"),

@@ -1,7 +1,7 @@
 ---
 import symbol from "../../public/symbol.svg?raw";
 import Icon from "./Icon.astro";
-import { links, phase } from "../config";
+import { links, phase, stars } from "../config";
 import { strings } from "../i18n";
 
 const t = strings(Astro.currentLocale);
@@ -20,5 +20,5 @@ const mark = symbol.replace("<svg", '<svg class="mark" aria-hidden="true"');
     {phase === "launch" && <a class="hide-sm" href={`${t.home}#docs`}>{t.nav.docs}</a>}
     <a class="lang-switch" href={t.other.href} lang={t.other.lang} hreflang={t.other.lang}>{t.other.label}</a>
   </nav>
-  <a class="star" href={links.repo} data-track="github" data-track-label="nav-star"><span><Icon name="star" class="ic i14" />{t.nav.star}</span></a>
+  <a class="star" href={links.repo} data-track="github" data-track-label="nav-star"><span><Icon name="star" class="ic i14" />{t.nav.star}</span><em>{stars}</em></a>
 </header>

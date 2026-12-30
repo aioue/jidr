@@ -8,25 +8,10 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::Env;
+use common::{Env, to_magisk};
 use jidr_core::{ErrorCode, RootHealth, RootMode};
 use jidr_root::RootProvider;
 use serde_json::json;
-
-async fn to_magisk(env: &Env, name: &str) -> serde_json::Value {
-    // The CLI imports a local APK (`--magisk <path>`) and passes its SHA-256.
-    let entry = env
-        .call("cache.import", json!({ "path": env.apk }))
-        .await
-        .unwrap();
-    let sha = entry["sha256"].as_str().unwrap().to_string();
-    env.call(
-        "root.set",
-        json!({ "device": name, "mode": "magisk", "magisk_sha256": sha }),
-    )
-    .await
-    .unwrap()
-}
 
 #[tokio::test]
 async fn magisk_flow_roots_and_verifies_a_device() {
@@ -88,7 +73,11 @@ async fn a_shell_su_that_hangs_after_the_grant_gets_one_more_cold_boot() {
 
     let r = to_magisk(&env, "phone").await;
     assert_eq!(r["verification"]["uid"], 0, "{r}");
-    assert_eq!(env.grant_writes(), 2, "granted again after the cold boot");
+    assert_eq!(
+        env.adb_count("grant-writes"),
+        2,
+        "granted again after the cold boot"
+    );
     assert_eq!(
         env.backend.launches().len(),
         3,
@@ -102,7 +91,7 @@ async fn a_healthy_setup_cold_boots_twice_and_grants_once() {
     let env = Env::start().await;
     env.create("phone", "35:google_apis", None).await;
     to_magisk(&env, "phone").await;
-    assert_eq!(env.grant_writes(), 1);
+    assert_eq!(env.adb_count("grant-writes"), 1);
     assert_eq!(env.backend.launches().len(), 2);
 }
 
@@ -117,7 +106,11 @@ async fn cold_boots_shut_android_down_first() {
         .await
         .unwrap();
     to_magisk(&env, "phone").await;
-    assert_eq!(env.shutdowns(), 2, "before the patched boot and the reboot");
+    assert_eq!(
+        env.adb_count("shutdowns"),
+        2,
+        "before the patched boot and the reboot"
+    );
     assert_eq!(env.backend.power_offs(), vec![d.avd.clone(), d.avd.clone()]);
     assert_eq!(
         env.backend.unsaved_stops(),

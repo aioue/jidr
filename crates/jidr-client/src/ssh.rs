@@ -456,27 +456,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_clap_error_from_an_old_jidr_is_a_server_too_old_error() {
-        let f = Failure {
-            host: "mini",
-            destination: "me@mini",
-            port: None,
-        };
-        let e = classify(
-            &f,
-            Some(2),
-            "error: unrecognized subcommand 'dial'\n\nUsage: jidr daemon [OPTIONS]\n",
-        );
-        assert_eq!(e.code, ErrorCode::DaemonStale);
-        let data = e.data.unwrap();
-        assert_eq!(data["remote"], true);
-        assert_eq!(data["server_too_old"], true);
-        let usage = JidrError::usage("invalid params: unknown field `protocol`");
-        assert!(is_old_hello(&usage));
-        assert!(!is_old_hello(&JidrError::usage("unknown field `name`")));
-    }
-
     /// RV2-8 / R4a-2: `is_old_hello` matches what a daemon from before D53
     /// answers to a `hello` that carries `protocol`, made the way it made it:
     /// its `HelloParams` had no `protocol` and denied unknown fields, and
@@ -531,7 +510,9 @@ mod tests {
         };
         let classified = classify(&f, Some(e.exit_code()), &stderr);
         assert_eq!(classified.code, ErrorCode::DaemonStale, "{classified:?}");
-        assert_eq!(classified.data.unwrap()["server_too_old"], true);
+        let data = classified.data.unwrap();
+        assert_eq!(data["remote"], true);
+        assert_eq!(data["server_too_old"], true);
 
         let other = classify(&f, Some(2), "error: unexpected argument '--x' found\n");
         assert_ne!(other.code, ErrorCode::DaemonStale, "{other:?}");
@@ -559,8 +540,21 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct Removed(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Removed {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_control_folder_is_made_private_and_a_planted_link_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         let tmp = tempfile::tempdir().unwrap();
         // Long enough that the folder falls back to `/tmp/jidr-<hash>`.
         let data = tmp.path().join("d".repeat(90));
@@ -572,14 +566,13 @@ mod tests {
         };
         let dir = control_dir(&p);
         assert!(dir.starts_with("/tmp"), "{}", dir.display());
-        let _ = std::fs::remove_dir_all(&dir);
+        let _removed = Removed(dir.clone());
 
-        let made = ensure_control_dir(&p).unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&made).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o700);
-        }
+        assert_eq!(ensure_control_dir(&p).unwrap(), dir);
+        assert_eq!(mode(&dir), 0o700);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_control_dir(&p).unwrap();
+        assert_eq!(mode(&dir), 0o700, "looser rights are taken back");
         std::fs::remove_dir_all(&dir).unwrap();
 
         // Someone planted a link at the predictable name.
@@ -587,10 +580,11 @@ mod tests {
         std::fs::create_dir(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
         let e = ensure_control_dir(&p).unwrap_err();
-        std::fs::remove_file(&dir).unwrap();
         assert!(e.message.contains(&*dir.to_string_lossy()), "{}", e.message);
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&elsewhere).unwrap().permissions().mode();
-        assert_ne!(mode & 0o777, 0o700, "the link's target was not chmod'ed");
+        assert_ne!(
+            mode(&elsewhere),
+            0o700,
+            "the link's target was not chmod'ed"
+        );
     }
 }

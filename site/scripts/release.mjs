@@ -33,12 +33,36 @@ export function sizeMb(bytes) {
   return (bytes / 1e6).toFixed(1);
 }
 
+/** Downloads of the files people install, over all `releases`: checksum files don't count. */
+export function countDownloads(releases) {
+  return releases
+    .flatMap((r) => r.assets)
+    .filter((a) => !/sha256/i.test(a.name))
+    .reduce((n, a) => n + a.download_count, 0);
+}
+
+function headers(token) {
+  const h = { Accept: "application/vnd.github+json", "User-Agent": "jidr.ly-build" };
+  return token ? { ...h, Authorization: `Bearer ${token}` } : h;
+}
+
+/** `{ downloads, stars }` of `https://github.com/<owner>/<repo>`. */
+export async function popularity(repo, { fetch = globalThis.fetch, token = process.env.GITHUB_TOKEN } = {}) {
+  const api = `https://api.github.com/repos${new URL(repo).pathname}`;
+  const [about, releases] = await Promise.all(
+    [api, `${api}/releases?per_page=100`].map(async (url) => {
+      const res = await fetch(url, { headers: headers(token) });
+      if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+      return res.json();
+    }),
+  );
+  return { downloads: countDownloads(releases), stars: about.stargazers_count };
+}
+
 /** `{ version, sizeMb, sha256, dmg }` for `https://github.com/<owner>/<repo>`. */
 export async function latestRelease(repo, { fetch = globalThis.fetch, token = process.env.GITHUB_TOKEN } = {}) {
-  const headers = { Accept: "application/vnd.github+json", "User-Agent": "jidr.ly-build" };
-  if (token) headers.Authorization = `Bearer ${token}`;
   const api = `https://api.github.com/repos${new URL(repo).pathname}/releases?per_page=10`;
-  const res = await fetch(api, { headers });
+  const res = await fetch(api, { headers: headers(token) });
   if (!res.ok) throw new Error(`GitHub releases: HTTP ${res.status}`);
   const picked = pickRelease(await res.json());
   if (!picked) throw new Error("no published release has its DMG and SHA256SUMS.txt yet");
