@@ -866,6 +866,10 @@ msgstr "تحصل التطبيقات الآن على الجذر دون سؤال"
 msgid "Apps ask before they get root"
 msgstr "تطلب التطبيقات الإذن قبل الحصول على الجذر"
 
+#: src/root/mod.rs
+msgid "The device stopped before root setup could begin."
+msgstr "توقّف الجهاز قبل أن يبدأ إعداد الجذر."
+
 #: src/root/mod.rs src/root/root.slint
 msgid "Root failed: {}"
 msgstr "فشل الجذر: ⁨{}⁩"

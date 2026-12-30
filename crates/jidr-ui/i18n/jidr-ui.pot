@@ -825,6 +825,10 @@ msgstr ""
 msgid "Apps ask before they get root"
 msgstr ""
 
+#: src/root/mod.rs
+msgid "The device stopped before root setup could begin."
+msgstr ""
+
 #: src/root/mod.rs src/root/root.slint
 msgid "Root failed: {}"
 msgstr ""
