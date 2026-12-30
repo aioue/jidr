@@ -28,6 +28,57 @@ body {
   align-self: center;
 }
 
+/* The language menu (components/LanguageMenu.astro), as tall as the Star
+   button next to it. */
+.langs {
+  position: relative;
+}
+
+.langs summary {
+  display: flex;
+  width: 32px;
+  height: 32px;
+  list-style: none;
+}
+
+.langs summary::-webkit-details-marker {
+  display: none;
+}
+
+.langs .menu {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + var(--jidr-space-sm));
+  inset-inline-end: 0;
+  min-width: 160px;
+  margin: 0;
+  list-style: none;
+  animation: menu-in var(--jidr-motion-popover-duration) var(--jidr-motion-popover-easing);
+}
+
+.langs .mi {
+  height: 36px;
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.langs .mi .grow {
+  flex: 1;
+}
+
+.langs .mi:is(:hover, :focus-visible),
+.langs .mi:is(:hover, :focus-visible) .ic {
+  background: var(--jidr-color-accent-fill);
+  color: var(--jidr-color-text-on-accent);
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-1 * var(--jidr-motion-popover-distance)));
+  }
+}
+
 /* Mixed scripts. Arabic runs on the English page and Latin runs on the Arabic
    page take their own family; :where() keeps these below every component rule,
    so code and mono text keep Geist Mono. */
@@ -71,10 +122,10 @@ body {
   unicode-bidi: isolate;
 }
 
-/* جذر in the footer heading uses the wordmark's weight, so the English page
-   needs no bold Kufi face. */
+/* جذر in the footer heading, in the wordmark's weight and colour. */
 .lfoot h5 [lang="ar"] {
   font-weight: 600;
+  color: var(--jidr-color-root);
 }
 
 /* Arabic headings use the Arabic type group's weight (type-hero-ar and

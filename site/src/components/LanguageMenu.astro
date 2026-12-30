@@ -1,0 +1,47 @@
+---
+// The languages the site exists in, from `locales`. A <details>, so the links
+// work without JavaScript; the script adds Escape and closing from outside.
+import Icon from "./Icon.astro";
+import { locales, strings, translated } from "../i18n";
+
+const t = strings(Astro.currentLocale);
+const path = Astro.url.pathname;
+const languages = locales.map(strings).map(({ lang, name, home }) => ({
+  lang,
+  name,
+  current: lang === t.lang,
+  // On an English-only page, English is this page and the others go home.
+  href: lang === t.lang && !translated(path) ? path : home,
+}));
+---
+
+<details class="langs">
+  <summary class="btn btn-icon" aria-label={t.nav.language} title={t.nav.language}><Icon name="globe" class="ic i16" /></summary>
+  <ul class="pop menu">
+    {languages.map((l) => (
+      <li>
+        <a class="mi" href={l.href} lang={l.lang} hreflang={l.lang} aria-current={l.current ? "true" : undefined}>
+          <span class="grow">{l.name}</span>{l.current && <Icon name="check" class="ic i16" />}
+        </a>
+      </li>
+    ))}
+  </ul>
+</details>
+
+<script>
+  const menu = document.querySelector<HTMLDetailsElement>("details.langs");
+  if (menu) {
+    const outside = (target: EventTarget | null) => target instanceof Node && !menu.contains(target);
+    document.addEventListener("click", (e) => {
+      if (outside(e.target)) menu.open = false;
+    });
+    menu.addEventListener("focusout", (e) => {
+      if (outside(e.relatedTarget)) menu.open = false;
+    });
+    menu.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !menu.open) return;
+      menu.open = false;
+      menu.querySelector("summary")?.focus();
+    });
+  }
+</script>

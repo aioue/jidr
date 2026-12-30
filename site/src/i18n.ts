@@ -12,6 +12,8 @@ export type Locale = (typeof locales)[number];
 
 const en = {
   lang: "en",
+  // The language's own name, shown in the language menu.
+  name: "English",
   dir: "ltr",
   home: "/",
   ogLocale: "en_US",
@@ -30,9 +32,8 @@ const en = {
     agents: "Agents",
     docs: "Docs",
     star: "Star",
+    language: "Language",
   },
-  // The link to the other language, written in that language.
-  other: { href: "/ar/", lang: "ar", label: "العربية" },
   hero: {
     pill: { soon: "Coming soon · free and open source", launch: "Free and open source" },
     titleHtml: "Android on your Mac.<br />Rooted in a minute.",
@@ -182,6 +183,7 @@ export type Strings = typeof en;
 
 const ar: Strings = {
   lang: "ar",
+  name: "العربية",
   dir: "rtl",
   home: "/ar/",
   ogLocale: "ar_AR",
@@ -200,8 +202,8 @@ const ar: Strings = {
     agents: "الوكلاء",
     docs: "التوثيق",
     star: "نجمة",
+    language: "اللغة",
   },
-  other: { href: "/", lang: "en", label: "English" },
   hero: {
     pill: { soon: "قريبًا · مجاني ومفتوح المصدر", launch: "مجاني ومفتوح المصدر" },
     titleHtml: "أندرويد على جهاز ماك.<br />بصلاحيات الجذر في دقيقة.",
@@ -353,3 +355,6 @@ const all: Record<Locale, Strings> = { en, ar };
 export function strings(locale: string | undefined): Strings {
   return all[(locale as Locale) ?? "en"] ?? en;
 }
+
+/** Whether the page at `path` exists in every language: only the home page does. */
+export const translated = (path: string) => locales.some((l) => strings(l).home === path);

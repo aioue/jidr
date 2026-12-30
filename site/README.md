@@ -12,7 +12,7 @@ npm run lighthouse   # Lighthouse CI on dist/ (performance and accessibility ≥
 
 - **Design:** the Workbench landing design, concept 8A (`docs/design/README.md`), in coming-soon, launch and Arabic variants.
 - **Phase:** `phase` in `src/config.ts`. `"soon"` (live now) is the coming-soon page; `"launch"` adds the download, agent/MCP, CI snippet and docs sections.
-- **Copy:** `src/i18n.ts` holds every string in English and Arabic; components read `Astro.currentLocale`. What depicts the English-only app (the product shot, the Rooted badge, the agent transcript, commands) stays English on both pages.
+- **Copy:** `src/i18n.ts` holds every string in English and Arabic; components read `Astro.currentLocale`. A new language is an entry there (`locales` and its strings), its locale in `astro.config.mjs` and a page like `src/pages/ar/index.astro` with its fonts; the language menu, hreflang links and sitemap follow `locales`. What depicts the English-only app (the product shot, the Rooted badge, the agent transcript, commands) stays English on both pages.
 - **Before launch:** in `src/config.ts`, set `release.version`, `sizeMb` and `sha256` from the published release's `SHA256SUMS.txt`, and `homebrew: true` once the cask exists (Phase 12b). The Download buttons link to `Jidr-<version>-arm64.dmg` on the `v<version>` release.
 - **Styles are generated, never hand-edited** (`scripts/build-styles.mjs`, run before `dev` and `build`; outputs are git-ignored):
   - `src/styles/tokens.css`: every token in `docs/design/tokens.json` as a `--jidr-*` custom property, dark and light. That includes the Arabic landing sizes (`--jidr-type-web-*-ar`); a test checks they match the token block of `docs/design/jidr.css`.
