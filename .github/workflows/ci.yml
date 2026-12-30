@@ -307,12 +307,13 @@ jobs:
       - name: Build the fingerprint scenario injector (D52)
         run: cargo xtask fingerprint-dex
       - name: Build the emulator test binaries
-        # Only the emulator tests' binaries go into the archive: every shard
-        # downloads it. It must cover what the shards' filters select: nextest
-        # doesn't say when a binary is missing from the archive.
+        # Only the emulator tests are built (linking the workspace's other tests
+        # took longer) and go into the archive, which every shard downloads. It
+        # must cover what the shards' filters select: nextest doesn't say when a
+        # binary is missing from the archive.
         run: |
           mkdir -p "$RUNNER_TEMP/emulator-tests"
-          cargo nextest archive --workspace --features emulator -E 'binary(~_emulator) | binary(agent_tasks)' --archive-file "$RUNNER_TEMP/emulator-tests/tests.tar.zst"
+          cargo nextest archive --workspace --features emulator --test '*_emulator' --test agent_tasks --archive-file "$RUNNER_TEMP/emulator-tests/tests.tar.zst"
           # A tar keeps the executable bits an artifact would drop.
           tar -cf "$RUNNER_TEMP/emulator-tests/extras.tar" -C target \
             debug/jidr-fake-tool jidr-helper/x86_64/jidr-helper jidr-helper/jidr-fingerprint.dex
@@ -488,12 +489,12 @@ jobs:
       - name: Build the tests' fake tools once (jidr-fake-tool)
         run: cargo build -p jidr-fake-tool --locked
       - name: Build the emulator test binaries
-        # The same filter as `emulator-build`: a shard can only run what is in
+        # The same tests as `emulator-build`: a shard can only run what is in
         # the archive, and nextest doesn't say when a binary is missing.
         run: |
           $out = "$env:RUNNER_TEMP\emulator-tests"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          cargo nextest archive --workspace --features emulator -E 'binary(~_emulator) | binary(agent_tasks)' --archive-file "$out\tests.tar.zst"
+          cargo nextest archive --workspace --features emulator --test '*_emulator' --test agent_tasks --archive-file "$out\tests.tar.zst"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item target\debug\jidr-fake-tool.exe $out
           Get-ChildItem $out | Format-Table Name, Length | Out-String | Write-Host
