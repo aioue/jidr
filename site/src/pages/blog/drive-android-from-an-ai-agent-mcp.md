@@ -1,17 +1,17 @@
 ---
 layout: ../../layouts/Post.astro
 title: "Driving an Android emulator from an AI agent over MCP"
-description: "Give Claude or any MCP client a real Android device on your Mac: create and boot it, install an app, look at the screen, tap, type and read the logs."
+description: "Give Claude or any MCP client an Android emulator on your Mac, Linux or Windows computer: create and boot it, install an app, look at the screen, tap, type and read the logs."
 date: 2026-10-17
 ---
 
 An AI coding agent can write an Android feature, but it usually can't see it run. The Model Context Protocol (MCP) closes that loop: an MCP server exposes tools, and the agent calls them. Give it tools for a real Android device, and it can install the build it just made, look at the screen, tap through the flow and read the crash in logcat.
 
-[Jidr](https://github.com/jidr-dev/jidr) ships one: `jidr mcp`, an MCP server over stdio for Android emulators on Apple Silicon Macs.
+[Jidr](https://github.com/jidr-dev/jidr) ships one: `jidr mcp`, an MCP server over stdio for Android emulators on Mac, Linux and Windows.
 
 ## Setup
 
-Install Jidr (`brew install --cask abdurahmanalmehdi/tap/jidr`, or the DMG from the [release](https://github.com/jidr-dev/jidr/releases/latest)), then add it to your agent.
+Install Jidr (`brew install --cask abdurahmanalmehdi/tap/jidr` on a Mac, or a [download](/#download) for Mac, Linux or Windows), then add it to your agent.
 
 Claude Code:
 
@@ -19,7 +19,7 @@ Claude Code:
 claude mcp add jidr -- jidr mcp
 ```
 
-Claude Desktop: open `jidr-mcp-<version>-darwin-arm64.mcpb` from the release, or add this to `claude_desktop_config.json`:
+Claude Desktop on a Mac: open `jidr-mcp-<version>-darwin-arm64.mcpb` from the release, or add this to `claude_desktop_config.json`:
 
 ```json
 {
@@ -29,7 +29,9 @@ Claude Desktop: open `jidr-mcp-<version>-darwin-arm64.mcpb` from the release, or
 }
 ```
 
-Cursor and other clients take the same `command` and `args`. The server starts the Jidr daemon if it isn't running, so there's nothing else to launch.
+On Windows, add the same entry with the full path to `jidr.exe`; the [MCP docs](https://github.com/jidr-dev/jidr/blob/main/docs/mcp.md) show it.
+
+Cursor and other clients take the same `command` and `args`, with the path to `jidr` on your computer. The server starts the Jidr daemon if it isn't running, so there's nothing else to launch.
 
 ## The tools
 
@@ -79,7 +81,7 @@ Root is a device setting like any other. If the task needs it, the agent can cal
 
 ## In CI
 
-The same commands work without an agent: every MCP call has a `jidr` CLI equivalent with `--json` output and stable exit codes, so a flow an agent worked out can become a script on a macOS runner.
+The same commands work without an agent: every MCP call has a `jidr` CLI equivalent with `--json` output and stable exit codes, so a flow an agent worked out can become a script on a macOS runner, or a Linux one with KVM.
 
 ## Further reading
 

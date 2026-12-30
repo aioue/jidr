@@ -38,7 +38,7 @@ Scripts such as rootAVD automate these steps. What they leave to you is keeping 
 
 ## Doing it in one step with Jidr
 
-[Jidr](https://github.com/jidr-dev/jidr) is a free, open-source emulator manager for Apple Silicon Macs that treats root as a device setting:
+[Jidr](https://github.com/jidr-dev/jidr) is a free, open-source emulator manager for Mac, Linux and Windows that treats root as a device setting:
 
 ```bash
 jidr image install 35 --accept-licenses   # you accept Google's SDK licence
@@ -57,6 +57,8 @@ jidr root set Phone none      # back to stock
 - On images that allow `adb root`, it writes the shell's grant itself, then drops adbd back so the final `su -c id` goes through Magisk's own `su`. On Google Play images it asks you to tap **Grant** once.
 
 Reverting deletes the patched copy and cold boots the stock ramdisk, so a device is never stuck half-rooted. When the image or the pinned Magisk version changes, the next run rebuilds the patch from the pristine ramdisk instead of patching on top of an old one.
+
+The commands are the same on Linux and Windows, where Jidr uses x86_64 images instead of arm64.
 
 The same works from the desktop app (a Root switch on each device) and from an AI agent over MCP.
 

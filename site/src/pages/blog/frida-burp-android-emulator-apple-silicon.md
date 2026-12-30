@@ -7,7 +7,9 @@ date: 2026-11-03
 
 Testing an Android app usually means three things: run Frida on the device, send its traffic through Burp, and get past certificate pinning. On an M-series Mac, the arm64 system images from Google run natively and fast. What they lack is root, a way to trust Burp's CA as a system certificate, and a quick way back to a working setup.
 
-This guide builds that lab with [Jidr](https://github.com/jidr-dev/jidr), a free, open-source emulator manager for Apple Silicon Macs. Every command below was run on an M1 Pro with Android 15 (API 35, Google APIs, arm64), Magisk 30.7 and Frida 17.25.2. The proxy output is from mitmproxy 11 standing in for Burp; the Jidr side doesn't change. Test only apps you are allowed to test.
+This guide builds that lab with [Jidr](https://github.com/jidr-dev/jidr), a free, open-source emulator manager for Mac, Linux and Windows. Every command below was run on an M1 Pro with Android 15 (API 35, Google APIs, arm64), Magisk 30.7 and Frida 17.25.2. The proxy output is from mitmproxy 11 standing in for Burp; the Jidr side doesn't change. Test only apps you are allowed to test.
+
+On Linux and Windows the Jidr commands are the same, but the device is x86_64, so the `frida-server` build differs (step 2). The other shell commands are written for a Mac or Linux terminal.
 
 **You need Jidr 0.3.0 or later** for `jidr proxy` and `jidr cert` (check with `jidr --version`).
 
@@ -16,7 +18,7 @@ This guide builds that lab with [Jidr](https://github.com/jidr-dev/jidr), a free
 Install Jidr and an image, then create a device and give it Full root:
 
 ```bash
-brew install --cask abdurahmanalmehdi/tap/jidr
+brew install --cask abdurahmanalmehdi/tap/jidr   # on Linux and Windows: https://jidr.ly/#download
 jidr image install 35 --accept-licenses   # you accept Google's SDK licence
 jidr device create Lab --image 35
 jidr root set Lab magisk
@@ -35,11 +37,11 @@ Created Lab  stopped  35:google_apis  root adb
 
 That took two minutes. Jidr patches Magisk into a per-device copy of the ramdisk, boots it, grants `su` to the shell and checks that `su -c id` returns uid 0. The [rooting post](/blog/root-android-emulator-apple-silicon/) explains each step. Use a Google APIs image (`35` means `35:google_apis`): Google Play images are production builds that need a tap on the device to grant `su`.
 
-The commands below also need `adb` on your PATH. `brew install --cask android-platform-tools` works, or use the `platform-tools` folder of the SDK that `jidr sdk status` lists.
+The commands below also need `adb` on your PATH. On a Mac `brew install --cask android-platform-tools` works; anywhere, you can use the `platform-tools` folder of the SDK that `jidr sdk status` lists.
 
 ## 2. frida-server
 
-`frida-server` must have the same version as the Frida on your Mac, and the device needs the `android-arm64` build:
+`frida-server` must have the same version as the Frida on your computer. On a Mac the device needs the `android-arm64` build; on Linux and Windows it needs `android-x86_64`, so change the file name below:
 
 ```bash
 frida --version
@@ -59,7 +61,7 @@ adb shell chmod 755 /data/local/tmp/frida-server
 adb shell "su -c 'nohup /data/local/tmp/frida-server >/dev/null 2>&1 &'"
 ```
 
-Start it this way rather than with `frida-server -D`: the daemon keeps `adb shell` attached, so the command never returns. Then check from the Mac:
+Start it this way rather than with `frida-server -D`: the daemon keeps `adb shell` attached, so the command never returns. Then check from your computer:
 
 ```bash
 frida-ps -Ua
@@ -80,7 +82,7 @@ frida-ps -Ua
 
 ## 3. The proxy
 
-Burp listens on `127.0.0.1:8080` by default. Inside the emulator, `10.0.2.2` is the Mac's `127.0.0.1`, so the default listener works as it is:
+Burp listens on `127.0.0.1:8080` by default. Inside the emulator, `10.0.2.2` is your computer's `127.0.0.1`, so the default listener works as it is:
 
 ```bash
 jidr proxy set Lab 8080
@@ -261,8 +263,7 @@ Jidr tags each snapshot with the device's root mode and refuses to load it under
 ## Limits
 
 - **Play Integrity fails.** No emulator passes it, rooted or not, because it attests hardware and boot state that an emulator doesn't have. Magisk's DenyList hides root only from local checks. Test flows that depend on Play Integrity on a real device.
-- **arm64 images only.** Jidr runs arm64-v8a images, natively. An app that ships native code only for x86 won't run.
-- **Mac only.** Jidr needs an Apple Silicon Mac (M1 or later).
+- **The image matches your computer.** On a Mac, Jidr runs arm64-v8a images, so an app that ships native code only for x86 won't run. On Linux and Windows it runs x86_64 images.
 - **Only proxy-aware traffic.** The proxy catches apps that use Android's system proxy. HTTP/3 (QUIC) runs over UDP and doesn't go through an HTTP proxy.
 
 ## Further reading
