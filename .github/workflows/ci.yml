@@ -308,7 +308,8 @@ jobs:
         run: cargo xtask fingerprint-dex
       - name: Build the emulator test binaries
         # Only the emulator tests' binaries go into the archive: every shard
-        # downloads it. The filter covers what the shards' filters can select.
+        # downloads it. It must cover what the shards' filters select: nextest
+        # doesn't say when a binary is missing from the archive.
         run: |
           mkdir -p "$RUNNER_TEMP/emulator-tests"
           cargo nextest archive --workspace --features emulator -E 'binary(~_emulator) | binary(agent_tasks)' --archive-file "$RUNNER_TEMP/emulator-tests/tests.tar.zst"
@@ -475,6 +476,8 @@ jobs:
         run: rustup show active-toolchain; if ($LASTEXITCODE -ne 0) { rustup toolchain install }
       - uses: Swatinem/rust-cache@v2
         with:
+          # The cache the shards saved when they built for themselves.
+          shared-key: emulator-windows
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
@@ -485,11 +488,12 @@ jobs:
       - name: Build the tests' fake tools once (jidr-fake-tool)
         run: cargo build -p jidr-fake-tool --locked
       - name: Build the emulator test binaries
-        # Only the emulator tests' binaries go into the archive.
+        # The same filter as `emulator-build`: a shard can only run what is in
+        # the archive, and nextest doesn't say when a binary is missing.
         run: |
           $out = "$env:RUNNER_TEMP\emulator-tests"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          cargo nextest archive --workspace --features emulator -E 'binary(~_emulator)' --archive-file "$out\tests.tar.zst"
+          cargo nextest archive --workspace --features emulator -E 'binary(~_emulator) | binary(agent_tasks)' --archive-file "$out\tests.tar.zst"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item target\debug\jidr-fake-tool.exe $out
           Get-ChildItem $out | Format-Table Name, Length | Out-String | Write-Host
