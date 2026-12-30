@@ -444,6 +444,11 @@ pub struct LaunchPrefs {
     /// kept snapshot. Cleared after that boot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_snapshot: Option<String>,
+    /// The last boot resumed a named snapshot, without the emulator's exit
+    /// save, so `device.stop` saves the quick-boot state itself. Stored so
+    /// that a daemon restart or a failed stop doesn't lose it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumed: bool,
 }
 
 /// How to reach a running device directly (the player streams frames from

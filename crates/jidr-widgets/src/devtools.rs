@@ -91,23 +91,13 @@ const W3C_KEYS: &[&str] = &[
 /// Our key names → W3C `KeyboardEvent.key` values the emulator accepts.
 pub fn key_name(k: &str) -> JidrResult<String> {
     let w3c = match k {
-        "back" => "GoBack",
         "home" => "GoHome",
-        "recents" | "app_switch" => "AppSwitch",
-        "volume_up" => "AudioVolumeUp",
-        "volume_down" => "AudioVolumeDown",
-        "mute" => "AudioVolumeMute",
-        "power" => "Power",
-        "menu" => "ContextMenu",
         "dpad_up" => "ArrowUp",
         "dpad_down" => "ArrowDown",
         "dpad_left" => "ArrowLeft",
         "dpad_right" => "ArrowRight",
         "dpad_center" | "enter" => "Enter",
         "delete" => "Backspace",
-        "play_pause" => "MediaPlayPause",
-        "next" => "MediaTrackNext",
-        "previous" => "MediaTrackPrevious",
         // A single character is its own key value.
         other if other.len() == 1 && other.chars().all(|c| c.is_ascii_alphanumeric()) => other,
         other if W3C_KEYS.contains(&other) => other,

@@ -217,9 +217,6 @@ fn append(path: &Path, line: &str) {
 pub struct FakeGuest {
     /// Its working files: `forwards`, `pushed`, `pushes`, `started`, `starts`.
     pub dir: PathBuf,
-    /// A helper "build" for each arch, as `<helper_dir>/<arch>/jidr-helper`;
-    /// point `JIDR_HELPER_DIR` here.
-    pub helper_dir: PathBuf,
     pub port: u16,
     state: Shared,
 }
@@ -292,12 +289,7 @@ impl FakeGuest {
                 });
             }
         });
-        Ok(FakeGuest {
-            dir,
-            helper_dir,
-            port,
-            state,
-        })
+        Ok(FakeGuest { dir, port, state })
     }
 
     /// The guest's state, to change or check it.

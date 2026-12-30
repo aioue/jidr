@@ -1,6 +1,6 @@
 import React from 'react';
 import {ICONS} from '../icons';
-import {C, FONT_MONO, FONT_UI} from '../theme';
+import {C, FONT_UI} from '../theme';
 
 export const Icon: React.FC<{
   name: string;
@@ -53,8 +53,7 @@ export const Button: React.FC<{
   pressed?: boolean;
   hover?: boolean;
   children?: React.ReactNode;
-  style?: React.CSSProperties;
-}> = ({kind = 'secondary', icon, kbd, small, pressed, hover, children, style}) => {
+}> = ({kind = 'secondary', icon, kbd, small, pressed, hover, children}) => {
   const bg =
     kind === 'primary'
       ? pressed
@@ -91,7 +90,6 @@ export const Button: React.FC<{
         boxSizing: 'border-box',
         whiteSpace: 'nowrap',
         transform: pressed ? 'scale(0.97)' : undefined,
-        ...style,
       }}
     >
       {icon ? <Icon name={icon} size={small ? 14 : 16} color={fg} /> : null}
@@ -101,13 +99,10 @@ export const Button: React.FC<{
   );
 };
 
-type Tone = 'neutral' | 'positive' | 'transition' | 'warning' | 'rootSoft' | 'rootStrong';
+type Tone = 'neutral' | 'rootSoft' | 'rootStrong';
 
 const TONES: Record<Tone, {bg: string; fg: string; bd: string}> = {
   neutral: {bg: C.neutralContainer, fg: C.neutralOn, bd: C.neutralBorder},
-  positive: {bg: C.positiveContainer, fg: C.positiveOn, bd: C.positiveBorder},
-  transition: {bg: C.transitionContainer, fg: C.transitionOn, bd: C.transitionBorder},
-  warning: {bg: C.warningContainer, fg: C.warningOn, bd: C.warningBorder},
   rootSoft: {bg: C.rootSoftContainer, fg: C.rootSoftOn, bd: C.rootSoftBorder},
   rootStrong: {bg: C.rootStrong, fg: C.rootStrongOn, bd: C.rootStrong},
 };
@@ -118,11 +113,10 @@ export const Pill: React.FC<{
   icon?: string;
   outlined?: boolean;
   small?: boolean;
-  dot?: string;
   spin?: number;
   children: React.ReactNode;
   style?: React.CSSProperties;
-}> = ({tone, icon, outlined, small, dot, spin, children, style}) => {
+}> = ({tone, icon, outlined, small, spin, children, style}) => {
   const t = TONES[tone];
   return (
     <div
@@ -142,7 +136,6 @@ export const Pill: React.FC<{
         ...style,
       }}
     >
-      {dot ? <span style={{width: 7, height: 7, borderRadius: 4, background: dot}} /> : null}
       {icon ? (
         <Icon
           name={icon}
@@ -155,10 +148,6 @@ export const Pill: React.FC<{
     </div>
   );
 };
-
-export const Mono: React.FC<{children: React.ReactNode; style?: React.CSSProperties}> = ({children, style}) => (
-  <span style={{fontFamily: FONT_MONO, ...style}}>{children}</span>
-);
 
 export const TrafficLights: React.FC<{y?: number; x?: number}> = ({x = 14, y = 15}) => (
   <div style={{position: 'absolute', left: x, top: y, display: 'flex', gap: 8}}>

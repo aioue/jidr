@@ -17,7 +17,7 @@ const DIAL: &str = r#"{"jsonrpc":"2.0","method":"dial","params":{"ssh_client":"1
 
 #[test]
 fn probe_host_reports_the_host_behind_the_fake_ssh() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     // `TestDaemon::start(root)` serves `root/j`.
     let Endpoint::Unix(socket) = JidrPaths::under(tmp.path().join("j")).endpoint() else {
         panic!("a Unix socket");

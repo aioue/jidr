@@ -37,7 +37,6 @@ async fn calls_jobs_and_errors() {
         .await
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::NotFound);
-    assert_eq!(e.code.exit_code(), 3);
     let e = c
         .call("device.start", json!({ "devise": "P" }))
         .await

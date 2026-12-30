@@ -161,14 +161,6 @@ impl Console {
             .map(|_| ())
     }
 
-    /// `unknown|good|overheat|dead|overvoltage|failure`.
-    pub async fn power_health(&mut self, health: &str) -> JidrResult<()> {
-        check_word(health)?;
-        self.command(&format!("power health {health}"))
-            .await
-            .map(|_| ())
-    }
-
     /// Asks the emulator to exit (no graceful snapshot save guarantee).
     pub async fn kill(mut self) -> JidrResult<()> {
         // The emulator may close the socket before answering.
@@ -257,7 +249,6 @@ mod tests {
         c.gsm_signal(20, Some(3)).await.unwrap();
         c.gsm_state(GsmLine::Data, "roaming").await.unwrap();
         c.power_ac(false).await.unwrap();
-        c.power_health("overheat").await.unwrap();
         let err = c.network_speed("bogus").await.unwrap_err();
         assert_eq!(err.code, ErrorCode::Usage);
         assert!(err.message.contains("invalid speed"));

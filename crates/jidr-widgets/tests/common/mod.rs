@@ -31,7 +31,6 @@ pub fn test_image() -> String {
 
 pub struct Env {
     pub tmp: tempfile::TempDir,
-    pub paths: JidrPaths,
     pub client: Client,
     pub device: String,
     pub info: ConnectInfo,
@@ -110,7 +109,6 @@ impl Env {
             .unwrap();
         Env {
             tmp,
-            paths,
             client,
             device: name.into(),
             info,

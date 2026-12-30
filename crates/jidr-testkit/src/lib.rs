@@ -25,6 +25,17 @@ use serde_json::{Value, json};
 /// Names the prebuilt `jidr-fake-tool` executable.
 pub const FAKE_TOOL_ENV: &str = "JIDR_FAKE_TOOL";
 
+/// A temporary folder for a test that connects through `ssh`: under `/tmp`,
+/// so `ssh`'s control folder fits in the data folder and goes with it. Under
+/// macOS's long `$TMPDIR` it would be a `/tmp/jidr-<hash>` nobody removes.
+pub fn short_tempdir() -> io::Result<tempfile::TempDir> {
+    if cfg!(unix) {
+        tempfile::tempdir_in("/tmp")
+    } else {
+        tempfile::tempdir()
+    }
+}
+
 /// The `jidr-fake-tool` executable: `$JIDR_FAKE_TOOL`, else built into
 /// `<target>/jidr-testkit` (its own folder, so it never waits on the build
 /// lock of the `cargo test` that runs us) and copied next to it under a file

@@ -1,8 +1,10 @@
 //! Async wrapper around the `adb` binary: devices, shell, install, push/pull,
 //! logcat, root/unroot, connect. Errors map to Jidr error codes.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use jidr_core::process::NoConsole;
@@ -23,6 +25,13 @@ const NULL_ROOT: &str = "null root node returned by UiTestAutomationBridge";
 const NULL_ROOT_RETRIES: usize = 4;
 /// The pause before each of those retries.
 const NULL_ROOT_PAUSE: Duration = Duration::from_millis(500);
+
+/// One lock per serial for [`Adb::ui_dump`]: a device runs one `uiautomator`
+/// at a time and kills the other, and dumps share a file on the device.
+/// Process-wide, because every caller builds its own [`Adb`].
+static UI_DUMPS: LazyLock<Mutex<HashMap<Option<String>, Turn>>> = LazyLock::new(Mutex::default);
+/// Held by the dump whose turn it is.
+type Turn = Arc<tokio::sync::Mutex<()>>;
 
 #[derive(Debug, Clone)]
 pub struct Adb {
@@ -54,7 +63,9 @@ pub struct DeviceEntry {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InstallOptions {
-    /// `-r`: replace an installed app.
+    /// `-r`: replace an installed app. When false, `-R` refuses to: Android 9
+    /// and later replace by default, so leaving `-r` out isn't enough. Android
+    /// 8.1 and older don't know `-R`, and refuse without it.
     pub replace: bool,
     /// `-g`: grant all runtime permissions.
     pub grant_permissions: bool,
@@ -69,6 +80,9 @@ pub struct InstallFailure {
     pub reason: String,
     /// True when uninstalling the existing app would let the install succeed.
     pub signature_mismatch: bool,
+    /// Android's explanation after the code, when it gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 impl Adb {
@@ -133,12 +147,10 @@ impl Adb {
             .map_err(|e| JidrError::sdk(format!("cannot run adb at {}: {e}", self.bin.display())))
     }
 
-    /// Runs adb and returns its output, whatever the exit status.
-    pub async fn raw(&self, args: &[&str]) -> JidrResult<Output> {
-        let child = self.command(args).spawn().map_err(|e| {
-            JidrError::sdk(format!("cannot run adb at {}: {e}", self.bin.display()))
-        })?;
-        let out = tokio::time::timeout(self.timeout, child.wait_with_output())
+    /// Runs adb until it exits or the timeout passes.
+    async fn wait(&self, args: &[&str]) -> JidrResult<std::process::Output> {
+        let child = self.spawn(args)?;
+        tokio::time::timeout(self.timeout, child.wait_with_output())
             .await
             .map_err(|_| {
                 JidrError::unexpected(format!(
@@ -147,7 +159,12 @@ impl Adb {
                     self.timeout.as_secs()
                 ))
             })?
-            .map_err(|e| JidrError::unexpected(format!("adb {}: {e}", args.join(" "))))?;
+            .map_err(|e| JidrError::unexpected(format!("adb {}: {e}", args.join(" "))))
+    }
+
+    /// Runs adb and returns its output, whatever the exit status.
+    pub async fn raw(&self, args: &[&str]) -> JidrResult<Output> {
+        let out = self.wait(args).await?;
         Ok(Output {
             status: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -198,19 +215,7 @@ impl Adb {
     pub async fn exec_out(&self, args: &[&str]) -> JidrResult<Vec<u8>> {
         let mut all = vec!["exec-out"];
         all.extend_from_slice(args);
-        let child = self.command(&all).spawn().map_err(|e| {
-            JidrError::sdk(format!("cannot run adb at {}: {e}", self.bin.display()))
-        })?;
-        let out = tokio::time::timeout(self.timeout, child.wait_with_output())
-            .await
-            .map_err(|_| {
-                JidrError::unexpected(format!(
-                    "adb {} timed out after {} s",
-                    all.join(" "),
-                    self.timeout.as_secs()
-                ))
-            })?
-            .map_err(|e| JidrError::unexpected(format!("adb {}: {e}", all.join(" "))))?;
+        let out = self.wait(&all).await?;
         if out.status.success() {
             return Ok(out.stdout);
         }
@@ -237,25 +242,52 @@ impl Adb {
     }
 
     /// The screen size in device pixels with the current rotation applied
-    /// (`wm size`, then `SurfaceOrientation` from `dumpsys input`): the space
-    /// `input tap` and screenshots use.
+    /// (`wm size`, then the default display's rotation from the window
+    /// manager): the space `input tap` and screenshots use.
     pub async fn screen_size(&self) -> JidrResult<(u32, u32)> {
         let wm = self.shell("wm size").await?;
         let (w, h) = parse_wm_size(&wm).ok_or_else(|| {
             JidrError::unexpected(format!("can't read the screen size from {:?}", wm.trim()))
         })?;
-        let input = self
-            .shell("dumpsys input | grep -m1 SurfaceOrientation")
+        // grep on the device: the whole dump is long.
+        let window = self
+            .shell("dumpsys window displays | grep -E 'Display: mDisplayId=|mCurrentRotation=|mRotation='")
             .await
             .unwrap_or_default();
-        Ok(if is_rotated(&input) { (h, w) } else { (w, h) })
+        let rotated = match window_rotated(&window) {
+            Some(rotated) => rotated,
+            // A window manager that doesn't say: the input dispatcher's
+            // `SurfaceOrientation` (gone on API 37).
+            None => is_rotated(
+                &self
+                    .shell("dumpsys input | grep -m1 SurfaceOrientation")
+                    .await
+                    .unwrap_or_default(),
+            ),
+        };
+        Ok(if rotated { (h, w) } else { (w, h) })
     }
 
     /// The UI hierarchy as uiautomator XML, dumped to `file` on the device
     /// and read back. While no window has an accessibility root yet it tries
     /// again a few times, all within this adb's timeout; any other failure is
-    /// returned at once.
+    /// returned at once. Dumps of one device take turns: one that waits longer
+    /// than the timeout for its turn is `busy`.
     pub async fn ui_dump(&self, file: &str) -> JidrResult<String> {
+        let lock = UI_DUMPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(self.serial.clone())
+            .or_default()
+            .clone();
+        let _turn = tokio::time::timeout(self.timeout, lock.lock())
+            .await
+            .map_err(|_| {
+                JidrError::busy(format!(
+                    "another UI dump of this device didn't finish within {} s",
+                    self.timeout.as_secs()
+                ))
+            })?;
         let start = tokio::time::Instant::now();
         let null_root = match self.ui_dump_once(file).await {
             Err(e) if is_null_root(&e) => e,
@@ -364,26 +396,63 @@ impl Adb {
     /// Installs an APK. A rejected install returns `sdk` with an
     /// [`InstallFailure`] in `data`.
     pub async fn install(&self, apk: &Path, opts: InstallOptions) -> JidrResult<()> {
-        let apk_s = apk.to_string_lossy();
-        let mut args = vec!["install"];
-        if opts.replace {
-            args.push("-r");
-        }
+        self.install_with_splits(apk, &[], opts).await
+    }
+
+    /// Installs an app made of a base APK and its split APKs in one session
+    /// (`install-multiple`): Android refuses a base that needs splits when it
+    /// comes alone. Without splits this is a plain `install`.
+    pub async fn install_with_splits(
+        &self,
+        apk: &Path,
+        splits: &[PathBuf],
+        opts: InstallOptions,
+    ) -> JidrResult<()> {
+        let files: Vec<_> = std::iter::once(apk)
+            .chain(splits.iter().map(PathBuf::as_path))
+            .map(Path::to_string_lossy)
+            .collect();
+        let mut args = vec![if splits.is_empty() {
+            "install"
+        } else {
+            "install-multiple"
+        }];
+        args.push(if opts.replace { "-r" } else { "-R" });
         if opts.grant_permissions {
             args.push("-g");
         }
         if opts.downgrade {
             args.push("-d");
         }
-        args.push(&apk_s);
-        let out = self.raw(&args).await?;
-        let text = format!("{}\n{}", out.stdout, out.stderr);
+        args.extend(files.iter().map(|f| f.as_ref()));
+        let mut out = self.raw(&args).await?;
+        let printed = |out: &Output| format!("{}\n{}", out.stdout, out.stderr);
+        let mut text = printed(&out);
+        if !opts.replace && text.contains("Unknown option") && text.contains("-R") {
+            // Android 8.1 and older: not replacing is their default.
+            args.retain(|a| *a != "-R");
+            out = self.raw(&args).await?;
+            text = printed(&out);
+        }
         if out.success() && text.contains("Success") {
             return Ok(());
         }
         match parse_install_failure(&text) {
-            Some(f) => Err(JidrError::sdk(format!("install failed: {}", f.reason))
-                .with_data(serde_json::to_value(&f).unwrap_or_default())),
+            Some(f) => {
+                let help = if f.reason == "INSTALL_FAILED_MISSING_SPLIT" {
+                    " (the app is made of split APKs: install the base APK together with its splits)"
+                } else {
+                    ""
+                };
+                let detail = f
+                    .detail
+                    .as_ref()
+                    .map_or(String::new(), |d| format!(": {d}"));
+                Err(
+                    JidrError::sdk(format!("install failed: {}{detail}{help}", f.reason))
+                        .with_data(serde_json::to_value(&f).unwrap_or_default()),
+                )
+            }
             None => Err(self.classify(&args, &out)),
         }
     }
@@ -462,11 +531,18 @@ impl Adb {
             .ok_or_else(|| JidrError::unexpected("adb logcat has no stdout"))?;
         let (tx, rx) = tokio::sync::mpsc::channel(1024);
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx.send(line).await.is_err() {
+            // Not `lines()`: it ends at a line that isn't UTF-8, and Android
+            // logs whatever bytes an app writes.
+            let mut stdout = BufReader::new(stdout);
+            let mut line = Vec::new();
+            while matches!(stdout.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
+                let end = line.strip_suffix(b"\n").unwrap_or(&line);
+                let end = end.strip_suffix(b"\r").unwrap_or(end);
+                let text = String::from_utf8_lossy(end).into_owned();
+                if tx.send(text).await.is_err() {
                     break;
                 }
+                line.clear();
             }
         });
         Ok(LogcatStream { child, lines: rx })
@@ -525,10 +601,6 @@ impl Adb {
                 out.stdout.trim()
             )))
         }
-    }
-
-    pub async fn disconnect(&self, addr: &str) -> JidrResult<()> {
-        self.raw(&["disconnect", addr]).await.map(|_| ())
     }
 
     /// Waits until `adb -s <serial>` reports `device`.
@@ -629,6 +701,29 @@ pub fn is_rotated(dumpsys_line: &str) -> bool {
         .is_some_and(|o| o % 2 == 1)
 }
 
+/// Whether the default display is a quarter turn, from `dumpsys window
+/// displays`: `mCurrentRotation=ROTATION_90`, else `mRotation=1`. `None` when
+/// display 0 has neither. Other displays have their own rotation.
+pub fn window_rotated(dumpsys: &str) -> Option<bool> {
+    const DISPLAY: &str = "Display: mDisplayId=";
+    let mut lines = dumpsys.lines().map(str::trim);
+    lines.find(|l| {
+        l.strip_prefix(DISPLAY)
+            .is_some_and(|id| id.split_whitespace().next() == Some("0"))
+    })?;
+    let display: Vec<&str> = lines.take_while(|l| !l.starts_with(DISPLAY)).collect();
+    ["mCurrentRotation=", "mRotation="].iter().find_map(|key| {
+        display
+            .iter()
+            .flat_map(|l| l.split_whitespace())
+            .find_map(|word| match word.strip_prefix(key)? {
+                "0" | "2" | "ROTATION_0" | "ROTATION_180" => Some(false),
+                "1" | "3" | "ROTATION_90" | "ROTATION_270" => Some(true),
+                _ => None,
+            })
+    })
+}
+
 fn is_null_root(e: &JidrError) -> bool {
     e.message.contains(NULL_ROOT)
 }
@@ -664,9 +759,17 @@ pub fn parse_install_failure(text: &str) -> Option<InstallFailure> {
         reason.as_str(),
         "INSTALL_FAILED_UPDATE_INCOMPATIBLE" | "INSTALL_FAILED_SHARED_USER_INCOMPATIBLE"
     );
+    // `Failure [REASON: explanation]`: the explanation may hold brackets or
+    // span lines, so it ends at the last `]`.
+    let detail = text
+        .split_once(&format!("{reason}:"))
+        .map(|(_, rest)| rest.rsplit_once(']').map_or(rest, |(d, _)| d).trim())
+        .filter(|d| !d.is_empty())
+        .map(str::to_string);
     Some(InstallFailure {
         reason,
         signature_mismatch,
+        detail,
     })
 }
 
@@ -694,6 +797,32 @@ mod tests {
         assert!(!is_rotated("    SurfaceOrientation: 2"));
         assert!(is_rotated("    SurfaceOrientation: 3"));
         assert!(!is_rotated(""));
+    }
+
+    #[test]
+    fn window_rotation_is_the_default_displays() {
+        let dump = |zero: &str, other: &str| {
+            format!(
+                "  Display: mDisplayId=2 (organized)\n    {other}\n  Display: mDisplayId=0 (organized)\n    {zero}\n  Display: mDisplayId=3\n    {other}\n"
+            )
+        };
+        let turned = "mCurrentRotation=ROTATION_90";
+        let upright = "mCurrentRotation=ROTATION_0";
+        assert_eq!(window_rotated(&dump(turned, upright)), Some(true));
+        assert_eq!(window_rotated(&dump(upright, turned)), Some(false));
+        assert_eq!(
+            window_rotated(&dump("mCurrentRotation=ROTATION_270", upright)),
+            Some(true)
+        );
+        assert_eq!(
+            window_rotated(&dump("mCurrentRotation=ROTATION_180", turned)),
+            Some(false)
+        );
+        let old = "mRotation=1 mDeferredRotationPauseCount=0";
+        assert_eq!(window_rotated(&dump(old, upright)), Some(true));
+        assert_eq!(window_rotated(&dump("mRotation=0", turned)), Some(false));
+        assert_eq!(window_rotated(&dump("mLastRotation=1", turned)), None);
+        assert_eq!(window_rotated(""), None);
     }
 
     #[test]
@@ -762,8 +891,18 @@ mod tests {
         .unwrap();
         assert_eq!(f.reason, "INSTALL_FAILED_UPDATE_INCOMPATIBLE");
         assert!(f.signature_mismatch);
+        assert_eq!(
+            f.detail.as_deref(),
+            Some("Existing package com.x signatures do not match")
+        );
+        let f = parse_install_failure(
+            "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: no certificates [x] in base.apk]\n\n",
+        )
+        .unwrap();
+        assert_eq!(f.detail.as_deref(), Some("no certificates [x] in base.apk"));
         let f = parse_install_failure("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]").unwrap();
         assert!(!f.signature_mismatch);
+        assert_eq!(f.detail, None);
         assert!(parse_install_failure("Success").is_none());
     }
 }
