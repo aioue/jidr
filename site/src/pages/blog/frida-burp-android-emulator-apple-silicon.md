@@ -268,7 +268,7 @@ Jidr tags each snapshot with the device's root mode and refuses to load it under
 
 ## Further reading
 
-- [CA certificates in the Jidr docs](https://github.com/jidr-dev/jidr/blob/main/docs/root.md#ca-certificates-system-trust)
-- [The CLI's HTTP proxy section](https://github.com/jidr-dev/jidr/blob/main/docs/cli.md#http-proxy)
+- [CA certificates in the Jidr docs](/docs/root/#ca-certificates-system-trust)
+- [The CLI's HTTP proxy section](/docs/cli/#http-proxy)
 - [Frida's Android docs](https://frida.re/docs/android/)
 - [How to root the Android emulator on an Apple Silicon Mac](/blog/root-android-emulator-apple-silicon/)

@@ -1,8 +1,6 @@
 ---
-// From the Workbench landing design (D41), phase "launch". The docs
-// live in the repo for now.
+// From the Workbench landing design (D41), phase "launch".
 import Icon from "./Icon.astro";
-import { links } from "../config";
 import { strings } from "../i18n";
 
 const t = strings(Astro.currentLocale);
@@ -12,8 +10,8 @@ const t = strings(Astro.currentLocale);
   <div class="wrap w-flow">
   <h2 class="w-title">{t.docs.title}</h2>
   <div class="docs">
-    {t.docs.items.map(([path, title, body]) => (
-      <a class="doc" href={links.doc(path)}><b>{title}<Icon name="arrow" class="ic i14" /></b><span>{body}</span></a>
+    {t.docs.items.map(([href, title, body]) => (
+      <a class="doc" href={href}><b>{title}<Icon name="arrow" class="ic i14" /></b><span>{body}</span></a>
     ))}
   </div>
   {t.docs.note && <p class="fine" style="margin:0">{t.docs.note}</p>}

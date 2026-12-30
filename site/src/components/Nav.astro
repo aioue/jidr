@@ -3,10 +3,17 @@ import symbol from "../../public/symbol.svg?raw";
 import Icon from "./Icon.astro";
 import LanguageMenu from "./LanguageMenu.astro";
 import Wordmark from "./Wordmark.astro";
-import { links, phase, stars } from "../config";
+import { links, stars } from "../config";
 import { strings } from "../i18n";
 
 const t = strings(Astro.currentLocale);
+// The docs and the blog are English only.
+const pages = [
+  [`${t.home}features/`, t.nav.features],
+  [`${t.home}releases/`, t.nav.releases],
+  ["/docs/", t.nav.docs],
+  ["/blog/", t.nav.blog],
+];
 // The brand symbol inline, so it takes the text colour (D39).
 const mark = symbol.replace("<svg", '<svg class="mark" aria-hidden="true"');
 ---
@@ -15,11 +22,7 @@ const mark = symbol.replace("<svg", '<svg class="mark" aria-hidden="true"');
   <a class="logo" href={t.home}><Fragment set:html={mark} /><Wordmark /></a>
   <span class="grow"></span>
   <nav aria-label={t.nav.label}>
-    <a class="hide-sm" href={`${t.home}#features`}>{t.nav.features}</a>
-    <a class="hide-sm" href={`${t.home}#root`}>{t.nav.root}</a>
-    <a class="hide-sm" href={`${t.home}#ios`}>{t.nav.ios}</a>
-    {phase === "launch" && <a class="hide-sm" href={`${t.home}#agents`}>{t.nav.agents}</a>}
-    {phase === "launch" && <a class="hide-sm" href={`${t.home}#docs`}>{t.nav.docs}</a>}
+    {pages.map(([href, name]) => <a href={href} aria-current={Astro.url.pathname.startsWith(href) ? "true" : undefined}>{name}</a>)}
   </nav>
   <LanguageMenu />
   <a class="star" href={links.repo} data-track="github" data-track-label="nav-star"><span><Icon name="star" class="ic i14" />{t.nav.star}</span><em>{stars}</em></a>

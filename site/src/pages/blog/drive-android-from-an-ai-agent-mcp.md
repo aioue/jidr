@@ -29,7 +29,7 @@ Claude Desktop on a Mac: open `jidr-mcp-<version>-darwin-arm64.mcpb` from the re
 }
 ```
 
-On Windows, add the same entry with the full path to `jidr.exe`; the [MCP docs](https://github.com/jidr-dev/jidr/blob/main/docs/mcp.md) show it.
+On Windows, add the same entry with the full path to `jidr.exe`; the [MCP docs](/docs/mcp/) show it.
 
 Cursor and other clients take the same `command` and `args`, with the path to `jidr` on your computer. The server starts the Jidr daemon if it isn't running, so there's nothing else to launch.
 
@@ -85,6 +85,6 @@ The same commands work without an agent: every MCP call has a `jidr` CLI equival
 
 ## Further reading
 
-- [MCP tools in the Jidr docs](https://github.com/jidr-dev/jidr/blob/main/docs/mcp.md)
+- [MCP tools in the Jidr docs](/docs/mcp/)
 - [The Model Context Protocol](https://modelcontextprotocol.io)
-- [Jidr's CLI reference](https://github.com/jidr-dev/jidr/blob/main/docs/cli.md)
+- [Jidr's CLI reference](/docs/cli/)

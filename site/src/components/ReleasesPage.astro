@@ -1,0 +1,64 @@
+---
+// The Releases page, in the locale of the route that renders it: every release
+// with a summary, and its full change list folded under it.
+import Base from "../layouts/Base.astro";
+import Footer from "./Footer.astro";
+import Icon from "./Icon.astro";
+import PageHero from "./PageHero.astro";
+import { history } from "../config";
+import { strings, type Locale } from "../i18n";
+import { highlights, releasesCopy } from "../releases";
+
+const t = strings(Astro.currentLocale);
+const locale = t.lang as Locale;
+const c = releasesCopy[locale];
+const shown = (date: string) =>
+  new Date(date).toLocaleDateString(locale === "ar" ? "ar-LY-u-nu-latn" : "en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+const releases = history.map((r) => {
+  const [title, points] = highlights[r.version]?.[locale] ?? [];
+  return { ...r, title, points, changes: r.features.length + r.fixes.length };
+});
+---
+
+<Base title={c.title} description={c.description}>
+  <div class="site w-page jidr-dark" dir={t.dir} lang={t.lang}>
+    <PageHero title={c.heading} lead={c.lead(releases.length)} />
+    <main id="main">
+      <section class="w-light jidr-light">
+        <ol class="wrap r-list">
+          {releases.map((r, i) => (
+            <li id={`v${r.version}`}>
+              <div class="r-when">
+                <h2><bdi>{r.version}</bdi></h2>
+                <time datetime={r.date.slice(0, 10)}>{shown(r.date)}</time>
+                {i === 0 && <span class="r-latest">{c.latest}</span>}
+              </div>
+              <div class="r-what">
+                {r.title && <h3>{r.title}</h3>}
+                {r.points && <ul class="r-points">{r.points.map((point) => <li>{point}</li>)}</ul>}
+                {!r.title && r.features.length > 0 && <ul class="r-points" lang="en" dir="ltr">{r.features.map((n) => <li>{n.text}</li>)}</ul>}
+                {!r.title && r.features.length === 0 && <p>{r.changes > 0 ? c.fixesOnly : c.packagingOnly}</p>}
+                {r.changes > 0 && (
+                  <details>
+                    <summary>{c.all(r.changes)}</summary>
+                    {([[c.added, r.features], [c.fixed, r.fixes]] as const).map(([name, notes]) => notes.length > 0 && (
+                      <>
+                        <h4 aria-level="4">{name}</h4>
+                        <ul lang="en" dir="ltr">{notes.map((n) => <li>{n.scope && <code>{n.scope}</code>} {n.text}</li>)}</ul>
+                      </>
+                    ))}
+                  </details>
+                )}
+                <p class="r-links">
+                  {i === 0 && <a class="btn btn-primary" href={`${t.home}#download`}><Icon name="download" class="ic i16" />{c.get}</a>}
+                  <a href={r.url}>{c.github}</a>
+                </p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </main>
+    <div class="w-soil"><div class="wrap"><Footer /></div></div>
+  </div>
+</Base>

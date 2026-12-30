@@ -43,12 +43,12 @@ async function currentPopularity() {
   } catch (e) {
     if (import.meta.env.PROD) throw e;
     console.warn(`popularity lookup failed, using placeholders: ${e}`);
-    return { downloads: 0, stars: 0 };
+    return { downloads: 0, stars: 0, history: [] };
   }
 }
 
-const { downloads, stars } = await currentPopularity();
-export { stars };
+const { downloads, stars, history } = await currentPopularity();
+export { stars, history };
 /** Rounded down to the hundred, e.g. "1,400". */
 export const downloadsFloor = (Math.floor(downloads / 100) * 100).toLocaleString("en");
 

@@ -7,7 +7,7 @@
 ```bash
 jidr image list                                   # images for this machine
 jidr image install 35 --accept-licenses           # API 35 google_apis
-jidr device create Phone --image 35               # rooted with adb by default (D7)
+jidr device create Phone --image 35               # rooted with adb by default
 jidr device start Phone                           # waits until booted
 jidr install Phone app.apk
 jidr logcat Phone -n 100

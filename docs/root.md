@@ -290,8 +290,8 @@ never grants it for them (ADR-0002).
 ## On-device helper
 
 Some features need code that runs as root *inside* the guest. Jidr has one
-program for all of them, `jidr-helper` ([ADR-0003](decisions/0003-on-device-helper.md),
-accepted as D44). The daemon pushes it to `/data/local/tmp/jidr-helper` and
+program for all of them, `jidr-helper` ([ADR-0003](decisions/0003-on-device-helper.md)).
+The daemon pushes it to `/data/local/tmp/jidr-helper` and
 starts it as root the first time a command needs it: in the adb shell on an
 `adb` device, through `su` on a `magisk` device. A `none` device is refused
 with `usage`. Nothing is installed: after a reboot the next command starts it
