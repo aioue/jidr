@@ -37,6 +37,12 @@ impl DaemonContext for Stopped {
     async fn connect_info(&self, _: Uuid) -> JidrResult<ConnectInfo> {
         Err(JidrError::not_found("device is not running"))
     }
+    async fn save_snapshot(&self, _: Uuid, _: &str) -> JidrResult<()> {
+        Err(JidrError::usage("unused"))
+    }
+    async fn load_snapshot(&self, _: Uuid, _: &str) -> JidrResult<()> {
+        Err(JidrError::usage("unused"))
+    }
     async fn update_device(&self, _: Uuid, _: DeviceUpdate) -> JidrResult<Device> {
         Err(JidrError::usage("unused"))
     }
