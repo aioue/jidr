@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::Daemon;
 use crate::audit::RemoteConn;
-use crate::idle::OpenStream;
+use crate::idle::Busy;
 use crate::transport::Writer;
 
 mod screen;
@@ -45,7 +45,7 @@ pub(crate) struct Prepared {
     run: Run,
     /// Keeps the device from auto-hibernating while the stream is open
     /// (`None` for a `watch_only` screen).
-    _open: Option<OpenStream>,
+    _open: Option<Busy>,
 }
 
 #[derive(Debug)]
@@ -115,7 +115,7 @@ impl Daemon {
             },
             Prepared {
                 run,
-                _open: device.map(|id| OpenStream::new(self.state.clone(), id)),
+                _open: device.map(|id| Busy::new(self.state.clone(), id)),
             },
         ))
     }

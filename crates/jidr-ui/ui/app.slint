@@ -22,6 +22,7 @@ import { ConfirmDialog, ExhaustedDialog, LicenseDialog } from "forms.slint";
 import { Palette } from "palette.slint";
 import { DeviceView, WidgetPanel, PlayerTools } from "player.slint";
 import { BatteryPanel, NetworkPanel, SensorsPanel, MorePanel, GpsPanel } from "widgets/panels.slint";
+import { PanelDevice } from "widgets/linked.slint";
 import { RootBadge } from "components/status.slint";
 import { SnapshotsPage, SaveSnapshotDialog, RefuseRestoreDialog } from "snapshots.slint";
 import { SetupWindow } from "wizard.slint";
@@ -30,7 +31,7 @@ import { RootUi, RootLayer, RootSheetState, RootStep, RootStepState, RootStepVm,
 export { RootUi, RootSheetState, RootStep, RootStepState, RootStepVm, RootLogLine }
 import { DeviceVm, JobVm, TabVm, SnapshotVm, DevState, DevKind, RootKind, FormFactor, JobTone, ConnState, RootChoice, ImageRowVm, OptionVm, DeviceForm, DetectRow, PlanRow, UsageRow, PaletteKind, PaletteItem, LogLine, WidgetsVm, SyncVm, BudgetVm, BudgetLevel, ExhaustedRow, PhoneVm, PhoneLook, SimVm, HostVm, HostRow, PlayerTool } from "types.slint";
 
-export { Theme, Platform, Icons, DeviceVm, JobVm, TabVm, SnapshotVm, DevState, DevKind, RootKind, FormFactor, JobTone, ConnState, RootChoice, ImageRowVm, OptionVm, DeviceForm, DetectRow, PlanRow, UsageRow, PaletteKind, PaletteItem, LogLine, WidgetsVm, SyncVm, BudgetVm, BudgetLevel, ExhaustedRow, PhoneVm, PhoneLook, SimVm, HostVm, HostRow, PlayerTool, PlayerTools, SetupWindow, SettingsWindow }
+export { Theme, Platform, Icons, DeviceVm, JobVm, TabVm, SnapshotVm, DevState, DevKind, RootKind, FormFactor, JobTone, ConnState, RootChoice, ImageRowVm, OptionVm, DeviceForm, DetectRow, PlanRow, UsageRow, PaletteKind, PaletteItem, LogLine, WidgetsVm, SyncVm, BudgetVm, BudgetLevel, ExhaustedRow, PhoneVm, PhoneLook, SimVm, HostVm, HostRow, PlayerTool, PlayerTools, PanelDevice, SetupWindow, SettingsWindow }
 
 export component AppWindow inherits Window {
     in-out property <[DeviceVm]> devices;

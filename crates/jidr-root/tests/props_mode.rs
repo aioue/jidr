@@ -5,23 +5,9 @@
 
 mod common;
 
-use common::Env;
+use common::{Env, to_magisk};
 use jidr_core::ErrorCode;
 use serde_json::json;
-
-async fn to_magisk(env: &Env, name: &str) {
-    let entry = env
-        .call("cache.import", json!({ "path": env.apk }))
-        .await
-        .unwrap();
-    let sha = entry["sha256"].as_str().unwrap().to_string();
-    env.call(
-        "root.set",
-        json!({ "device": name, "mode": "magisk", "magisk_sha256": sha }),
-    )
-    .await
-    .unwrap();
-}
 
 fn hook(env: &Env, d: &jidr_core::Device) -> Option<String> {
     let bytes = std::fs::read(env.patched_ramdisk(d)).unwrap();

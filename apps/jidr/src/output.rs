@@ -35,10 +35,16 @@ impl Out {
     /// Prints an error (to stdout as JSON, else stderr) and returns its exit code.
     pub fn err(&self, e: &JidrError) -> u8 {
         if self.json {
-            println!(
-                "{}",
-                json!({ "jidr_json": JSON_VERSION, "ok": false, "error": { "code": e.code, "exit_code": e.code.exit_code(), "message": e.message, "data": e.data } })
-            );
+            // A failed shell command's result goes beside the error.
+            let mut data = e.data.clone();
+            let result = data
+                .as_mut()
+                .and_then(|d| d.as_object_mut()?.remove("result"));
+            let mut doc = json!({ "jidr_json": JSON_VERSION, "ok": false, "error": { "code": e.code, "exit_code": e.code.exit_code(), "message": e.message, "data": data } });
+            if let Some(r) = result {
+                doc["result"] = r;
+            }
+            println!("{doc}");
         } else {
             let mut stderr = std::io::stderr().lock();
             let _ = writeln!(stderr, "error: {}", e.message);
@@ -51,20 +57,11 @@ impl Out {
 
     /// Progress of a job, on stderr.
     pub fn progress(&self, job: &Job) {
-        if self.json || self.quiet {
-            return;
-        }
         let pct = job
             .progress
             .map(|p| format!("{:>3.0}%", p * 100.0))
             .unwrap_or_else(|| "  …".into());
-        let mut stderr = std::io::stderr().lock();
-        if std::io::stderr().is_terminal() {
-            let _ = write!(stderr, "\r\x1b[2K[{pct}] {} {}", job.kind, job.message);
-        } else {
-            let _ = writeln!(stderr, "[{pct}] {} {}", job.kind, job.message);
-        }
-        let _ = stderr.flush();
+        self.progress_text(&format!("[{pct}] {} {}", job.kind, job.message));
     }
 
     /// Ends a progress line.
@@ -104,10 +101,10 @@ fn hint(e: &JidrError) -> Option<&'static str> {
         DaemonStale => Some("run again with --restart-stale to replace the running daemon"),
         Busy => Some("wait for the running operation, or cancel it with `jidr jobs cancel <job>`"),
         BootTimeout => Some(
-            "try `jidr device start <name> --cold-boot`, or see the emulator log with `jidr device details <name>`",
+            "try `jidr device start <name> --cold-boot`, or get the emulator log with `jidr device logs <name>`",
         ),
         ResourceExhausted => Some(
-            "see `jidr budget`; stop a device, use `--profile agent-lean`, or start with `--force`",
+            "see `jidr budget`; stop or hibernate a device (`jidr device hibernate <name>`), or start with `--force`",
         ),
         _ => None,
     }
@@ -349,6 +346,18 @@ pub fn device(d: &Value) -> String {
     )
 }
 
+/// A `device.stop` result.
+pub fn stopped(d: &Value) -> String {
+    let mut line = device(d);
+    if d["state_saved"] == false {
+        line.push_str(&format!(
+            "\nWarning: {}'s state was not saved: the emulator was stopped before it finished saving. The next start is a cold boot.",
+            s(d, "name")
+        ));
+    }
+    line
+}
+
 pub fn images(v: &Value) -> String {
     let rows: Vec<Vec<String>> = v
         .as_array()
@@ -443,7 +452,6 @@ pub fn commands(v: &Value) -> String {
     table(&["COMMAND", "FLAGS", "DESCRIPTION"], rows)
 }
 
-/// Pretty JSON for results without a dedicated view.
 /// Any `root.cacert.*` result: install, list/verify or remove.
 pub fn certs(v: &Value) -> String {
     let s = |v: &Value| v.as_str().unwrap_or("?").to_string();
@@ -756,6 +764,7 @@ pub fn identity(v: &Value) -> String {
     )
 }
 
+/// Pretty JSON for results without a dedicated view.
 pub fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
 }
@@ -773,6 +782,13 @@ pub fn recording(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boot_timeout_points_at_the_command_that_has_the_emulator_log() {
+        let e = JidrError::new(jidr_core::ErrorCode::BootTimeout, "timed out");
+        let h = hint(&e).unwrap();
+        assert!(h.contains("`jidr device logs <name>`"), "{h}");
+    }
 
     #[test]
     fn recording_says_when_audio_is_missing() {

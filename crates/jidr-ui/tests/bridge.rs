@@ -249,7 +249,7 @@ mod remote {
 
     #[test]
     fn each_saved_host_has_its_own_bridge_that_reconnects() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         // `TestDaemon::start(root)` serves `JidrPaths::under(root/j)`; the
         // fake goes in before any thread starts.
         let mini_root = tmp.path().join("mini");
@@ -381,7 +381,7 @@ mod remote {
     /// host's bridge is gone, the action does nothing.
     #[test]
     fn a_device_action_goes_through_the_bridge_of_its_host() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let mini_root = tmp.path().join("mini");
         let Endpoint::Unix(socket) = JidrPaths::under(mini_root.join("j")).endpoint() else {
             panic!("a Unix socket");
@@ -460,7 +460,7 @@ mod remote {
 
     #[test]
     fn a_remote_push_through_call_uploads_the_file_first() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let mini_root = tmp.path().join("mini");
         let Endpoint::Unix(socket) = JidrPaths::under(mini_root.join("j")).endpoint() else {
             panic!("a Unix socket");
@@ -560,7 +560,7 @@ mod remote {
     /// removes it.
     #[test]
     fn an_upload_serves_several_calls_and_is_removed_when_done() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let mini_root = tmp.path().join("mini");
         let Endpoint::Unix(socket) = JidrPaths::under(mini_root.join("j")).endpoint() else {
             panic!("a Unix socket");
@@ -674,7 +674,7 @@ mod remote {
     /// are `out` paths moved by the same `with_files` (GAPS RA-46).
     #[test]
     fn a_remote_out_path_through_call_writes_the_file_here() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let mini_root = tmp.path().join("mini");
         let Endpoint::Unix(socket) = JidrPaths::under(mini_root.join("j")).endpoint() else {
             panic!("a Unix socket");
@@ -779,7 +779,7 @@ mod remote {
     /// same probe answers through the fake here.
     #[test]
     fn adding_a_host_in_settings_saves_it_starts_its_bridge_and_tests_it() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let mini_root = tmp.path().join("mini");
         let Endpoint::Unix(socket) = JidrPaths::under(mini_root.join("j")).endpoint() else {
             panic!("a Unix socket");

@@ -95,6 +95,7 @@ pub fn sync(ctx: &Rc<Ctx>) {
             .is_some_and(|(h, _)| crate::app::screen_here(h));
         selected(ctx)
             .filter(|s| here && st.sim_open && s.state == SimState::Booted)
+            .filter(|_| !crate::preview::hidden())
             .map(|s| s.udid)
     };
     if PREVIEW.with(|p| p.borrow().udid == want) {

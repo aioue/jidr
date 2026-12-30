@@ -16,9 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use jidr_core::rpc::{
-    EVENT_METHOD, Event, HelloResult, PAIR_METHOD, PROTOCOL_VERSION, Response, RpcError,
-};
+use jidr_core::rpc::{EVENT_METHOD, Event, HelloResult, PAIR_METHOD, PROTOCOL_VERSION, Response};
 use jidr_core::stream::StreamOpenParams;
 use jidr_core::{Endpoint, ErrorCode, JidrError, JidrPaths, JidrResult, Job, JobState, ResultExt};
 use serde::Serialize;
@@ -1328,12 +1326,6 @@ fn untrusted_overrides(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<s
                 .is_some_and(|n| n.starts_with("JIDR_") && n != jidr_core::paths::JIDR_HOME_ENV)
         })
         .collect()
-}
-
-/// Turns a raw JSON-RPC error into a `JidrError` (for callers that speak
-/// the protocol themselves).
-pub fn error_from_rpc(e: &RpcError) -> JidrError {
-    e.to_jidr()
 }
 
 #[cfg(test)]

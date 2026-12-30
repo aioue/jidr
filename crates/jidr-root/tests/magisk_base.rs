@@ -8,24 +8,10 @@ mod common;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use common::Env;
+use common::{Env, to_magisk};
 use jidr_core::provider::DaemonContext;
 use jidr_core::{ErrorCode, RootMode};
 use serde_json::{Value, json};
-
-async fn to_magisk(env: &Env, name: &str) {
-    let entry = env
-        .call("cache.import", json!({ "path": env.apk }))
-        .await
-        .unwrap();
-    let sha = entry["sha256"].as_str().unwrap().to_string();
-    env.call(
-        "root.set",
-        json!({ "device": name, "mode": "magisk", "magisk_sha256": sha }),
-    )
-    .await
-    .unwrap();
-}
 
 /// A running Full-root device `phone`.
 async fn magisk_phone(env: &Env) {

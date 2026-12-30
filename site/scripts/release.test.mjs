@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { latestRelease, pickRelease, shaFor, sizeMb } from "./release.mjs";
+import { countDownloads, latestRelease, pickRelease, popularity, shaFor, sizeMb } from "./release.mjs";
 
 const SHA_020 = "55a59a7e832ddbcbf6aef6875950ef7df3975a751a6040d90c5abdf5c3f1e924";
 const SHA_010 = "13b49341c3ff2c860cfdfbd4bfcef4324e6524134f99d4f1fe119dc4a58fbac6";
@@ -55,6 +55,16 @@ test("reads the release and its checksum from GitHub", async () => {
   });
   assert.equal(seen[0].url, "https://api.github.com/repos/o/r/releases?per_page=10");
   assert.equal(seen[0].auth, "Bearer t");
+});
+
+test("counts installs, not checksum files", async () => {
+  const files = [
+    { assets: [{ name: "Jidr-0.2.0-arm64.dmg", download_count: 7 }, { name: "SHA256SUMS.txt", download_count: 100 }] },
+    { assets: [{ name: "jidr_0.1.0_amd64.deb", download_count: 2 }, { name: "jidr_0.1.0_amd64.deb.sha256", download_count: 50 }] },
+  ];
+  assert.equal(countDownloads(files), 9);
+  const fetch = async (url) => Response.json(url.includes("/releases") ? files : { stargazers_count: 28 });
+  assert.deepEqual(await popularity("https://github.com/o/r", { fetch, token: "" }), { downloads: 9, stars: 28 });
 });
 
 test("a failed lookup throws, so the build fails and the last deploy stays up", async () => {

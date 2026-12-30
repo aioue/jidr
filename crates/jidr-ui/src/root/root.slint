@@ -6,9 +6,10 @@
 
 import { Theme } from "../../ui/theme.slint";
 import { Icons } from "../../ui/icons.slint";
-import { T, Role, Tone, Tones, Icon, Spinner, Tag, Button, ButtonKind, Toggle, Kbd } from "../../ui/components/base.slint";
+import { T, Role, Tone, Tones, Icon, Spinner, Tag, Button, ButtonKind, Kbd } from "../../ui/components/base.slint";
 import { RootBadge } from "../../ui/components/status.slint";
 import { RootKind, RootChoice } from "../../ui/types.slint";
+import { LinkedToggle } from "../../ui/widgets/linked.slint";
 import { PropsBlock } from "props/props.slint";
 import { CertsBlock, CertRow } from "cacerts/cacerts.slint";
 
@@ -820,10 +821,10 @@ export component RootDevTools inherits VerticalLayout {
             height: 20px;
             text: @tr("Auto-grant root to all apps");
         }
-        Toggle {
+        LinkedToggle {
             x: Theme.rtl ? 0px : parent.width - self.width;
             y: 1px;
-            checked: RootUi.tools-auto-grant;
+            value: RootUi.tools-auto-grant;
             enabled: RootUi.tools-auto-grant-supported && !RootUi.tools-busy;
             // Toggle has no disabled look of its own.
             opacity: self.enabled ? 1.0 : 0.4;

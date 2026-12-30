@@ -12,7 +12,8 @@ use uuid::Uuid;
 use crate::app::{Ctx, toast};
 use crate::bridge::HostKey;
 use crate::i18n::tr;
-use crate::{AppWindow, WidgetsVm};
+use crate::player::active_id;
+use crate::{AppWindow, PanelDevice, WidgetsVm};
 
 pub mod gps;
 pub mod identity;
@@ -290,7 +291,9 @@ fn put(app: &AppWindow, p: Panel) {
 /// Gives the window the active tab's device's panel values, keeping the
 /// previous device's aside. The Library keeps the last tab's.
 pub fn follow_tab(ctx: &Ctx) {
-    let Some((_, id)) = active(ctx) else { return };
+    let Some((_, id)) = active_id(ctx) else {
+        return;
+    };
     PANELS.with(|p| {
         let mut p = p.borrow_mut();
         // The first device takes the defaults the window starts with.
@@ -308,6 +311,9 @@ pub fn follow_tab(ctx: &Ctx) {
             route_path: SharedString::default(),
         });
         put(&ctx.app, next);
+        // What was typed or chosen for the old device goes.
+        let shown = ctx.app.global::<PanelDevice>();
+        shown.set_switches(shown.get_switches().wrapping_add(1));
     });
 }
 
@@ -324,11 +330,6 @@ fn edit(app: &AppWindow, device: Uuid, f: impl FnOnce(&mut Panel)) {
             f(panel);
         }
     });
-}
-
-/// The active tab's host and device.
-fn active(ctx: &Ctx) -> Option<(HostKey, Uuid)> {
-    ctx.state.borrow().active_tab().cloned()
 }
 
 fn call_and_merge(ctx: &Rc<Ctx>, device: Uuid, method: &'static str, mut params: Value) {
@@ -357,7 +358,9 @@ fn call_and_merge(ctx: &Rc<Ctx>, device: Uuid, method: &'static str, mut params:
 
 /// Loads the panels' values for the active device.
 pub fn load(ctx: &Rc<Ctx>) {
-    let Some((_, id)) = active(ctx) else { return };
+    let Some((_, id)) = active_id(ctx) else {
+        return;
+    };
     for m in [
         "battery.get",
         "network.get",
@@ -376,7 +379,7 @@ pub fn load(ctx: &Rc<Ctx>) {
 /// A daemon event the panels follow (UI thread): `file.sync.*` for the
 /// active device's synced folders, from that device's `host`.
 pub fn on_event(ctx: &Rc<Ctx>, host: &HostKey, ev: &jidr_core::rpc::Event) {
-    if let Some((on, id)) = active(ctx)
+    if let Some((on, id)) = active_id(ctx)
         && on == *host
         && ev.topic.starts_with("file.sync.")
     {
@@ -388,7 +391,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
     ctx.app.set_widgets(default_vm());
     let c = ctx.clone();
     ctx.app.on_widget_action(move |action, value| {
-        let Some((_, id)) = active(&c) else { return };
+        let Some((_, id)) = active_id(&c) else { return };
         if gps_action(&c, id, &action, &value)
             || identity::action(&c, id, &action, &value)
             || gamepad_action(&c, id, &action, &value)
@@ -408,7 +411,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
     ctx.app.on_widget_tab(move |_| load(&c));
     let c = ctx.clone();
     ctx.app.on_gps_map_click(move |x, y| {
-        if let Some((_, id)) = active(&c) {
+        if let Some((_, id)) = active_id(&c) {
             gps::map_click(&c, id, x, y);
         }
     });
@@ -586,6 +589,93 @@ mod tests {
         open(0);
         let vm = app.get_widgets();
         assert_eq!((vm.proxy_port.as_str(), vm.battery_level), ("8080", 7));
+    }
+
+    /// Regression: a field, toggle or segmented control that had been used
+    /// went on showing the previous device's value after a tab switch.
+    #[test]
+    fn used_controls_show_the_new_tabs_values() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::device_tab(crate::goldens::Variant::Dark, 0).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        app.set_widgets(default_vm());
+        // Only the port is stored; for the rest both devices keep the same
+        // values, so nothing but the switch itself can reset a control.
+        let used = Rc::new(RefCell::new(Vec::new()));
+        let (u, weak) = (used.clone(), app.as_weak());
+        app.on_widget_action(move |action, value| {
+            u.borrow_mut().push(action.to_string());
+            if action == "network.proxy-port" {
+                let app = weak.unwrap();
+                let mut vm = app.get_widgets();
+                vm.proxy_port = value;
+                app.set_widgets(vm);
+            }
+        });
+        let open = |i| {
+            {
+                let mut st = ctx.state.borrow_mut();
+                st.tabs = [1, 2]
+                    .map(|n| (HostKey::Local, Uuid::from_u128(n)))
+                    .to_vec();
+                st.active = Some(i);
+            }
+            follow_tab(&ctx);
+        };
+        let click = |x, y| {
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            let w = app.window();
+            w.dispatch_event(WindowEvent::PointerMoved { position });
+            w.dispatch_event(WindowEvent::PointerPressed { position, button });
+            w.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        let frame = || {
+            // The focus goes to the device's screen, and animations end.
+            click(500.0, 400.0);
+            crate::offscreen::render(app.window(), 1440, 900).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            crate::offscreen::render(app.window(), 1440, 900).unwrap()
+        };
+        app.show().unwrap();
+        open(0);
+        for (panel, action) in [
+            (0, "battery.charging"),
+            (2, "network.proxy-port"),
+            (2, "phone.signal"),
+            (3, "sensor.rotate"),
+        ] {
+            app.set_player_panel_tab(panel);
+            open(1);
+            let clean = frame();
+            open(0);
+            frame();
+            // Use every control in the panel: a click each few pixels, and
+            // a key for the field that took the focus.
+            used.borrow_mut().clear();
+            for x in [1200.0, 1290.0, 1400.0, 1420.0] {
+                for y in (110..880).step_by(10) {
+                    click(x, y as f32);
+                    let w = app.window();
+                    w.dispatch_event(WindowEvent::KeyPressed { text: "7".into() });
+                    w.dispatch_event(WindowEvent::KeyReleased { text: "7".into() });
+                }
+            }
+            let a = action.to_string();
+            assert!(used.borrow().contains(&a), "{action}: {:?}", used.borrow());
+            assert!(frame().as_bytes() != clean.as_bytes(), "panel {panel}");
+            open(1);
+            let shown = frame();
+            if shown.as_bytes() != clean.as_bytes() {
+                let to = std::env::temp_dir();
+                crate::offscreen::write_png(&to.join("clean.png"), &clean).unwrap();
+                crate::offscreen::write_png(&to.join("shown.png"), &shown).unwrap();
+                panic!("panel {panel} shows the other device's values, see {to:?}");
+            }
+            open(0);
+        }
     }
 
     #[test]

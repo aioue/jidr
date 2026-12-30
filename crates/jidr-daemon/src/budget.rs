@@ -1,7 +1,8 @@
 //! Host RAM budget (D42, Phase 13a). Running devices may use a share of host
 //! RAM (`Settings.budget_percent`, 75% by default). A device is expected to
 //! cost its guest RAM plus ~2 GB for the emulator itself (host GPU, QEMU),
-//! or what its last run actually peaked at once the daemon has measured it.
+//! or what its last run actually peaked at once the daemon has measured it,
+//! up to a limit so that one heavy run can't keep it from starting again.
 
 use jidr_core::JidrError;
 use jidr_sdk::host::HostMemory;
@@ -18,11 +19,15 @@ pub const EMULATOR_OVERHEAD_MB: u64 = 2048;
 pub const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The cost model: the measured peak of the device's last run when known,
-/// otherwise `ram_mb + 2048`.
+/// otherwise `ram_mb + 2048`. A remembered peak counts for at most
+/// `ram_mb` plus twice the usual overhead (a default phone's ~7.6 GB fits;
+/// a 2 GB device once measured at 7.9 GB counts as 6). While the device
+/// runs, its live measurement still counts in full.
 pub fn expected_mb(ram_mb: u32, last_footprint_mb: Option<u32>) -> u64 {
+    let ram = u64::from(ram_mb);
     match last_footprint_mb {
-        Some(mb) if mb > 0 => u64::from(mb),
-        _ => u64::from(ram_mb) + EMULATOR_OVERHEAD_MB,
+        Some(mb) if mb > 0 => u64::from(mb).min(ram + 2 * EMULATOR_OVERHEAD_MB),
+        _ => ram + EMULATOR_OVERHEAD_MB,
     }
 }
 
@@ -89,7 +94,7 @@ impl Budget {
                 .join(", ")
         };
         JidrError::resource_exhausted(format!(
-            "starting {name} needs ~{:.1} GB but only {:.1} of {:.1} GB of the RAM budget is free (in use: {users}); hibernate or stop a device, use the agent-lean profile, or start with --force",
+            "starting {name} needs ~{:.1} GB but only {:.1} of {:.1} GB of the RAM budget is free (in use: {users}); hibernate or stop a device, use one with less RAM (such as the agent-lean profile), or start with --force",
             need_mb as f64 / 1024.0,
             self.budget_mb.saturating_sub(self.used_mb) as f64 / 1024.0,
             self.budget_mb as f64 / 1024.0,
@@ -133,6 +138,8 @@ mod tests {
         assert_eq!(expected_mb(4096, Some(7800)), 7800, "measured wins");
         assert_eq!(expected_mb(2048, Some(3900)), 3900, "and can be lower");
         assert_eq!(expected_mb(2048, Some(0)), 4096, "a zero sample is no data");
+        assert_eq!(expected_mb(2048, Some(7912)), 6144, "a heavy run is capped");
+        assert_eq!(expected_mb(4096, Some(9000)), 8192);
     }
 
     #[test]

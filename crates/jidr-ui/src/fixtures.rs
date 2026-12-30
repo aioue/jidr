@@ -176,29 +176,12 @@ pub fn device_infos() -> Vec<DeviceInfo> {
 }
 
 pub fn devices() -> Vec<DeviceVm> {
-    device_infos()
-        .iter()
-        .map(|i| model::device_vm(i, &clock()))
-        .collect()
+    vms(&device_infos())
 }
 
 /// "Downloading Android 16 (API 36) image · 1.4 / 2.1 GB · 2 min left".
 pub fn jobs() -> Vec<JobVm> {
-    let job = Job {
-        id: Uuid::from_u128(100),
-        kind: "image.install".into(),
-        device: None,
-        progress: Some(0.67),
-        message: "Downloading".into(),
-        bytes: Some(jidr_core::JobBytes {
-            done: 1_400_000_000,
-            total: 2_100_000_000,
-        }),
-        state: JobState::Running,
-        error: None,
-        result: None,
-        created_at: at(14, 20),
-    };
+    let job = download_job();
     let bytes = job.bytes.map(|b| (b.done, b.total));
     vec![model::job_vm(
         &job,

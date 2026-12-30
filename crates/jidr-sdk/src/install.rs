@@ -32,10 +32,6 @@ pub struct Progress {
     pub total: u64,
 }
 
-fn check_cancel(cancel: &Cancel) -> JidrResult<()> {
-    cancel.check()
-}
-
 /// Lowercase hex digests of a download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Digests {
@@ -96,7 +92,7 @@ impl Fetcher {
             let bytes = tokio::fs::read(path)
                 .await
                 .ctx(ErrorCode::Sdk, format!("reading {url}"))?;
-            check_cancel(cancel)?;
+            cancel.check()?;
             hasher.update(&bytes);
             hasher256.update(&bytes);
             out.write_all(&bytes)
@@ -117,7 +113,7 @@ impl Fetcher {
                 .await
                 .ctx(ErrorCode::Sdk, format!("downloading {url}"))?
             {
-                check_cancel(cancel)?;
+                cancel.check()?;
                 hasher.update(&chunk);
                 hasher256.update(&chunk);
                 out.write_all(&chunk)
@@ -231,13 +227,13 @@ pub async fn install(
                 archive.url, archive.sha1
             )));
         }
-        check_cancel(cancel)?;
+        cancel.check()?;
         report(Phase::Extracting, 0, size);
         let (zp, ed) = (zip_path.clone(), extract_dir.clone());
         let top = tokio::task::spawn_blocking(move || extract_single_root(&zp, &ed))
             .await
             .ctx(ErrorCode::Unexpected, "extract task")??;
-        check_cancel(cancel)?;
+        cancel.check()?;
         let marker = InstalledMarker {
             path: pkg.path.clone(),
             revision: pkg.revision.to_string(),

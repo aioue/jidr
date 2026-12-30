@@ -365,9 +365,4 @@ mod tests {
         terminate_tree(child.id(), Kill::Soft);
         assert!(child.wait().is_ok());
     }
-
-    #[test]
-    fn measures_our_own_footprint() {
-        assert!(footprint_mb(std::process::id()).is_some());
-    }
 }

@@ -1,6 +1,7 @@
 //! Snapshot manager (Phase 10b): `snapshot.*` for the selected device,
 //! thumbnails from the emulator's snapshot folders, D29 refusals.
 
+use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -159,6 +160,14 @@ thread_local! {
         const { std::cell::RefCell::new((None, Vec::new())) };
 }
 
+thread_local! {
+    /// The device and root mode "Set up …" in the open refused-restore dialog
+    /// is for, and the device the open save sheet saves. The tabs stay
+    /// clickable behind both, and a click there selects another device.
+    static REFUSED: Cell<Option<(Uuid, RootMode)>> = const { Cell::new(None) };
+    static SAVING: Cell<Option<Uuid>> = const { Cell::new(None) };
+}
+
 /// The loaded entries, only if they are `device`'s: an action never takes a
 /// name from another device's list.
 fn entries(device: Uuid) -> Vec<Entry> {
@@ -269,6 +278,7 @@ pub fn wire(ctx: &Rc<Ctx>) {
                 .into(),
             );
             c.app.set_refuse_action(tr!("Set up {}…", mode_name(other)).into());
+            REFUSED.set(Some((id, other)));
             c.app.set_refuse_open(true);
             return;
         }
@@ -289,18 +299,8 @@ pub fn wire(ctx: &Rc<Ctx>) {
 
     let c = ctx.clone();
     ctx.app.on_refuse_act(move || {
-        let Some((id, ..)) = selected(&c) else { return };
-        // No such entry on this device: do nothing, rather than unroot it.
-        let Some(target) = entries(id)
-            .into_iter()
-            .find(|x| x.name == c.app.get_refuse_name().as_str())
-        else {
+        let Some((id, mode)) = REFUSED.take() else {
             return;
-        };
-        let mode = match target.root_mode {
-            Some(RootMode::Magisk) => "magisk",
-            Some(RootMode::Adb) => "adb",
-            _ => "none",
         };
         let Some(b) = c.bridge_of(id) else { return };
         let w = c.app.as_weak();
@@ -355,12 +355,13 @@ pub fn wire(ctx: &Rc<Ctx>) {
             )
             .into(),
         });
+        SAVING.set(Some(id));
         c.app.set_save_open(true);
     });
 
     let c = ctx.clone();
     ctx.app.on_snapshot_save(move |name| {
-        let Some((id, ..)) = selected(&c) else { return };
+        let Some(id) = SAVING.take() else { return };
         let Some(b) = c.bridge_of(id) else { return };
         let w = c.app.as_weak();
         let token = crate::app::defer(move |r: jidr_core::JidrResult<Value>| {
@@ -477,6 +478,42 @@ mod tests {
         ctx.state.borrow_mut().selected = Some((HostKey::Local, a));
         app.invoke_snapshot_delete(1);
         assert!(app.get_confirm_open());
+    }
+
+    /// Regression: with either dialog open for A, a click on B's tab made
+    /// its button act on B, whose root mode could change.
+    #[test]
+    fn an_open_dialog_keeps_its_device_when_another_tab_is_opened() {
+        crate::offscreen::init().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        wire(&ctx);
+        let mut devices = crate::fixtures::device_infos();
+        for d in &mut devices {
+            d.device.status = jidr_core::DeviceStatus::Running;
+        }
+        let (a, b) = (devices[0].device.id, devices[1].device.id);
+        ctx.state.borrow_mut().data.insert(
+            HostKey::Local,
+            crate::bridge::Data {
+                devices,
+                ..Default::default()
+            },
+        );
+        crate::launcher::open_tab(&ctx, (HostKey::Local, a));
+        let loaded = parse(&list());
+        let refused = loaded.iter().position(|e| !e.restorable).unwrap();
+        let mode = loaded[refused].root_mode.unwrap();
+        ENTRIES.with(|e| *e.borrow_mut() = (Some(a), loaded));
+
+        app.invoke_restore_snapshot(0, refused as i32);
+        assert!(app.get_refuse_open());
+        app.invoke_snapshot_save_request();
+        assert!(app.get_save_open());
+        crate::launcher::open_tab(&ctx, (HostKey::Local, b));
+        assert_eq!(REFUSED.get(), Some((a, mode)));
+        assert_eq!(SAVING.get(), Some(a));
     }
 
     fn list() -> Value {
