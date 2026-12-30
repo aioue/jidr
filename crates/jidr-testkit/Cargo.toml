@@ -13,8 +13,6 @@ publish = false
 serde_json.workspace = true
 # Builds jidr-fake-tool when $JIDR_FAKE_TOOL isn't set (MIT/Apache-2.0).
 escargot.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
 
 [lints]

@@ -192,7 +192,12 @@ async fn widgets_core_commands() {
     )
     .await;
     rotate_to(&env, 90, 1).await;
+    // The space input.tap uses follows the rotation.
+    let screen = env.call("input.screen", json!({})).await;
+    assert_eq!(screen, json!({ "width": 1280, "height": 720 }));
     rotate_to(&env, 0, 0).await;
+    let screen = env.call("input.screen", json!({})).await;
+    assert_eq!(screen, json!({ "width": 720, "height": 1280 }));
 
     // Motion/environment sensors read back what was set.
     env.call(
@@ -301,11 +306,7 @@ async fn widgets_core_commands() {
     .await;
     // D53: touch input and the UI tree go through the daemon.
     let screen = env.call("input.screen", json!({})).await;
-    let (w, h) = (screen["width"].as_u64(), screen["height"].as_u64());
-    assert!(
-        matches!((w, h), (Some(720), Some(1280)) | (Some(1280), Some(720))),
-        "{screen}"
-    );
+    assert_eq!(screen, json!({ "width": 720, "height": 1280 }));
     let tree = env.call("ui.dump", json!({})).await;
     assert!(
         tree["xml"].as_str().unwrap().contains("<hierarchy"),

@@ -134,6 +134,12 @@ async fn fuzz_ten_thousand_cases() {
         .iter()
         .map(|s| (s["id"].as_str().unwrap().to_string(), s["params"].clone()))
         .collect();
+    // On a Mac with Xcode these reach the real `simctl`: `simulator.lease {}`
+    // is a valid request, and it creates and boots a simulator in the
+    // developer's own device set. `validator_never_panics` covers their params.
+    if cfg!(target_os = "macos") {
+        methods.retain(|(id, _)| !id.starts_with("simulator."));
+    }
     // Connection-scoped methods too (not daemon.shutdown: it would end the test).
     methods.push((
         "events.subscribe".into(),
@@ -153,7 +159,7 @@ async fn fuzz_ten_thousand_cases() {
         Config::default(),
         TestRng::deterministic_rng(proptest::test_runner::RngAlgorithm::ChaCha),
     );
-    let (mut answered, mut errors) = (0usize, 0usize);
+    let mut errors = 0usize;
     for i in 0..CASES {
         let tree = strategy.new_tree(&mut runner).unwrap();
         match tree.current() {
@@ -184,9 +190,7 @@ async fn fuzz_ten_thousand_cases() {
                 }
             }
         }
-        answered += 1;
     }
-    assert_eq!(answered, CASES);
     assert!(
         errors > CASES / 2,
         "most fuzz cases should be rejected ({errors})"
@@ -196,19 +200,50 @@ async fn fuzz_ten_thousand_cases() {
     h.stop().await;
 }
 
+/// Regression: an age in days that overflows in seconds got no answer.
+#[tokio::test]
+async fn cache_prune_takes_any_age() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    let report = c
+        .ok("cache.prune", json!({ "older_than_days": u64::MAX }))
+        .await;
+    assert_eq!(report["removed"], 0, "{report}");
+    h.stop().await;
+}
+
+fn schemas() -> &'static [Value] {
+    static SCHEMAS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+    SCHEMAS.get_or_init(|| {
+        let tmp = tempfile::tempdir().unwrap();
+        let daemon = jidr_daemon::Daemon::builder(
+            jidr_daemon::DaemonConfig {
+                paths: jidr_core::JidrPaths::under(tmp.path()),
+                studio_sdk: None,
+                idle_timeout: None,
+                sdk_repo: None,
+            },
+            std::sync::Arc::new(jidr_backend::fake::FakeBackend::new()),
+        )
+        .build()
+        .unwrap();
+        daemon
+            .registry()
+            .list()
+            .iter()
+            .map(|spec| spec.params.clone())
+            .collect()
+    })
+}
+
 proptest! {
     #![proptest_config(Config { cases: 2_000, .. Config::default() })]
 
     /// The validator itself never panics, whatever the schema's params.
     #[test]
     fn validator_never_panics(params in json_value()) {
-        let tmp = tempfile::tempdir().unwrap();
-        let daemon = jidr_daemon::Daemon::builder(
-            jidr_daemon::DaemonConfig { paths: jidr_core::JidrPaths::under(tmp.path()), studio_sdk: None, idle_timeout: None, sdk_repo: None, },
-            std::sync::Arc::new(jidr_backend::fake::FakeBackend::new()),
-        ).build().unwrap();
-        for spec in daemon.registry().list() {
-            let _ = jidr_daemon::validate::validate(&spec.params, &params);
+        for schema in schemas() {
+            let _ = jidr_daemon::validate::validate(schema, &params);
         }
     }
 }

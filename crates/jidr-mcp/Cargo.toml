@@ -30,6 +30,8 @@ jidr-backend.workspace = true
 jidr-sdk.workspace = true
 jidr-widgets.workspace = true
 jidr-testkit.workspace = true
+jidr-tls.workspace = true
+tokio-rustls.workspace = true
 png.workspace = true
 tempfile.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }

@@ -37,6 +37,10 @@ pub enum CameraSource {
 }
 
 impl CameraSource {
+    fn is_webcam(self) -> bool {
+        matches!(self, CameraSource::Webcam0 | CameraSource::Webcam1)
+    }
+
     fn arg(self) -> &'static str {
         match self {
             CameraSource::Emulated => "emulated",
@@ -130,6 +134,18 @@ pub async fn call(ctx: &CallCtx, method: &str, params: Value) -> JidrResult<Valu
             if p.front == Some(CameraSource::Virtualscene) {
                 return Err(JidrError::usage("the virtual scene is a back camera only"));
             }
+            // The webcam shows the room the server is in, so only someone on
+            // the server turns it on.
+            if ctx.remote
+                && [p.back, p.front]
+                    .into_iter()
+                    .flatten()
+                    .any(CameraSource::is_webcam)
+            {
+                return Err(JidrError::usage(
+                    "a remote connection can't choose the server's webcam; run `jidr call camera.set` on the server",
+                ));
+            }
             let d = ctx.daemon.device(&p.device).await?;
             let (back, front) = (p.back, p.front);
             let d = ctx
@@ -180,5 +196,43 @@ mod tests {
                 "none"
             ]
         );
+    }
+
+    /// Regression: a remote client could point a device at the server's webcam.
+    #[tokio::test]
+    async fn only_a_local_client_chooses_the_webcam() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = jidr_daemon::testing::TestDaemon::start(tmp.path())
+            .await
+            .unwrap();
+        let c = jidr_client::Client::connect(&d.paths.endpoint(), "test")
+            .await
+            .unwrap();
+        c.call("device.create", json!({ "name": "P", "image": "35" }))
+            .await
+            .unwrap();
+        let local = CallCtx::new(d.daemon.state().clone());
+        let remote = local.clone().remote(true);
+        let set = |ctx: &CallCtx, side: &str, source: &str| {
+            let (ctx, params) = (ctx.clone(), json!({ "device": "P", side: source }));
+            async move { call(&ctx, "camera.set", params).await }
+        };
+
+        for (side, source) in [("back", "webcam0"), ("front", "webcam1")] {
+            let e = set(&remote, side, source).await.unwrap_err();
+            assert_eq!(e.code, jidr_core::ErrorCode::Usage, "{e:?}");
+            assert!(e.message.contains("on the server"), "{e:?}");
+        }
+        let now = call(&local, "camera.get", json!({ "device": "P" })).await;
+        assert_eq!(now.unwrap()["back"], "default");
+
+        // What the server's user chose, a remote client can turn off.
+        let v = set(&local, "back", "webcam0").await.unwrap();
+        assert_eq!(v["back"], "webcam0");
+        let v = set(&remote, "front", "emulated").await.unwrap();
+        assert_eq!(v["back"], "webcam0");
+        let v = set(&remote, "back", "none").await.unwrap();
+        assert_eq!(v["back"], "none");
+        d.stop().await;
     }
 }

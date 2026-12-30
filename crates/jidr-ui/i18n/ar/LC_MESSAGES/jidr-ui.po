@@ -171,6 +171,10 @@ msgstr "حفظ كقاعدة"
 msgid "Saved {} as a base"
 msgstr "حُفظ ⁨{}⁩ كقاعدة"
 
+#: src/launcher/mod.rs
+msgid "{}'s state was not saved; the next start is a cold boot"
+msgstr "لم تُحفظ حالة ⁨{}⁩؛ التشغيل التالي إقلاع بارد"
+
 #: src/launcher/mod.rs src/simulators.rs
 msgid "Saved {}"
 msgstr "حُفظ ⁨{}⁩"
