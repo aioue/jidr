@@ -1,0 +1,20 @@
+---
+// A capture of the app in the page's theme. The other one stays unloaded:
+// a lazy image that isn't displayed is never fetched.
+import type { ImageMetadata } from "astro";
+
+const files = import.meta.glob<{ default: ImageMetadata }>("../assets/*.webp", { eager: true });
+const asset = (name: string) => files[`../assets/${name}.webp`].default;
+
+interface Props {
+  name: "library" | "logcat" | "pool" | "panel-gps" | "panel-network" | "panel-sensors";
+  alt: string;
+}
+
+const { name, alt } = Astro.props;
+const light = asset(name);
+const dark = asset(`${name}-dark`);
+---
+
+<img class="only-light" src={light.src} width={light.width} height={light.height} alt={alt} loading="lazy" decoding="async" />
+<img class="only-dark" src={dark.src} width={dark.width} height={dark.height} alt={alt} loading="lazy" decoding="async" />

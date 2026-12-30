@@ -31,6 +31,7 @@ const en = {
     blog: "Blog",
     star: "Star",
     language: "Language",
+    dark: "Dark mode",
   },
   hero: {
     titleHtml: "Android on Mac, Linux and Windows.<br />Rooted in a minute.",
@@ -206,6 +207,7 @@ const ar: Strings = {
     blog: "المدونة",
     star: "نجمة",
     language: "اللغة",
+    dark: "الوضع الداكن",
   },
   hero: {
     titleHtml: "أندرويد على ماك ولينكس وويندوز.<br />بصلاحيات الجذر في دقيقة.",

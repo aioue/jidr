@@ -66,9 +66,16 @@ const fonts = t.lang === "ar" ? [kufi600, kufi400] : [geist700, geist400, geist5
 ---
 
 <!doctype html>
-<html lang={t.lang} dir={t.dir} data-theme="dark">
+<html lang={t.lang} dir={t.dir}>
   <head>
     <meta charset="utf-8" />
+    <script is:inline>
+      // The visitor's theme, before the first paint (ThemeSwitch.astro saves it).
+      try {
+        const theme = localStorage.getItem("theme");
+        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />

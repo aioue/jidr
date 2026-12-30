@@ -29,7 +29,7 @@ const files = (kinds: readonly Kind[]) =>
       {platforms.map(({ id, kinds, setup }) => {
         const [name, needs, note] = d.platforms[id];
         return (
-          <div class="jidr-light">
+          <div>
             <h3>{name}</h3>
             <p>{needs}</p>
             <p>{note}</p>
@@ -49,7 +49,7 @@ const files = (kinds: readonly Kind[]) =>
         );
       })}
     </div>
-    {release.homebrew && <div class="w-brew jidr-dark"><Terminal title={d.brew} lines={["brew install --cask abdurahmanalmehdi/tap/jidr"]} /></div>}
+    {release.homebrew && <div class="w-brew"><Terminal title={d.brew} lines={["brew install --cask abdurahmanalmehdi/tap/jidr"]} /></div>}
     <p><a href={`${t.home}releases/`}>{d.all}</a></p>
   </div>
 </section>

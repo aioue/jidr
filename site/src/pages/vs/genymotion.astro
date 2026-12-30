@@ -100,14 +100,14 @@ const description =
 
 <Base title={title} description={description}>
   <script slot="head" type="application/ld+json" set:html={JSON.stringify(faqLd)} />
-  <div class="site w-page jidr-dark" dir="ltr" lang="en">
+  <div class="site w-page" dir="ltr" lang="en">
     <PageHero title="Jidr vs Genymotion Desktop" lead="A free, open-source alternative for Mac, Linux and Windows. Here's how they compare, including what Jidr doesn't do yet.">
       <div class="f-actions">
         <a class="btn btn-lg v-get" href="/#download"><Icon name="download" class="ic i16" />Download Jidr</a>
       </div>
     </PageHero>
     <main id="main">
-      <section class="w-light jidr-light">
+      <section class="w-light">
         <div class="wrap w-pair">
           <div>
             <h2 class="w-title">Choose Jidr if</h2>
@@ -119,7 +119,7 @@ const description =
           </div>
         </div>
       </section>
-      <section class="w-light jidr-light">
+      <section class="w-light">
         <div class="wrap w-flow">
           <h2 class="w-title">Feature by feature</h2>
           <div class="tblbox f-table v-table" tabindex="0" role="region" aria-label="Feature by feature">
@@ -146,7 +146,7 @@ const description =
           <p class="fine">Genymotion Desktop 3.12, read on {checked} at docs.genymotion.com and genymotion.com; see there for current plans and prices. "Not offered" means its docs don't mention it. Jidr's side follows <a class="doc-link" href={links.doc("docs/parity.md")}>the parity table</a>, which names the test behind each feature. Genymotion is a trademark of its owner. Jidr is not affiliated with Genymotion or Google.</p>
         </div>
       </section>
-      <section class="f-band f-mist jidr-light">
+      <section class="f-band f-mist">
         <div class="wrap">
           <h2 class="w-title">Questions</h2>
           <dl class="f-items v-faq">
@@ -155,6 +155,6 @@ const description =
         </div>
       </section>
     </main>
-    <div class="w-soil"><div class="wrap"><Footer /></div></div>
+    <Footer />
   </div>
 </Base>

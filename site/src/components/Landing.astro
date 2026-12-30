@@ -19,7 +19,7 @@ const t = strings(Astro.currentLocale);
 ---
 
 <Base>
-  <div class="site w-page jidr-dark" dir={t.dir} lang={t.lang}>
+  <div class="site w-page" dir={t.dir} lang={t.lang}>
     <main id="main">
       <Hero />
       <RootShowcase />
@@ -27,7 +27,7 @@ const t = strings(Astro.currentLocale);
       <Simulators />
       <Compare />
       {phase === "launch" && (
-        <div class="w-dark">
+        <div class="w-plain">
           <Agents />
           <Ci />
         </div>
@@ -36,6 +36,6 @@ const t = strings(Astro.currentLocale);
       {links.sponsors && <div class="wrap"><Sponsors /></div>}
       {phase === "launch" && <Download />}
     </main>
-    <div class="w-soil"><div class="wrap"><Footer /></div></div>
+    <Footer />
   </div>
 </Base>

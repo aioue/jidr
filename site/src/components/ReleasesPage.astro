@@ -21,10 +21,10 @@ const releases = history.map((r) => {
 ---
 
 <Base title={c.title} description={c.description}>
-  <div class="site w-page jidr-dark" dir={t.dir} lang={t.lang}>
+  <div class="site w-page" dir={t.dir} lang={t.lang}>
     <PageHero title={c.heading} lead={c.lead(releases.length)} />
     <main id="main">
-      <section class="w-light jidr-light">
+      <section class="w-light">
         <ol class="wrap r-list">
           {releases.map((r, i) => (
             <li id={`v${r.version}`}>
@@ -59,6 +59,6 @@ const releases = history.map((r) => {
         </ol>
       </section>
     </main>
-    <div class="w-soil"><div class="wrap"><Footer /></div></div>
+    <Footer />
   </div>
 </Base>

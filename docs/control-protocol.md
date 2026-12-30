@@ -204,7 +204,7 @@ Limits, all `usage` with `details.reason`: `transfers_full` when the folder (fin
 
 `sync/` holds remote syncs' staging folders (`sync/<sync id>/`, see Synced folders) and belongs to the sync provider. The 24-hour expiry skips it: a staging file lives as long as its sync, and the folder goes when the sync ends (or moves to the sync that replaces it). At start the daemon removes `sync/` and everything in it, since no sync outlives a restart. `transfer.list` doesn't show it. An output param of a confined connection can't name it (`reason: "reserved"`, below). `transfer.delete` of a path in a staging folder is allowed only on the connection that started that sync, and then the folder a deletion leaves empty stays (the sync would delete it on the device, with any files that are only there). On every other connection, and for a path under `sync/` that belongs to no running sync, it is `usage`; so are `sync/` itself and a staging folder itself (stop the sync with `file.sync.stop`). Staging files count against `transfers_max_mb` like any file; a file hard-linked into staging from a `<sha256>` folder counts once per link.
 
-#### Audit lines of a remote sync
+### Audit lines of a remote sync
 
 A destructive command on a remote connection writes one `command` line to the audit log before it runs. A client that mirrors a folder can send thousands of `transfer.delete`s, so those are grouped (#182). It applies only to a `transfer.delete` whose path, with links resolved, is inside the staging folder of a sync that the same connection owns, whether or not the file is still there. The first one writes the usual line at once. Those that follow within 60 s are counted, and then one more `command` line is written for them, with the usual keys and:
 

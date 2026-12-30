@@ -58,4 +58,11 @@ export const pages = [
     source: "docs/remote.md",
     except: ["Measuring a screen stream", "What gate 0a measured"],
   },
+  {
+    slug: "protocol",
+    title: "Control protocol",
+    description: "The JSON-RPC protocol the app, the CLI and the MCP server share: transport, errors, events, and every command with its parameters.",
+    source: "docs/control-protocol.md",
+    except: ["Changelog"],
+  },
 ];
