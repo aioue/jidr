@@ -130,6 +130,23 @@ async fn lcd_size(t: &Target) -> JidrResult<(u32, u32)> {
     }
 }
 
+/// How long a screenshot waits for Android to tell how its screen is turned.
+/// The image itself doesn't need Android, so it also works when that hangs.
+const SCREEN_WITHIN: Duration = Duration::from_secs(5);
+
+/// The screen's size and rotation ([`jidr_adb::Adb::screen`]), unless Android
+/// takes longer than `within`.
+async fn shown_screen(adb: &jidr_adb::Adb, within: Duration) -> Option<((u32, u32), Option<u8>)> {
+    tokio::time::timeout(within, adb.screen()).await.ok()?.ok()
+}
+
+/// The quarter turns, counter-clockwise, from an emulator image to a screen
+/// that Android shows turned by `shown`.
+fn turn_to(shown: u8, image: &pb::ImageFormat) -> u8 {
+    let held = image.rotation.map_or(0, |r| r.rotation);
+    (i32::from(shown) - held).rem_euclid(4) as u8
+}
+
 pub async fn call(
     ctx: &CallCtx,
     recs: &Recordings,
@@ -162,12 +179,22 @@ pub async fn call(
                     "the display is off (empty screenshot); press the power key to wake it",
                 ));
             }
+            let (mut png, format) = (img.image, img.format.unwrap_or_default());
+            let (mut w, mut h) = (format.width, format.height);
+            // The emulator turns the image the way the device is held. Android
+            // may show the screen another way (an app that forces landscape on
+            // an upright device): turn the image to match, so that a point in
+            // it is the point input.tap taps.
+            let screen = shown_screen(&t.adb(), SCREEN_WITHIN).await;
+            let turn = screen
+                .and_then(|(_, shown)| shown)
+                .map_or(0, |shown| turn_to(shown, &format));
+            if turn != 0 {
+                (png, w, h) = jidr_core::shot::turn_png(&png, turn)?;
+            }
             if p.inline {
-                let screen = match p.max_size {
-                    Some(_) => t.adb().screen_size().await.ok(),
-                    None => None,
-                };
-                return jidr_core::shot::inline_answer(&img.image, screen);
+                let size = screen.map(|(size, _)| size);
+                return jidr_core::shot::inline_answer(&png, size.filter(|_| p.max_size.is_some()));
             }
             let path = p.path.unwrap_or_else(|| {
                 default_path(&ctx.capture_dir("Pictures"), &t.device.name, "png")
@@ -177,9 +204,8 @@ pub async fn call(
                     JidrError::usage(format!("cannot create {}: {e}", dir.display()))
                 })?;
             }
-            std::fs::write(&path, &img.image)
+            std::fs::write(&path, &png)
                 .map_err(|e| JidrError::usage(format!("cannot write {}: {e}", path.display())))?;
-            let (w, h) = img.format.map(|f| (f.width, f.height)).unwrap_or((0, 0));
             Ok(json!({ "path": path, "width": w, "height": h }))
         }
         "media.record" => {
@@ -498,6 +524,49 @@ pub fn fit(px: &[u8], w: u32, h: u32, size: (u32, u32)) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a hung Android held a screenshot up for minutes.
+    #[tokio::test]
+    async fn a_hung_android_does_not_hold_up_a_screenshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = json!([{ "sleep_ms": 30_000 }]);
+        let adb = jidr_testkit::install_fake(dir.path(), "adb", &rules).unwrap();
+        let asked = std::time::Instant::now();
+        let screen = shown_screen(&jidr_adb::Adb::new(adb), Duration::from_millis(300)).await;
+        assert_eq!(screen, None);
+        assert!(asked.elapsed() < Duration::from_secs(20), "it waited");
+    }
+
+    /// An unknown rotation isn't an upright one: the image of a device held
+    /// sideways would be turned away from what it shows.
+    #[tokio::test]
+    async fn an_unknown_rotation_is_not_taken_for_upright() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = json!([
+            { "args": ["shell", "wm size"], "stdout": "Physical size: 720x1280\n" },
+            { "exit": 1 }
+        ]);
+        let adb = jidr_testkit::install_fake(dir.path(), "adb", &rules).unwrap();
+        let screen = shown_screen(&jidr_adb::Adb::new(adb), Duration::from_secs(20)).await;
+        assert_eq!(screen, Some(((720, 1280), None)));
+    }
+
+    #[test]
+    fn a_screenshot_turns_only_when_the_screen_and_the_device_differ() {
+        let held = |rotation| pb::ImageFormat {
+            rotation: Some(pb::Rotation {
+                rotation,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for q in 0..4u8 {
+            assert_eq!(turn_to(q, &held(q.into())), 0, "turned with the device");
+            assert_eq!(turn_to(q, &pb::ImageFormat::default()), q);
+        }
+        assert_eq!(turn_to(0, &held(1)), 3, "locked upright on a turned device");
+        assert_eq!(turn_to(3, &held(1)), 2);
+    }
 
     #[test]
     fn record_size_caps_the_long_side_and_keeps_it_even() {

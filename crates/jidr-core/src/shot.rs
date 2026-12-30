@@ -85,6 +85,45 @@ pub fn fit_png(png: &[u8], max: u32) -> JidrResult<(Vec<u8>, u32, u32)> {
     Ok((png_out, nw, nh))
 }
 
+/// Turns a PNG by `quarter` quarter turns counter-clockwise; returns
+/// (png, width, height). No turn gives the PNG back as it is.
+pub fn turn_png(png: &[u8], quarter: u8) -> JidrResult<(Vec<u8>, u32, u32)> {
+    let quarter = quarter % 4;
+    if quarter == 0 {
+        let (w, h) = png_size(png).unwrap_or((0, 0));
+        return Ok((png.to_vec(), w, h));
+    }
+    let (buf, w, h, channels) = decode(png)?;
+    let (nw, nh) = if quarter == 2 { (w, h) } else { (h, w) };
+    let mut out = Vec::with_capacity(buf.len());
+    for y in 0..nh {
+        for x in 0..nw {
+            // The source pixel shown at `x`, `y`.
+            let (sx, sy) = match quarter {
+                1 => (w - 1 - y, x),
+                2 => (w - 1 - x, h - 1 - y),
+                _ => (y, h - 1 - x),
+            };
+            let i = (sy as usize * w as usize + sx as usize) * channels;
+            out.extend_from_slice(buf.get(i..i + channels).unwrap_or_default());
+        }
+    }
+    let mut png_out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png_out, nw, nh);
+        enc.set_color(match channels {
+            1 => png::ColorType::Grayscale,
+            2 => png::ColorType::GrayscaleAlpha,
+            3 => png::ColorType::Rgb,
+            _ => png::ColorType::Rgba,
+        });
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().map_err(|e| bad_png(&e))?;
+        wr.write_image_data(&out).map_err(|e| bad_png(&e))?;
+    }
+    Ok((png_out, nw, nh))
+}
+
 /// A PNG's pixels as 8-bit RGBA, top row first: (rgba, width, height). Grey
 /// images repeat their one channel; images without alpha are opaque.
 pub fn png_rgba(png: &[u8]) -> JidrResult<(Vec<u8>, u32, u32)> {
@@ -219,6 +258,33 @@ mod tests {
             (40, 100, true),
             "small screens stay as they are"
         );
+    }
+
+    #[test]
+    fn pngs_turn_counter_clockwise() {
+        // a b c
+        // d e f
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 3, 2);
+            enc.set_color(png::ColorType::Rgb);
+            let mut wr = enc.write_header().unwrap();
+            let px: Vec<u8> = b"abcdef".iter().flat_map(|p| [*p; 3]).collect();
+            wr.write_image_data(&px).unwrap();
+        }
+        let turned = |quarter| {
+            let (out, w, h) = turn_png(&png, quarter).unwrap();
+            assert_eq!(png_size(&out), Some((w, h)));
+            let (rgba, ..) = png_rgba(&out).unwrap();
+            let px: Vec<u8> = rgba.iter().step_by(4).copied().collect();
+            (w, h, String::from_utf8(px).unwrap())
+        };
+        assert_eq!(turned(0), (3, 2, "abcdef".into()));
+        // The top edge is on the left: c on top of b on top of a.
+        assert_eq!(turned(1), (2, 3, "cfbead".into()));
+        assert_eq!(turned(2), (3, 2, "fedcba".into()));
+        assert_eq!(turned(3), (2, 3, "daebfc".into()));
+        assert_eq!(turned(5), turned(1));
     }
 
     #[test]

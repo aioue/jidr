@@ -29,6 +29,26 @@ pub fn test_image() -> String {
     })
 }
 
+/// The displays as the window manager sees them, what is in front, and the
+/// auto-rotate setting: for waits on the rotation and the focus.
+pub const WINDOW_STATE: &str = "dumpsys window displays; \
+    dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; \
+    echo accelerometer_rotation=$(settings get system accelerometer_rotation)";
+pub const WINDOW_LINES: &[&str] = &[
+    "mDisplayId=",
+    "mCurrentRotation=",
+    "mRotation=",
+    "mCurrentFocus",
+    "mFocusedApp",
+    "accelerometer_rotation",
+];
+
+/// The rotation (0–3) in [`WINDOW_STATE`]'s output, read as `input.screen`
+/// reads it: `mRotation` alone changes a little earlier.
+pub fn rotation_in(out: &str) -> Option<u32> {
+    jidr_adb::window_rotation(out).map(u32::from)
+}
+
 pub struct Env {
     pub tmp: tempfile::TempDir,
     pub client: Client,
@@ -171,6 +191,34 @@ impl Env {
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
         panic!("timed out waiting for: {what}");
+    }
+
+    /// Puts Settings in front, which turns with the screen (the launcher is
+    /// portrait-only).
+    pub async fn open_settings(&self) {
+        let focused = |out: &str| {
+            out.lines().any(|l| {
+                (l.contains("mCurrentFocus") || l.contains("mFocusedApp"))
+                    && l.contains("com.android.settings")
+            })
+        };
+        let package = json!({ "package": "com.android.settings" });
+        let launched = self.call("app.launch", package.clone()).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !focused(&self.shell("dumpsys window")) {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        if !focused(&self.shell("dumpsys window")) {
+            self.call("app.launch", package).await;
+        }
+        self.eventually_shell(
+            "Settings focused",
+            WINDOW_STATE,
+            WINDOW_LINES,
+            &format!("app.launch com.android.settings (twice if needed) returned {launched}"),
+            focused,
+        )
+        .await;
     }
 
     /// Like `eventually`, on the output of a device shell command. On timeout
