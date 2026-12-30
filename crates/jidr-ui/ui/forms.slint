@@ -3,7 +3,7 @@
 import { Theme } from "theme.slint";
 import { Platform } from "platform.slint";
 import { Icons } from "icons.slint";
-import { T, Role, Tone, Tones, Icon, Button, ButtonKind, Tag, Hint, FieldLabel, Pill } from "components/base.slint";
+import { T, Role, Tone, Tones, Icon, Button, ButtonKind, Tag, Hint, FieldLabel, Pill, KeyScope } from "components/base.slint";
 import { ImageRowVm, OptionVm, ExhaustedRow } from "types.slint";
 
 /// Dropdown (`Select` spec): shows the current option, opens a menu.
@@ -160,8 +160,15 @@ export component Sheet inherits Rectangle {
     in property <string> subtitle;
     in property <length> sheet-width: 680px;
     in property <length> body-height: 400px;
+    /// Its number in the window's `TopLayer`; its buttons and fields get it
+    /// too, or the keyboard doesn't reach them.
+    in property <int> layer: 1;
     callback dismiss();
     background: Theme.scrim;
+    // The keyboard comes along, and Tab goes on from here: what had the focus
+    // is behind the sheet now.
+    entry := KeyScope { layer: root.layer; focus-on-tab-navigation: false; }
+    init => { entry.focus(); }
     TouchArea { clicked => { root.dismiss(); } }
     sheet := Rectangle {
         x: (parent.width - self.width) / 2;
@@ -255,10 +262,12 @@ export component ConfirmDialog inherits Sheet {
             height: 30px;
             spacing: 8px;
             Button {
+                layer: root.layer;
                 text: @tr("Cancel");
                 clicked => { root.cancel(); }
             }
             Button {
+                layer: root.layer;
                 kind: root.destructive ? ButtonKind.destructive : ButtonKind.primary;
                 text: root.action;
                 clicked => { root.ok(); }
@@ -371,16 +380,19 @@ export component ExhaustedDialog inherits Sheet {
                 property <int> i: Theme.rtl ? n - 1 - j : j;
                 width: i == 0 ? cancel-b.width : i == 1 ? force-b.width : go-b.width;
                 cancel-b := Button {
+                    layer: root.layer;
                     visible: i == 0;
                     text: @tr("Cancel");
                     clicked => { root.cancel(); }
                 }
                 force-b := Button {
+                    layer: root.layer;
                     visible: i == 1;
                     text: @tr("Start anyway");
                     clicked => { root.force(); }
                 }
                 go-b := Button {
+                    layer: root.layer;
                     visible: i == 2;
                     kind: ButtonKind.primary;
                     text: root.picks == 1 ? @tr("Hibernate {} and start", root.first-pick) : @tr("Hibernate {n} device and start" | "Hibernate {n} devices and start" % root.picks);
@@ -498,10 +510,12 @@ export component LicenseDialog inherits Sheet {
             height: 30px;
             spacing: 8px;
             Button {
+                layer: root.layer;
                 text: @tr("Cancel");
                 clicked => { root.cancel(); }
             }
             Button {
+                layer: root.layer;
                 kind: ButtonKind.primary;
                 text: @tr("I accept");
                 enabled: root.read;

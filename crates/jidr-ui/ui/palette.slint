@@ -3,7 +3,7 @@
 import { Platform } from "platform.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { T, Role, Icon, Kbd } from "components/base.slint";
+import { T, Role, Icon, Kbd, PageKeys } from "components/base.slint";
 import { StatusText } from "components/status.slint";
 import { PaletteItem, PaletteKind, DevState } from "types.slint";
 
@@ -37,6 +37,7 @@ export component Palette inherits Rectangle {
             colorize: Theme.text-tertiary;
         }
         input := TextInput {
+            changed has-focus => { if (self.has-focus) { PageKeys.lost = false; } }
             x: Theme.rtl ? 60px : 44px;
             y: 0px;
             height: 52px;
