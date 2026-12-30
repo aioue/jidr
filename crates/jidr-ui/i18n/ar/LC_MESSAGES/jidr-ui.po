@@ -1352,6 +1352,10 @@ msgid "su didn't answer as root"
 msgstr "لم يستجب su بصلاحيات الجذر"
 
 #: src/root/steps.rs
+msgid "setup couldn't start"
+msgstr "تعذّر بدء الإعداد"
+
+#: src/root/steps.rs
 msgid "download failed"
 msgstr "فشل التنزيل"
 

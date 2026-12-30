@@ -82,6 +82,9 @@ pub fn failure(err: &JidrError, step: usize) -> Failure {
         tr!("boot timed out")
     } else if err.message.contains("su -c id") {
         tr!("su didn't answer as root")
+    } else if err.code == ErrorCode::Usage && step == DOWNLOAD {
+        // Refused before the download, the first step.
+        tr!("setup couldn't start")
     } else {
         match step {
             DOWNLOAD => tr!("download failed"),
@@ -215,6 +218,9 @@ mod tests {
         let f = failure(&other, DOWNLOAD);
         assert_eq!(f.reason, "download failed");
         assert_eq!(f.message, "connection reset");
+
+        let gone = JidrError::usage("the Magisk 28.1 APK isn't in the download cache any more");
+        assert_eq!(failure(&gone, DOWNLOAD).reason, "setup couldn't start");
     }
 
     #[test]

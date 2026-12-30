@@ -1318,6 +1318,10 @@ msgid "su didn't answer as root"
 msgstr "su no respondió como root"
 
 #: src/root/steps.rs
+msgid "setup couldn't start"
+msgstr "no se pudo iniciar la configuración"
+
+#: src/root/steps.rs
 msgid "download failed"
 msgstr "falló la descarga"
 

@@ -1421,7 +1421,7 @@ Set a device's root mode (applied live if it is running; the next start is a col
 |---|---|---|---|
 | `device` | string | yes | Device name or id. |
 | `mode` | `none` \| `adb` \| `magisk` | yes | `none`, `adb` (images that allow it) or `magisk`. |
-| `magisk_sha256` | string |  | SHA-256 of a Magisk APK already in the download cache (the CLI imports it with `--magisk <path>` before calling this); overrides the pinned release (D30, offline). |
+| `magisk_sha256` | string |  | SHA-256 of a Magisk APK already in the download cache (the CLI imports it with `--magisk <path>` before calling this); overrides the pinned release (D30, offline). Without it, a device that is in Full root with an APK chosen this way keeps it. |
 
 #### `root.status`
 
@@ -2287,3 +2287,6 @@ The UI hierarchy as uiautomator XML
 | 0.1 (additive) | D42, D51: a simulator that was let in (`simulator.lease`, `boot`, `create`, `slim`) counts in `host.budget` and in admissions until it is listed as booted or its request ends. No command, param or result changes. |
 | 0.1 (additive) | A hung emulator (alive, gRPC not answering) no longer makes `device.stop` wait forever: it gets 2 min to exit, also when it doesn't answer the shutdown request, and is then killed (at once when it refuses the request or can't be reached). Saving or restoring a snapshot (`snapshot.save`, `snapshot.load`, `device.hibernate`, `base.create`) fails when the emulator doesn't answer within 10 s, or doesn't finish within 5 min; heartbeats it misses meanwhile don't count as `unresponsive`. After an `unresponsive` crash it is killed without being asked to save, and `device.crashed` arrives. Cancelling a start and its boot timeout also work while a gRPC call hangs. No param or result shape changes. |
 | 0.1 (transport) | D57: both ends of a TLS connection use TCP keepalive (15 s idle, 15 s apart, 3 probes), so a lost link closes it within about a minute: on the server its leases start their grace, and a client's waiting call fails and the client reconnects. No change to the wire format; older daemons and clients are unaffected. |
+| 0.1 (additive) | Root: `root.auto_grant {enabled: true}` on an image without `adb root` (Play Store) is `usage` and stores nothing (before, it was stored and could never apply); `enabled: false` there succeeds. |
+| 0.1 (additive) | Root: `device.reset` of a Full-root device sets `root.health` to `unverified` (`verified_at` stays). `root.status` gains the optional `note`, present on a Full-root device whose health isn't `ok`. |
+| 0.1 (additive) | Root: the boot hook no longer replaces a Magisk APK chosen with `magisk_sha256` with the pinned release, and neither does `root.set` to `magisk` without `magisk_sha256` on a device already in that mode; when that APK is no longer in the download cache it is `usage`. |

@@ -1304,6 +1304,10 @@ msgid "su didn't answer as root"
 msgstr "su 未以 root 身份响应"
 
 #: src/root/steps.rs
+msgid "setup couldn't start"
+msgstr "无法开始设置"
+
+#: src/root/steps.rs
 msgid "download failed"
 msgstr "下载失败"
 

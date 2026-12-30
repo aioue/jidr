@@ -39,6 +39,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub use magisk::pins::MagiskPin;
 pub use verify::Verification;
 
 /// Shown in `root.status` and `root.set` results so the UI and CLI agree.
@@ -54,12 +55,15 @@ pub struct RootProvider {
     /// How long a Full-root setup waits for the granted shell `su` to answer
     /// before it cold-boots once more.
     su_settle: Duration,
+    /// The pinned releases, the one to install and update to first; `None`: `assets/magisk-pins.toml` (tests replace it).
+    pins: Option<Vec<MagiskPin>>,
 }
 
 impl Default for RootProvider {
     fn default() -> Self {
         Self {
             su_settle: magisk::SU_SETTLE,
+            pins: None,
         }
     }
 }
@@ -67,7 +71,26 @@ impl Default for RootProvider {
 impl RootProvider {
     /// A provider that gives the shell `su` `su_settle` to answer (tests).
     pub fn with_su_settle(su_settle: Duration) -> Self {
-        Self { su_settle }
+        Self {
+            su_settle,
+            ..Self::default()
+        }
+    }
+
+    /// A provider that takes `pins` as the pinned releases
+    /// (tests: no offline test has the real one).
+    pub fn with_pins(pins: Vec<MagiskPin>) -> Self {
+        Self {
+            pins: Some(pins),
+            ..Self::default()
+        }
+    }
+
+    fn pins(&self) -> JidrResult<Vec<MagiskPin>> {
+        match &self.pins {
+            Some(pins) => Ok(pins.clone()),
+            None => magisk::pins::pins(),
+        }
     }
 }
 
@@ -80,7 +103,8 @@ pub struct SetParams {
     pub mode: RootMode,
     /// SHA-256 of a Magisk APK already in the download cache (the CLI imports
     /// it with `--magisk <path>` before calling this); overrides the pinned
-    /// release (D30, offline).
+    /// release (D30, offline). Without it, a device that is in Full root with
+    /// an APK chosen this way keeps it.
     #[serde(default)]
     pub magisk_sha256: Option<String>,
 }
@@ -201,7 +225,7 @@ impl CommandProvider for RootProvider {
                 ensure_running(&device)?;
                 to_value(verify::verify(ctx, &device).await?)
             }
-            "root.set" => set(ctx, parse_params(params)?, self.su_settle).await,
+            "root.set" => set(ctx, parse_params(params)?, &self.pins()?, self.su_settle).await,
             "root.writable_system" => writable::set(ctx, parse_params(params)?).await,
             "root.module.install" => {
                 let p: ModuleInstallParams = parse_params(params)?;
@@ -242,7 +266,9 @@ impl CommandProvider for RootProvider {
                 adb_mode::apply(ctx, device, RootMode::Adb).await?;
                 writable::on_booted(ctx, device).await
             }
-            RootMode::Magisk => magisk::on_booted(ctx, device).await,
+            RootMode::Magisk => {
+                magisk::on_booted(ctx, device, &self.pins().unwrap_or_default()).await
+            }
             RootMode::None => Ok(()),
         }
     }
@@ -253,13 +279,20 @@ fn to_value<T: serde::Serialize>(v: T) -> JidrResult<Value> {
 }
 
 fn status(device: &Device) -> Value {
-    json!({
+    let mut status = json!({
         "device": device.id,
         "name": device.name,
         "root": device.root,
         "adb_root_allowed": device.image.allows_adb_root(),
         "play_integrity": PLAY_INTEGRITY_NOTICE,
-    })
+    });
+    if device.root.mode == RootMode::Magisk && device.root.health != RootHealth::Ok {
+        status["note"] = json!(format!(
+            "Full root isn't verified (a data reset removes Magisk's setup): run `jidr root set {:?} magisk` again",
+            device.name
+        ));
+    }
+    status
 }
 
 fn is_running(device: &Device) -> bool {
@@ -277,7 +310,12 @@ pub(crate) fn ensure_running(device: &Device) -> JidrResult<()> {
     }
 }
 
-async fn set(ctx: &CallCtx, p: SetParams, su_settle: Duration) -> JidrResult<Value> {
+async fn set(
+    ctx: &CallCtx,
+    p: SetParams,
+    pins: &[MagiskPin],
+    su_settle: Duration,
+) -> JidrResult<Value> {
     let device = ctx.daemon.device(&p.device).await?;
     if p.mode == RootMode::Adb && !device.image.allows_adb_root() {
         return Err(JidrError::usage(format!(
@@ -291,7 +329,7 @@ async fn set(ctx: &CallCtx, p: SetParams, su_settle: Duration) -> JidrResult<Val
         writable::drop_overlay_live(ctx, &device).await;
     }
     if p.mode == RootMode::Magisk {
-        return magisk::to_magisk(ctx, &device, p.magisk_sha256.as_deref(), su_settle).await;
+        return magisk::to_magisk(ctx, &device, p.magisk_sha256, pins, su_settle).await;
     }
 
     let changed = device.root.mode != p.mode;
@@ -376,6 +414,14 @@ async fn auto_grant(ctx: &CallCtx, p: AutoGrantParams) -> JidrResult<Value> {
         )));
     }
     let enabled = p.enabled;
+    // Applying it takes `adb root`: refused before it is stored.
+    let can_apply = device.image.allows_adb_root();
+    if enabled && !can_apply {
+        return Err(JidrError::usage(format!(
+            "{} images don't allow adb root, which auto-grant needs",
+            device.image.tag
+        )));
+    }
     let device = ctx
         .daemon
         .update_device(
@@ -392,8 +438,11 @@ async fn auto_grant(ctx: &CallCtx, p: AutoGrantParams) -> JidrResult<Value> {
             "applied": "next_boot",
         }));
     }
-    let adb = verify::device_adb(ctx, &device).await?;
-    magisk::auto_grant::apply(&adb, enabled).await?;
+    // Turning it off where it can't be applied leaves nothing to undo.
+    if can_apply {
+        let adb = verify::device_adb(ctx, &device).await?;
+        magisk::auto_grant::apply(&adb, enabled).await?;
+    }
     Ok(json!({
         "device": device.id,
         "auto_grant_all": enabled,
