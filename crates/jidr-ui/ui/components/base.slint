@@ -255,6 +255,8 @@ export global PageKeys {
     /// A `KeyScope` lost the focus and nothing has it since. Everything that
     /// takes the focus clears this.
     in-out property <bool> lost;
+    /// `ping` when it was lost.
+    in-out property <int> lost-at;
 }
 
 /// Sets `PageKeys.top-layer`; one per window with sheets.
@@ -269,7 +271,7 @@ export component KeyScope inherits FocusScope {
     /// The sheet it is on, 0 for the page.
     in property <int> layer;
     callback pressed();
-    property <bool> usable: root.active && PageKeys.top-layer == root.layer;
+    out property <bool> usable: root.active && PageKeys.top-layer == root.layer;
     /// Like `has-focus`, but also while the window is in the background.
     property <bool> mine;
     // Not off while it has the focus: a disabled FocusScope passes on no keys
@@ -288,6 +290,7 @@ export component KeyScope inherits FocusScope {
             root.mine = false;
             PageKeys.held = false;
             PageKeys.lost = true;
+            PageKeys.lost-at = PageKeys.ping;
         }
     }
     property <int> asked: root.mine ? PageKeys.ping : -1;
@@ -328,7 +331,7 @@ export component Button inherits Rectangle {
     accessible-role: button;
     accessible-label: icon-only ? root.tooltip : root.text;
     accessible-enabled: root.enabled;
-    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    accessible-action-default => { if (scope.usable) { root.clicked(); } }
     property <length> pad: small ? 8px : 12px;
     property <length> gap: small ? 6px : 8px;
     property <length> isz: small ? Theme.icon-sm : Theme.icon-md;

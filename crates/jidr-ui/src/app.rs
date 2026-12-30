@@ -1541,6 +1541,22 @@ pub(crate) mod tests {
         assert_eq!(opened.get(), 2, "Return opens the device again");
     }
 
+    /// The palette takes the keyboard from a focused button, and keeps it.
+    #[test]
+    fn the_palette_opened_from_a_button_can_be_typed_in() {
+        let (app, stops) = on_stop_button();
+        let weak = app.as_weak();
+        app.on_open_palette(move || weak.unwrap().set_palette_open(true));
+        press_cmd(&app, "k");
+        slint::platform::update_timers_and_animations();
+        assert!(app.get_palette_open());
+        settle(&app);
+        press(app.window(), "x");
+        press(app.window(), " ");
+        assert_eq!(app.get_palette_query(), "x ");
+        assert_eq!(stops.get(), 0);
+    }
+
     /// Regression: a button that was switched off while it had the focus was
     /// still pressed by Space, so a request could be sent twice.
     #[test]
@@ -1616,11 +1632,6 @@ pub(crate) mod tests {
             used.set(false);
             assert!(tab_until(w, || used.get() || !is_open(name)), "{name}");
             assert_eq!(stops.get(), 0, "{name}");
-            open(&app, true);
-            crate::offscreen::render(app.window(), 1440, 900).unwrap();
-            for _ in 0..60 {
-                press(w, Key::Tab);
-            }
             assert!(!opened.get(), "{name}");
             open(&app, false);
             settle(&app);

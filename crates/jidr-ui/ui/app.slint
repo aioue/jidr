@@ -293,8 +293,8 @@ export component AppWindow inherits Window {
     /// the page behind it.
     property <bool> overlay-open: PageKeys.top-layer != 0;
     changed overlay-open => {
-        // The focus was on the sheet that closed.
-        if (!root.overlay-open && PageKeys.held) {
+        // The focus was on the sheet that closed, on a button or in a field.
+        if (!root.overlay-open) {
             PageKeys.held = false;
             keys.focus();
         }
@@ -319,7 +319,9 @@ export component AppWindow inherits Window {
         interval: 100ms;
         running: PageKeys.held || PageKeys.lost;
         triggered => {
-            if (PageKeys.lost || PageKeys.pong != PageKeys.ping) {
+            // Not for a loss since the last tick: a text field that got the
+            // focus clears `lost` a moment later.
+            if ((PageKeys.lost && PageKeys.ping > PageKeys.lost-at) || PageKeys.pong != PageKeys.ping) {
                 PageKeys.held = false;
                 keys.focus();
             }

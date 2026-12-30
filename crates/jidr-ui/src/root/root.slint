@@ -716,7 +716,10 @@ export component RootModeSelector inherits Rectangle {
             root.pick(root.index == 2 ? (root.shell-allowed ? 1 : 0) : 0);
         }
     }
+    /// The sheet it is on (`Sheet.layer`), 0 for the page.
+    in property <int> layer;
     keys := FocusScope {
+        enabled: self.has-focus || PageKeys.top-layer == root.layer;
         focus-gained => { PageKeys.lost = false; }
         key-pressed(ev) => {
             if (ev.text == "1") { root.pick(0); return accept; }

@@ -146,5 +146,9 @@ export component Palette inherits Rectangle {
             color: Theme.text-secondary;
         }
     }
-    init => { input.focus(); }
+    init => {
+        input.focus();
+        // Its `changed has-focus` starts after this and misses it.
+        PageKeys.lost = false;
+    }
 }

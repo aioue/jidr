@@ -54,7 +54,7 @@ component LivePicture inherits Silhouette {
         property <string> label: root.live ? @tr("Turn off the live preview") : @tr("Show a live preview");
         accessible-role: button;
         accessible-label: self.label;
-        accessible-action-default => { root.toggled(); }
+        accessible-action-default => { if (PageKeys.top-layer == 0) { root.toggled(); } }
         // Focus ring, outside the picture (`border-focus-offset`).
         Rectangle {
             visible: scope.has-focus;
