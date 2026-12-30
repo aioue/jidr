@@ -588,7 +588,16 @@ async fn server_listen_is_usage_on_a_plain_daemon_and_over_dial() {
 /// A server daemon listening on `127.0.0.1:0`, a local connection to it, the
 /// bound address and the server key's pin.
 async fn pairing_server(root: &Path) -> (TestDaemon, Conn, SocketAddr, Pin) {
-    let d = TestDaemon::start_in_server_mode(root).await.unwrap();
+    pairing_server_with(root, TlsLimits::default()).await
+}
+
+async fn pairing_server_with(
+    root: &Path,
+    limits: TlsLimits,
+) -> (TestDaemon, Conn, SocketAddr, Pin) {
+    let d = TestDaemon::start_in_server_mode_with(root, limits)
+        .await
+        .unwrap();
     let mut c = local(&d).await;
     let r = c
         .ok("server.listen", json!({ "addr": "127.0.0.1:0" }))
@@ -1042,6 +1051,9 @@ async fn revoke_closes_a_connection_with_a_request_in_flight() {
 /// The most any one step may take: only a failing test waits this long.
 const WITHIN: Duration = Duration::from_secs(60);
 
+/// More than the socket buffers of both ends take.
+const UNREAD: usize = 24 << 20;
+
 /// Sends a request on a connection the test reads itself.
 async fn send(s: &mut BufReader<TlsStream<TcpStream>>, method: &str, params: Value) {
     let req = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
@@ -1150,12 +1162,83 @@ async fn revoke_aborts_requests_and_ends_an_open_stream_with_its_pty() {
     d.stop().await;
 }
 
+/// Limits that end a connection after a second of unacknowledged data.
+fn one_second_pending() -> TlsLimits {
+    TlsLimits {
+        pending: Duration::from_secs(1),
+        ..TlsLimits::default()
+    }
+}
+
+/// Regression (#290): with data on its way to a client that was gone, Linux
+/// took about 15 minutes to notice. A test can't drop packets, but Linux
+/// counts a client that reads nothing the same way.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_client_that_takes_no_data_loses_its_connection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let key = KeyPair::generate().unwrap();
+    TestDaemon::trust(tmp.path(), &key.pin(), "laptop").unwrap();
+    let (d, mut c, addr, pin) = pairing_server_with(tmp.path(), one_second_pending()).await;
+    c.ok("device.create", json!({ "name": "P", "image": "35" }))
+        .await;
+    c.run("device.start", json!({ "device": "P" })).await;
+    jidr_testkit::install_fake_fn(&d.studio.join("platform-tools"), "adb", |_call, reply| {
+        reply.out(vec![b'x'; UNREAD]);
+        0
+    })
+    .unwrap();
+
+    let mut t = raw_conn(addr, &key, pin).await;
+    send(&mut t, "logcat.dump", json!({ "device": "P" })).await;
+    let start = tokio::time::timeout(WITHIN, t.fill_buf()).await;
+    assert!(!start.expect("the answer").unwrap().is_empty());
+    remote_count_is(&d, 0).await;
+    drop(t);
+    d.stop().await;
+}
+
+/// A stream's output may be paused (`jidr shell ... | less`), so the limit
+/// on unacknowledged data must not end it.
+#[tokio::test]
+async fn a_stream_survives_a_reader_that_pauses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let key = KeyPair::generate().unwrap();
+    TestDaemon::trust(tmp.path(), &key.pin(), "laptop").unwrap();
+    let (d, mut c, addr, pin) = pairing_server_with(tmp.path(), one_second_pending()).await;
+    c.ok("device.create", json!({ "name": "P", "image": "35" }))
+        .await;
+    c.run("device.start", json!({ "device": "P" })).await;
+    let script = format!("head -c {UNREAD} /dev/zero");
+    let shell = json!([{
+        "args": ["shell"], "skip_serial": true,
+        "exec": "/bin/sh", "exec_args": ["-c", script],
+    }]);
+    jidr_testkit::install_fake(&d.studio.join("platform-tools"), "adb", &shell).unwrap();
+
+    let mut stream = raw_conn(addr, &key, pin).await;
+    let shell = json!({ "kind": "pipe", "target": "shell", "device": "P" });
+    send(&mut stream, "stream.open", shell).await;
+    answered(&mut stream).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let mut read = 0;
+    while read < UNREAD {
+        let f = tokio::time::timeout(WITHIN, read_frame(&mut stream))
+            .await
+            .expect("the shell's output")
+            .expect("the stream was cut")
+            .expect("the stream ended early");
+        assert_eq!(f.ty, FrameType::Data, "{f:?}");
+        read += f.payload.len();
+    }
+    assert_eq!(read, UNREAD);
+    d.stop().await;
+}
+
 /// #176: a revoked peer that stops reading can't keep its connection open:
 /// the answer being written gets `UNPAIRED_FLUSH`, then the writer is stopped.
 #[tokio::test]
 async fn revoke_stops_a_writer_whose_peer_stopped_reading() {
-    /// More than the socket buffers of both ends take.
-    const ANSWER: usize = 24 << 20;
     let tmp = tempfile::tempdir().unwrap();
     let key = KeyPair::generate().unwrap();
     TestDaemon::trust(tmp.path(), &key.pin(), "laptop").unwrap();
@@ -1165,7 +1248,7 @@ async fn revoke_stops_a_writer_whose_peer_stopped_reading() {
         .await;
     c.run("device.start", json!({ "device": "P" })).await;
     jidr_testkit::install_fake_fn(&d.studio.join("platform-tools"), "adb", |_call, reply| {
-        reply.out(vec![b'x'; ANSWER]);
+        reply.out(vec![b'x'; UNREAD]);
         0
     })
     .unwrap();

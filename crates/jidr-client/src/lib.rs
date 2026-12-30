@@ -352,13 +352,14 @@ struct Dialed {
 
 impl Dialer {
     /// Opens a connection to the host `name` and says `hello` with the
-    /// client's `protocol`. Failures are explained as in
-    /// [`Client::connect_host`].
+    /// client's `protocol`, for a `stream.open` if `stream`. Failures are
+    /// explained as in [`Client::connect_host`].
     async fn open(
         &self,
         paths: &JidrPaths,
         name: &str,
         client: &str,
+        stream: bool,
         events: &Events,
     ) -> JidrResult<Dialed> {
         match self {
@@ -376,7 +377,7 @@ impl Dialer {
                 }
             }
             Self::Tls { target, .. } => {
-                let (r, w) = target.connect(name).await?;
+                let (r, w) = target.connect(name, stream).await?;
                 let (r, w, hello) = Client::hello(r, w, client, true, events).await?;
                 Ok(Dialed {
                     r,
@@ -482,7 +483,7 @@ impl Remote {
             mut r, mut w, ssh, ..
         } = self
             .dialer
-            .open(&self.paths, &self.name, &self.client, events)
+            .open(&self.paths, &self.name, &self.client, false, events)
             .await?;
         let topics = self.subs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for (i, topics) in topics.iter().enumerate() {
@@ -650,7 +651,7 @@ impl Client {
             }
         };
         let events = Events::new(1024);
-        let Dialed { r, w, hello, ssh } = dialer.open(paths, name, client, &events).await?;
+        let Dialed { r, w, hello, ssh } = dialer.open(paths, name, client, false, &events).await?;
         dialer.keep(ssh);
         let origin = Origin::Remote {
             paths: Box::new(paths.clone()),
@@ -792,7 +793,8 @@ impl Client {
                 client,
                 dialer,
             } => {
-                let Dialed { r, w, hello, ssh } = dialer.open(paths, name, client, &events).await?;
+                let Dialed { r, w, hello, ssh } =
+                    dialer.open(paths, name, client, true, &events).await?;
                 (ssh, Some(name.clone()), Some(hello), (r, w))
             }
         };
@@ -1127,7 +1129,7 @@ pub async fn pair_host(
     };
     let token = jidr_tls::PairToken::parse(token)?;
     let target = tls::TlsTarget::new(paths, &host, port, token.pin)?;
-    let (r, mut w) = target.connect(name).await?;
+    let (r, mut w) = target.connect(name, false).await?;
     let mut r = BufReader::new(r);
     let events = Events::new(1);
     let mut params = json!({ "secret": hex::encode(token.secret) });

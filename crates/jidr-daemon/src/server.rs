@@ -12,7 +12,7 @@ use jidr_core::provider::{
 };
 use jidr_core::rpc::{DIAL_METHOD, DialParams, Notification, PAIR_METHOD};
 use jidr_core::{Endpoint, ErrorCode, JidrError, JidrResult, RemotePaths};
-use jidr_tls::Pin;
+use jidr_tls::{PendingLimit, Pin};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -107,13 +107,15 @@ fn parse_request(text: &str) -> Result<Request, Box<Response>> {
 /// knows the origin (the TLS listener, D57) passes it, and the connection
 /// starts out remote. `slot` is an unpaired TLS connection's place among
 /// the listener's unpaired connections, given back when it pairs or its
-/// writer has ended.
+/// writer has ended. `pending` is a TLS connection's limit on unacknowledged
+/// data, lifted when it turns into a stream.
 pub(crate) async fn handle_connection(
     daemon: Arc<Daemon>,
     r: Reader,
     mut w: Writer,
     origin: Option<Origin>,
     mut slot: Option<OwnedSemaphorePermit>,
+    mut pending: Option<PendingLimit>,
 ) {
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let mut writer = tokio::spawn(async move {
@@ -343,6 +345,10 @@ pub(crate) async fn handle_connection(
                     let resp = Response::ok(id, serde_json::to_value(result).unwrap_or_default());
                     let _ = tx.send(line(&resp));
                     opened = Some(prepared);
+                    // A person may pause what reads a stream (`| less`).
+                    if let Some(Err(e)) = pending.take().map(PendingLimit::lift) {
+                        tracing::warn!("a stream keeps its limit on unacknowledged data: {e}");
+                    }
                     break;
                 }
                 Err(e) => {
@@ -906,6 +912,7 @@ mod tests {
             Box::new(writer),
             Some(origin),
             Some(slot),
+            None,
         );
         tokio::time::timeout(Duration::from_secs(5), served)
             .await
