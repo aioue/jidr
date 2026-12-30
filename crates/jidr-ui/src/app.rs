@@ -1448,7 +1448,7 @@ pub(crate) mod tests {
     /// Regression: the "Save snapshot…" button and the Library showed ⌘S,
     /// which did nothing.
     #[test]
-    fn cmd_s_saves_a_snapshot_from_the_device_tab_only() {
+    fn cmd_s_saves_a_snapshot_where_the_button_is() {
         crate::offscreen::init().unwrap();
         let app = crate::goldens::device_tab(crate::goldens::Variant::Dark, 0).unwrap();
         app.show().unwrap();
@@ -1472,7 +1472,20 @@ pub(crate) mod tests {
         app.set_active_tab(-1);
         crate::offscreen::render(app.window(), 1440, 900).unwrap();
         press_cmd(&app, "s");
-        assert_eq!(saves.get(), 1, "not from the Library");
+        assert_eq!(saves.get(), 1, "not from a device's page");
+
+        // The Snapshots page has the same button, off for a stopped device.
+        app.set_snapshots_open(true);
+        app.set_snap_can_save(true);
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 2, "from the Snapshots page");
+        app.set_snap_can_save(false);
+        press_cmd(&app, "s");
+        app.set_snap_can_save(true);
+        app.set_save_open(true);
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 2, "not when off, nor behind the dialog");
     }
 
     #[test]

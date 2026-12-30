@@ -243,6 +243,8 @@ fn start_failed(device: Uuid, e: JidrError) {
         true
     });
     if !waiting {
+        // The sheet moved on to another device: nothing else says it.
+        toast(&ctx.app.as_weak(), e.message);
         return;
     }
     if !ctx.app.global::<RootUi>().get_open() {

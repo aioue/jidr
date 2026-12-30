@@ -296,14 +296,23 @@ export component AppWindow inherits Window {
     /// ⌘ shortcuts, shared by the window and the device screen. Slint reports
     /// ⌘ as `modifiers.control` on macOS (its winit backend swaps ⌘ and ⌃ the
     /// way Qt does), and Ctrl is the same shortcut key on Linux and Windows.
+    /// The Library shows the selected device's snapshots: no device tab, and
+    /// neither a phone's nor a simulator's page.
+    property <bool> snapshots-page: root.active-tab < 0 && root.snapshots-open && root.selected >= 0
+        && !(root.selected-sim >= 0 && root.selected-sim < root.sims.length)
+        && !(root.selected-phone >= 0 && root.selected-phone < root.phones.length);
+
     function meta-key(text: string, alt: bool, shift: bool) -> bool {
         if (alt && (text == "i" || text == "I")) { root.shortcut("overlay"); return true; }
         if (alt && text == "0") { root.shortcut("pixel-perfect"); return true; }
         if (shift && (text == "s" || text == "S")) { root.shortcut("screenshot"); return true; }
         if (alt || shift) { return false; }
-        // "Save snapshot…" of the device tab (⇧⌘S is the screenshot, above).
+        // "Save snapshot…" of the device tab and the Snapshots page (⇧⌘S is
+        // the screenshot, above).
         if (text == "s") {
-            if (root.active-tab >= 0 && !root.overlay-open) { root.snapshot-save-request(); }
+            if ((root.active-tab >= 0 || (root.snapshots-page && root.snap-can-save)) && !root.overlay-open) {
+                root.snapshot-save-request();
+            }
             return true;
         }
         if (text == "l") { root.shortcut("logcat"); return true; }
@@ -554,7 +563,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if library && !phone && root.snapshots-open && root.selected >= 0: SnapshotsPage {
+            if root.snapshots-page: SnapshotsPage {
                 device: root.devices[root.selected];
                 snapshots: root.snapshots;
                 banner: root.snap-banner;
