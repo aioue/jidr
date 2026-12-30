@@ -52,17 +52,6 @@ impl Stats {
         }
     }
 
-    /// Frames received per second over the last `window`.
-    pub fn fps(&self, window: Duration) -> f32 {
-        let now = Instant::now();
-        let q = lock(&self.arrivals);
-        let n = q
-            .iter()
-            .filter(|t| now.duration_since(**t) <= window)
-            .count();
-        n as f32 / window.as_secs_f32()
-    }
-
     /// 1 / median frame interval, ignoring gaps over 100 ms (idle screen).
     pub fn active_fps(&self) -> f32 {
         let q = lock(&self.arrivals);
@@ -72,24 +61,18 @@ impl Stats {
             .map(|(a, b)| b.duration_since(*a).as_secs_f32() * 1000.0)
             .filter(|ms| *ms < 100.0)
             .collect();
-        median(&mut iv).map(|m| 1000.0 / m).unwrap_or(0.0)
+        percentile(&mut iv, 0.5).map(|m| 1000.0 / m).unwrap_or(0.0)
     }
 
     pub fn median_latency(&self) -> Option<f32> {
-        median(&mut lock(&self.latencies).iter().copied().collect::<Vec<_>>())
+        let mut v: Vec<f32> = lock(&self.latencies).iter().copied().collect();
+        percentile(&mut v, 0.5)
     }
 
     pub fn median_age(&self) -> Option<f32> {
-        median(&mut lock(&self.ages).iter().copied().collect::<Vec<_>>())
+        let mut v: Vec<f32> = lock(&self.ages).iter().copied().collect();
+        percentile(&mut v, 0.5)
     }
-}
-
-pub fn median(v: &mut [f32]) -> Option<f32> {
-    if v.is_empty() {
-        return None;
-    }
-    v.sort_by(f32::total_cmp);
-    Some(v[v.len() / 2])
 }
 
 pub fn percentile(v: &mut [f32], p: f32) -> Option<f32> {
@@ -438,8 +421,8 @@ mod tests {
 
     #[test]
     fn stats_medians() {
-        assert_eq!(median(&mut [3.0, 1.0, 2.0]), Some(2.0));
+        assert_eq!(percentile(&mut [3.0, 1.0, 2.0], 0.5), Some(2.0));
         assert_eq!(percentile(&mut [1.0, 2.0, 3.0, 4.0, 5.0], 0.9), Some(5.0));
-        assert_eq!(median(&mut []), None);
+        assert_eq!(percentile(&mut [], 0.5), None);
     }
 }

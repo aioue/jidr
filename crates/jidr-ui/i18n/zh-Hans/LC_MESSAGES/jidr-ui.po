@@ -167,6 +167,10 @@ msgstr "存为基础设备"
 msgid "Saved {} as a base"
 msgstr "已将 {} 存为基础设备"
 
+#: src/launcher/mod.rs
+msgid "{}'s state was not saved; the next start is a cold boot"
+msgstr "未能保存 {} 的状态；下次启动为冷启动"
+
 #: src/launcher/mod.rs src/simulators.rs
 msgid "Saved {}"
 msgstr "已保存 {}"

@@ -392,7 +392,6 @@ impl Mp4Writer {
         if rgba.len() < w * h * 4 {
             return Err(err("short frame"));
         }
-        // Wait (briefly) for the encoder to take more data.
         if !wait_ready(&self.input) {
             return Err(err("the encoder stopped taking frames"));
         }

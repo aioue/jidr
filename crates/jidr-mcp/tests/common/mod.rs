@@ -117,17 +117,23 @@ pub fn text(r: &CallToolResult) -> String {
 pub mod hosts {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use jidr_client::Client;
     use jidr_client::hosts::Hosts;
     use jidr_client::ssh::SshOptions;
+    use jidr_core::rpc::{PROTOCOL_VERSION, Request, Response};
     use jidr_core::{Endpoint, JidrPaths, JidrResult};
     use jidr_daemon::testing::TestDaemon;
     use jidr_mcp::{McpOptions, Targets};
     use jidr_sdk::host::HostMemory;
     use jidr_testkit::{FakeSsh, install_fake_ssh_hosts};
+    use jidr_tls::KeyPair;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
 
     /// What `jidr daemon dial` sends first: marks the connection remote.
     pub const DIAL: &str = r#"{"jsonrpc":"2.0","method":"dial","params":{"ssh_client":"10.0.0.2 5000 22","ssh_connection":"10.0.0.2 5000 10.0.0.1 22"}}"#;
@@ -367,6 +373,79 @@ pub mod hosts {
                 .collect();
             let dir = self.ssh.parent().unwrap();
             assert_eq!(install_fake_ssh_hosts(dir, &shapes).unwrap(), self.ssh);
+        }
+    }
+
+    /// A saved `jidr://` host (D57): a TLS responder whose answers the test
+    /// gives. `hello` is answered like a daemon of this release.
+    #[derive(Debug)]
+    pub struct TlsHost {
+        calls: Arc<Mutex<Vec<(String, Value)>>>,
+    }
+
+    impl TlsHost {
+        /// Starts it and saves it as `name` in `paths`' `hosts.json`.
+        /// `answer` gives a method's result; `None` closes the connection
+        /// instead of answering.
+        pub async fn start(
+            paths: &JidrPaths,
+            name: &str,
+            answer: impl Fn(&str, &Value) -> Option<Value> + Send + Sync + 'static,
+        ) -> Self {
+            let key = KeyPair::generate().unwrap();
+            let acceptor = TlsAcceptor::from(jidr_tls::server_config(&key).unwrap());
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("jidr://{}", listener.local_addr().unwrap());
+            let mut hosts = Hosts::load(paths).unwrap();
+            hosts.add_paired(name, &url, &key.pin()).unwrap();
+            hosts.save(paths).unwrap();
+
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let seen = calls.clone();
+            let answer = Arc::new(answer);
+            // Ends with the test's runtime.
+            tokio::spawn(async move {
+                while let Ok((tcp, _)) = listener.accept().await {
+                    let (acceptor, seen, answer) = (acceptor.clone(), seen.clone(), answer.clone());
+                    tokio::spawn(async move {
+                        let (r, mut w) = tokio::io::split(acceptor.accept(tcp).await.unwrap());
+                        let mut lines = BufReader::new(r).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            let req: Request = serde_json::from_str(&line).unwrap();
+                            let result = if req.method == "hello" {
+                                Some(json!({
+                                    "version": jidr_client::VERSION,
+                                    "protocol": PROTOCOL_VERSION,
+                                    "pid": 1,
+                                }))
+                            } else {
+                                let result = answer(&req.method, &req.params);
+                                seen.lock().unwrap().push((req.method, req.params));
+                                result
+                            };
+                            let Some(result) = result else { return };
+                            let reply = Response::ok(req.id.unwrap(), result);
+                            let line = serde_json::to_string(&reply).unwrap() + "\n";
+                            if w.write_all(line.as_bytes()).await.is_err()
+                                || w.flush().await.is_err()
+                            {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            Self { calls }
+        }
+
+        /// The params of each `method` call so far.
+        pub fn calls(&self, method: &str) -> Vec<Value> {
+            let calls = self.calls.lock().unwrap();
+            calls
+                .iter()
+                .filter(|(m, _)| m == method)
+                .map(|(_, params)| params.clone())
+                .collect()
         }
     }
 

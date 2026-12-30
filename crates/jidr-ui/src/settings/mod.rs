@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 
 use crate::i18n::{Lang, tr, trn};
+use crate::launcher::models;
 use crate::model::{self, DeviceInfo};
 use crate::{OptionVm, RootChoice, UsageRow};
 
@@ -285,10 +286,6 @@ pub fn add_to_claude(path: &Path, jidr_bin: &str) -> Result<(), String> {
 /// Copies text to the clipboard.
 pub fn copy_text(text: &str) {
     crate::desktop::copy_text(text);
-}
-
-fn models<T: Clone + 'static>(v: Vec<T>) -> slint::ModelRc<T> {
-    slint::ModelRc::new(slint::VecModel::from(v))
 }
 
 /// The Settings window's About tab.

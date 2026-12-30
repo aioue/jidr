@@ -204,7 +204,7 @@ pub fn run(args: &[String]) -> Result<()> {
     // runners (v0.3.0's release did), while something briefly holds the new
     // image. It succeeds when run again.
     retry(3, std::time::Duration::from_secs(10), || {
-        tool(
+        crate::run(
             "hdiutil",
             &[
                 "create",
@@ -223,7 +223,7 @@ pub fn run(args: &[String]) -> Result<()> {
     })?;
     if signing == Signing::DeveloperId {
         // Sign, notarize and staple before the checksum is taken.
-        tool("bash", &[&path_str(&sign_script)?, "dmg", &path_str(&dmg)?])?;
+        crate::run("bash", &[&path_str(&sign_script)?, "dmg", &path_str(&dmg)?])?;
     }
 
     let mut findings = Vec::new();
@@ -1173,10 +1173,6 @@ fn workspace_version() -> Result<String> {
         .context("package `jidr` not found in cargo metadata")
 }
 
-fn tool(program: &str, args: &[&str]) -> Result<()> {
-    crate::run(program, args)
-}
-
 /// Runs `f` up to `attempts` times, waiting `delay` between tries, and
 /// returns the first success or the last error.
 fn retry<T>(
@@ -1311,7 +1307,7 @@ fn assemble_app(
     let plist = contents.join("Info.plist");
     std::fs::write(&plist, render_version(&template, version, "Info.plist.in")?)?;
     std::fs::write(contents.join("PkgInfo"), "APPL????")?;
-    tool("plutil", &["-lint", &path_str(&plist)?])
+    crate::run("plutil", &["-lint", &path_str(&plist)?])
 }
 
 /// An MCPB bundle (a zip: `manifest.json`, `server/jidr`, the on-device
@@ -1392,7 +1388,7 @@ fn signing_mode(identity: Option<&str>, dry_run: bool) -> Signing {
 fn sign(app: &Path, signing: &Signing, sign_script: &Path) -> Result<()> {
     let message = match signing {
         Signing::DeveloperId => {
-            return tool("bash", &[&path_str(sign_script)?, "app", &path_str(app)?]);
+            return crate::run("bash", &[&path_str(sign_script)?, "app", &path_str(app)?]);
         }
         Signing::AdHoc(message) => message,
     };
@@ -1402,7 +1398,7 @@ fn sign(app: &Path, signing: &Signing, sign_script: &Path) -> Result<()> {
         println!("xtask: warning: {message}");
     }
     for path in [app.join("Contents/Helpers/jidr"), app.to_path_buf()] {
-        tool(
+        crate::run(
             "codesign",
             &[
                 "--force",
@@ -1413,14 +1409,14 @@ fn sign(app: &Path, signing: &Signing, sign_script: &Path) -> Result<()> {
             ],
         )?;
     }
-    tool("codesign", &["--verify", "--strict", &path_str(app)?])
+    crate::run("codesign", &["--verify", "--strict", &path_str(app)?])
 }
 
 /// Mounts the DMG read-only, checks the app is there, scans it if asked, and
 /// always detaches.
 fn check_dmg(dmg: &Path, mountpoint: &Path, scan: bool) -> Result<Vec<Finding>> {
     std::fs::create_dir_all(mountpoint)?;
-    tool(
+    crate::run(
         "hdiutil",
         &[
             "attach",
@@ -1442,7 +1438,7 @@ fn check_dmg(dmg: &Path, mountpoint: &Path, scan: bool) -> Result<Vec<Finding>> 
             Ok(Vec::new())
         }
     })();
-    let detached = tool("hdiutil", &["detach", &path_str(mountpoint)?]);
+    let detached = crate::run("hdiutil", &["detach", &path_str(mountpoint)?]);
     let findings = result?;
     detached?;
     std::fs::remove_dir(mountpoint).ok();
@@ -1605,7 +1601,6 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 mod tests {
     #[test]
     fn signing_follows_the_identity_and_dry_run() {
-        use super::{Signing, signing_mode};
         assert_eq!(
             signing_mode(Some("Developer ID Application: A (T)"), false),
             Signing::DeveloperId

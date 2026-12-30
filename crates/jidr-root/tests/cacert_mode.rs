@@ -5,30 +5,13 @@
 
 mod common;
 
-use std::path::PathBuf;
-
-use common::Env;
+use common::{Env, fixture, to_magisk};
 use jidr_core::ErrorCode;
 use serde_json::json;
 
-fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
-
 async fn magisk_phone(env: &Env) {
     env.create("phone", "35:google_apis", None).await;
-    let entry = env
-        .call("cache.import", json!({ "path": env.apk }))
-        .await
-        .unwrap();
-    env.call(
-        "root.set",
-        json!({ "device": "phone", "mode": "magisk", "magisk_sha256": entry["sha256"] }),
-    )
-    .await
-    .unwrap();
+    to_magisk(env, "phone").await;
 }
 
 #[tokio::test]
@@ -58,7 +41,7 @@ async fn install_list_verify_and_remove() {
     assert!(d.launch.force_cold_boot || d.status.is_active(), "rebooted");
 
     // The same certificate as DER: already trusted, nothing written.
-    let applied = env.cacert_applied();
+    let applied = env.adb_count("cacert-applied");
     let r = env
         .call(
             "root.cacert.install",
@@ -67,7 +50,7 @@ async fn install_list_verify_and_remove() {
         .await
         .unwrap();
     assert_eq!(r["changed"], false, "{r}");
-    assert_eq!(env.cacert_applied(), applied);
+    assert_eq!(env.adb_count("cacert-applied"), applied);
 
     // A renewed CA keeps the subject, so it gets the next index.
     let r = env

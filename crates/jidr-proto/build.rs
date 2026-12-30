@@ -37,8 +37,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rustc-env=JIDR_PROTO_SOURCE={source}");
     println!("cargo:rustc-env=JIDR_PROTO_DIR={}", dir.display());
     let files: Vec<PathBuf> = FILES.iter().map(|f| dir.join(f)).collect();
-    tonic_prost_build::configure()
-        .build_server(true)
-        .compile_protos(&files, &[dir])?;
+    tonic_prost_build::configure().compile_protos(&files, &[dir])?;
     Ok(())
 }

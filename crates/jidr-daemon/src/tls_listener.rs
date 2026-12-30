@@ -306,10 +306,21 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 /// A failed `accept()` is logged at most this often.
 const ACCEPT_WARN_EVERY: Duration = Duration::from_secs(1);
 
+/// What [`accept_loop`] accepts from: a listener, or a test's failing one.
+trait Accept {
+    fn accept(&self) -> impl Future<Output = std::io::Result<(TcpStream, SocketAddr)>> + Send;
+}
+
+impl Accept for TcpListener {
+    fn accept(&self) -> impl Future<Output = std::io::Result<(TcpStream, SocketAddr)>> + Send {
+        TcpListener::accept(self)
+    }
+}
+
 /// Accepts connections until the daemon closes or the task is aborted.
 async fn accept_loop(
     daemon: Weak<Daemon>,
-    listener: TcpListener,
+    listener: impl Accept,
     acceptor: TlsAcceptor,
     limits: TlsLimits,
     mut closing: watch::Receiver<bool>,
@@ -706,6 +717,8 @@ impl PairedClients {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     fn at(s: i64) -> DateTime<Utc> {
@@ -714,6 +727,47 @@ mod tests {
 
     fn saved_seen(path: &Path) -> Option<DateTime<Utc>> {
         ClientsFile::read(path).unwrap().clients[0].last_seen
+    }
+
+    /// Out of file descriptors: every `accept()` fails at once.
+    struct Failing(Arc<AtomicUsize>);
+
+    impl Accept for Failing {
+        async fn accept(&self) -> std::io::Result<(TcpStream, SocketAddr)> {
+            if self.0.fetch_add(1, Ordering::Relaxed) > 1000 {
+                std::future::pending::<()>().await;
+            }
+            Err(std::io::Error::other("too many open files"))
+        }
+    }
+
+    /// CR-6: a lasting `accept()` error neither spins nor floods the log.
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_accept_is_retried_after_a_pause_and_logged_once_a_second() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("log");
+        let file = std::fs::File::create(&log).unwrap();
+        let _logging = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(Arc::new(file))
+                .finish(),
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let key = KeyPair::generate().unwrap();
+        let (_open, closing) = watch::channel(false);
+        let accepting = accept_loop(
+            Weak::new(),
+            Failing(calls.clone()),
+            TlsAcceptor::from(jidr_tls::server_config(&key).unwrap()),
+            TlsLimits::default(),
+            closing,
+        );
+        tokio::time::timeout(Duration::from_millis(2450), accepting)
+            .await
+            .unwrap_err();
+        assert_eq!(calls.load(Ordering::Relaxed), 25);
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(logged.matches("TLS accept failed").count(), 3, "{logged}");
     }
 
     #[test]

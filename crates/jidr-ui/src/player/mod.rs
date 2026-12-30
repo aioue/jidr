@@ -294,7 +294,6 @@ pub fn wire(ctx: &Rc<Ctx>) {
         let f = !c.app.get_log_following();
         c.app.set_log_following(f);
     });
-    app.on_log_open(|_| {});
 
     // Refresh the logcat model at most 5× a second.
     let c = ctx.clone();

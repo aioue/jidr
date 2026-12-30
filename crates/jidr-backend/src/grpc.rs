@@ -30,7 +30,6 @@ pub fn status_error(what: &str, s: tonic::Status) -> JidrError {
     let code = match s.code() {
         tonic::Code::NotFound => ErrorCode::NotFound,
         tonic::Code::InvalidArgument => ErrorCode::Usage,
-        tonic::Code::Unavailable | tonic::Code::DeadlineExceeded => ErrorCode::Sdk,
         _ => ErrorCode::Sdk,
     };
     JidrError::new(code, format!("{what}: {}", s.message()))

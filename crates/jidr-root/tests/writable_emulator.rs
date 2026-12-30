@@ -10,44 +10,18 @@
 #![cfg(feature = "emulator")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
+
 use std::time::{Duration, Instant};
 
+use common::{call, emulator_daemon, test_image};
 use jidr_adb::Adb;
-use jidr_backend::AospBackend;
 use jidr_backend::testing::{AvdGuard, kill_orphans, unique_avd};
 use jidr_core::provider::{CallCtx, DaemonContext};
-use jidr_core::{ErrorCode, JidrPaths, RootMode};
-use jidr_daemon::{Daemon, DaemonConfig};
-use serde_json::{Value, json};
+use jidr_core::{ErrorCode, RootMode};
+use serde_json::json;
 
 const MARKER: &str = "/system/etc/jidr-writable-e2e";
-
-fn test_sdk() -> PathBuf {
-    std::env::var_os("JIDR_TEST_SDK")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Android/sdk")))
-        .unwrap()
-}
-
-fn test_image() -> String {
-    std::env::var("JIDR_TEST_IMAGE").unwrap_or_else(|_| {
-        let abi = if cfg!(target_arch = "aarch64") {
-            "arm64-v8a"
-        } else {
-            "x86_64"
-        };
-        format!("system-images;android-31;google_apis;{abi}")
-    })
-}
-
-async fn call(daemon: &Arc<Daemon>, ctx: &CallCtx, method: &str, params: Value) -> Value {
-    let (p, _) = daemon.registry().get(method).unwrap();
-    p.call(ctx, method, params)
-        .await
-        .unwrap_or_else(|e| panic!("{method}: {e}"))
-}
 
 async fn adb(ctx: &CallCtx, name: &str) -> Adb {
     let d = ctx.daemon.device(name).await.unwrap();
@@ -68,18 +42,7 @@ async fn marker_present(adb: &Adb) -> bool {
 #[tokio::test(flavor = "multi_thread")]
 async fn writable_system_on_survives_a_restart_then_reverts() {
     let tmp = tempfile::tempdir().unwrap();
-    let daemon = Daemon::builder(
-        DaemonConfig {
-            paths: JidrPaths::under(tmp.path()),
-            studio_sdk: Some(test_sdk()),
-            idle_timeout: None,
-            sdk_repo: None,
-        },
-        Arc::new(AospBackend::new()),
-    )
-    .provider(jidr_root::provider())
-    .build()
-    .unwrap();
+    let daemon = emulator_daemon(tmp.path());
     let ctx = CallCtx::new(daemon.state().clone());
     let state = daemon.state().clone();
     let image = test_image();

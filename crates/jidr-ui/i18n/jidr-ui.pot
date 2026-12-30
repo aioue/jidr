@@ -165,6 +165,10 @@ msgstr ""
 msgid "Saved {} as a base"
 msgstr ""
 
+#: src/launcher/mod.rs
+msgid "{}'s state was not saved; the next start is a cold boot"
+msgstr ""
+
 #: src/launcher/mod.rs src/simulators.rs
 msgid "Saved {}"
 msgstr ""

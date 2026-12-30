@@ -267,6 +267,34 @@ pub struct HostMemory {
 
 const MB: u64 = 1024 * 1024;
 
+/// How long a reading is reused where taking one is expensive (Windows starts
+/// PowerShell): the app reloads and `pool get` polls far more often.
+#[cfg(any(windows, test))]
+const MEMORY_KEPT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(any(windows, test))]
+type LastReading = std::sync::Mutex<Option<(std::time::Instant, HostMemory)>>;
+
+/// The last reading while it is younger than [`MEMORY_KEPT`], else a new one
+/// from `read`. The lock is held while reading, so callers that come at once
+/// share one reading. A failure isn't kept.
+#[cfg(any(windows, test))]
+fn recent(
+    last: &LastReading,
+    now: std::time::Instant,
+    read: impl FnOnce() -> JidrResult<HostMemory>,
+) -> JidrResult<HostMemory> {
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, memory)) = *last
+        && now.saturating_duration_since(at) < MEMORY_KEPT
+    {
+        return Ok(memory);
+    }
+    let memory = read()?;
+    *last = Some((now, memory));
+    Ok(memory)
+}
+
 /// Total and available RAM: `sysctl hw.memsize` + `vm_stat` on macOS,
 /// `/proc/meminfo` on Linux, `Win32_OperatingSystem` on Windows (the same
 /// numbers as `GlobalMemoryStatusEx`, without `unsafe`).
@@ -285,15 +313,18 @@ pub fn memory() -> JidrResult<HostMemory> {
     }
     #[cfg(windows)]
     {
-        let out = command_out(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-Command",
-                "$o = Get-CimInstance Win32_OperatingSystem; \"$($o.TotalVisibleMemorySize) $($o.FreePhysicalMemory)\"",
-            ],
-        )?;
-        parse_windows(&out)
+        static LAST: LastReading = std::sync::Mutex::new(None);
+        recent(&LAST, std::time::Instant::now(), || {
+            let out = command_out(
+                "powershell",
+                &[
+                    "-NoProfile",
+                    "-Command",
+                    "$o = Get-CimInstance Win32_OperatingSystem; \"$($o.TotalVisibleMemorySize) $($o.FreePhysicalMemory)\"",
+                ],
+            )?;
+            parse_windows(&out)
+        })
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
@@ -415,6 +446,26 @@ Pages wired down:                             233989.
 Pages purgeable:                                   8.
 \"Translation faults\":                     2844410524.
 ";
+
+    #[test]
+    fn a_memory_reading_is_reused_for_a_few_seconds() {
+        let last = LastReading::default();
+        let start = std::time::Instant::now();
+        let at = |s| start + std::time::Duration::from_secs(s);
+        let read = |total_mb| {
+            move || {
+                Ok(HostMemory {
+                    total_mb,
+                    available_mb: 1,
+                })
+            }
+        };
+        let fail = || Err(JidrError::unexpected("no"));
+        assert!(recent(&last, at(0), fail).is_err(), "not kept");
+        assert_eq!(recent(&last, at(0), read(1)).unwrap().total_mb, 1);
+        assert_eq!(recent(&last, at(4), read(2)).unwrap().total_mb, 1);
+        assert_eq!(recent(&last, at(5), read(3)).unwrap().total_mb, 3);
+    }
 
     #[test]
     fn host_memory_parsers() {
