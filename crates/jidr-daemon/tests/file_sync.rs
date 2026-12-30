@@ -100,7 +100,7 @@ async fn a_sync_mirrors_the_folder_then_each_change_until_the_device_stops() {
     assert_eq!(first["pushed"], 2, "{first}");
     let l = adb_log(&log);
     assert!(
-        l.contains("shell set -e; mkdir -p '/sdcard/Download/site'"),
+        l.contains("set -e; mkdir -p '/sdcard/Download/site'"),
         "{l}"
     );
     assert!(
@@ -167,6 +167,16 @@ async fn a_sync_mirrors_the_folder_then_each_change_until_the_device_stops() {
 /// An adb that refuses a push with a source for which `refuses` is true, and
 /// logs the source names of each push: `ok a.js b.js` or `no a.js b.js`.
 fn refusing_adb(h: &Harness, refuses: impl Fn(&str) -> bool + Send + Sync + 'static) -> PathBuf {
+    failing_adb(h, refuses, |_| (0, "ok\n".into()))
+}
+
+/// [`refusing_adb`], where `shell` gives the exit code and output of a shell
+/// command.
+fn failing_adb(
+    h: &Harness,
+    refuses: impl Fn(&str) -> bool + Send + Sync + 'static,
+    shell: impl Fn(&str) -> (i32, String) + Send + Sync + 'static,
+) -> PathBuf {
     let pushes = h.tmp.path().join("pushes.log");
     let log = std::sync::Mutex::new(pushes.clone());
     std::fs::write(&pushes, "").unwrap();
@@ -174,6 +184,11 @@ fn refusing_adb(h: &Harness, refuses: impl Fn(&str) -> bool + Send + Sync + 'sta
         &h.tmp.path().join("studio/platform-tools"),
         "adb",
         move |call, reply| {
+            if call.arg(0) == "shell" {
+                let (code, out) = shell(call.arg(1));
+                reply.out(out);
+                return code;
+            }
             if call.arg(0) != "push" {
                 reply.out("ok\n");
                 return 0;
@@ -297,6 +312,124 @@ async fn a_failed_copy_is_sent_again_and_keeps_its_error() {
     h.stop().await;
 }
 
+/// Regression (#289): when the device's folders couldn't be prepared the files
+/// were pushed all the same, maybe to the wrong place, and again at each retry.
+#[tokio::test]
+async fn nothing_is_pushed_until_the_device_folder_is_prepared() {
+    let h = Harness::start().await;
+    let broken = h.tmp.path().join("broken");
+    std::fs::write(&broken, "").unwrap();
+    let flag = broken.clone();
+    let pushes = failing_adb(
+        &h,
+        |_| false,
+        move |cmd| match cmd.contains("mkdir -p") && flag.exists() {
+            true => (1, String::new()),
+            false => (0, String::new()),
+        },
+    );
+    let mut c = h.client().await;
+    let mut sub = h.client().await;
+    sub.ok("events.subscribe", json!({ "topics": ["file.sync."] }))
+        .await;
+    running_device(&mut c, "P").await;
+    let dir = h.tmp.path().join("dist");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.js"), "1").unwrap();
+
+    // The first copy, then a retry of it.
+    let s = c
+        .ok("file.sync.start", json!({ "device": "P", "local": dir }))
+        .await;
+    let id = s["id"].clone();
+    let e = fails(&mut sub, &id).await;
+    assert!(
+        e["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("failed: adb gave no reason")),
+        "{e}"
+    );
+    while fails(&mut sub, &id).await["repeated"] != true {}
+    // A change, which has a batch of its own.
+    std::fs::write(dir.join("b.js"), "1").unwrap();
+    fails(&mut sub, &id).await;
+    assert_eq!(std::fs::read_to_string(&pushes).unwrap(), "");
+    let list = c.ok("file.sync.list", json!({})).await;
+    assert_eq!(list[0]["pushed"], 0, "{list}");
+
+    std::fs::remove_file(&broken).unwrap();
+    arrives(&pushes, "a.js").await;
+    arrives(&pushes, "b.js").await;
+    settles(&mut c).await;
+    h.stop().await;
+}
+
+/// A path the device never takes fails alone: what is in the same batch, or
+/// waits with it for the next retry, still arrives.
+#[tokio::test]
+async fn a_path_that_cannot_be_prepared_holds_up_nothing_else() {
+    let h = Harness::start().await;
+    let broken = h.tmp.path().join("broken");
+    std::fs::write(&broken, "").unwrap();
+    let flag = broken.clone();
+    let pushes = failing_adb(
+        &h,
+        |_| false,
+        move |cmd| {
+            if !cmd.contains("/0bad") || !flag.exists() {
+                return (0, String::new());
+            }
+            // The checks: the number of each that names a bad path.
+            let unmet = cmd
+                .split("; ")
+                .filter(|c| c.contains("/0bad"))
+                .filter_map(|c| Some(format!("{}\n", c.split_once("|| echo ")?.1)))
+                .collect::<String>();
+            match (unmet.is_empty(), cmd.contains("|| :")) {
+                (false, _) => (0, unmet),
+                (true, true) => (0, "mkdir: '0bad': Permission denied\n".into()),
+                (true, false) => (1, String::new()),
+            }
+        },
+    );
+    let mut c = h.client().await;
+    let mut sub = h.client().await;
+    sub.ok("events.subscribe", json!({ "topics": ["file.sync."] }))
+        .await;
+    running_device(&mut c, "P").await;
+    let dir = h.tmp.path().join("dist");
+    // Something is skipped in `0bad`, so the first copy makes that folder.
+    for f in ["0bad/node_modules/m.js", "0bad/x.js", "good.js", "web/y.js"] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "1").unwrap();
+    }
+    let s = c
+        .ok("file.sync.start", json!({ "device": "P", "local": dir }))
+        .await;
+    let id = s["id"].clone();
+    let e = fails(&mut sub, &id).await;
+    assert!(e["error"].as_str().unwrap().ends_with("Permission denied"));
+    assert_eq!(arrived(&pushes), ["good.js", "web"], "{e}");
+    let list = c.ok("file.sync.list", json!({})).await;
+    assert_eq!(list[0]["pushed"], 2, "{list}");
+
+    // The same for changes.
+    for f in ["0bad1", "0bad2", "0bad3", "0bad4", "z.js"] {
+        std::fs::write(dir.join(f), "1").unwrap();
+    }
+    arrives(&pushes, "z.js").await;
+    assert!(!arrived(&pushes).iter().any(|a| a.starts_with("0bad")));
+
+    std::fs::remove_file(&broken).unwrap();
+    settles(&mut c).await;
+    let arrived = arrived(&pushes);
+    for f in ["x.js", "0bad1", "0bad4"] {
+        assert!(arrived.contains(&f.into()), "{f}: {arrived:?}");
+    }
+    h.stop().await;
+}
+
 /// Regression: a folder that can't be scanned (too many files) failed its
 /// whole batch, and every later one, as it was added to each.
 #[tokio::test]
@@ -375,12 +508,12 @@ async fn a_full_device_costs_a_few_pushes_and_untried_files_go_first() {
     assert_eq!(log.lines().count(), 4, "{log}");
 
     std::fs::remove_file(&full).unwrap();
-    arrives(&pushes, &format!("f{:03}", FILES - 1)).await;
-    let mut arrived = arrived(&pushes);
-    arrived.sort();
-    arrived.dedup();
-    let all: Vec<String> = (0..FILES).map(|n| format!("f{n:03}")).collect();
-    assert_eq!(arrived, all);
+    // Not just the last one: a round that began on the full device leaves the
+    // files it tried for later.
+    for n in 0..FILES {
+        arrives(&pushes, &format!("f{n:03}")).await;
+    }
+    assert!(!arrived(&pushes).iter().any(|a| a.starts_with("0bad")));
     h.stop().await;
 }
 
