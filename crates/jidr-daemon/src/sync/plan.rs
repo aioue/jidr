@@ -192,24 +192,30 @@ pub enum Op {
 /// event kinds aren't trusted: FSEvents merges them, and a rename arrives as
 /// its two paths). Gone → `Remove`, a file → `PushFile`, a folder →
 /// `PushDir`. Paths inside a folder that is removed or pushed whole are
-/// dropped, as are skipped names. The folder itself is never removed: a
+/// dropped, as are skipped names; but not one that is gone from a pushed
+/// folder, since a push deletes nothing. The folder itself is never removed: a
 /// sync whose folder is gone stops instead.
 pub fn plan(changed: &BTreeSet<PathBuf>, ignore: &Ignore, now: impl Fn(&Path) -> Now) -> Vec<Op> {
     let mut ops = Vec::new();
     // Ancestors sort before their descendants (Path orders by component).
-    let mut whole: Vec<&Path> = Vec::new();
+    let mut removed: Vec<&Path> = Vec::new();
+    let mut pushed: Vec<&Path> = Vec::new();
     for rel in changed {
-        if ignore.skips(rel) || whole.iter().any(|w| rel.starts_with(w)) {
+        if ignore.skips(rel) || removed.iter().any(|w| rel.starts_with(w)) {
             continue;
         }
-        match now(rel) {
+        let is = now(rel);
+        if is != Now::Gone && pushed.iter().any(|w| rel.starts_with(w)) {
+            continue;
+        }
+        match is {
             Now::Gone if rel.as_os_str().is_empty() => {}
             Now::Gone => {
-                whole.push(rel);
+                removed.push(rel);
                 ops.push(Op::Remove(rel.clone()));
             }
             Now::Dir => {
-                whole.push(rel);
+                pushed.push(rel);
                 ops.push(Op::PushDir(rel.clone()));
             }
             Now::File => ops.push(Op::PushFile(rel.clone())),
@@ -475,6 +481,16 @@ mod tests {
                 Op::Remove(p("old.txt")),
             ]
         );
+    }
+
+    /// Regression: a file deleted from a folder that was pushed in the same
+    /// batch stayed on the device.
+    #[test]
+    fn a_deletion_inside_a_pushed_folder_still_deletes() {
+        let t = tree(&["d/new.txt"]);
+        let changed = BTreeSet::from([p("d"), p("d/new.txt"), p("d/old"), p("d/old/x.txt")]);
+        let ops = plan(&changed, &Ignore::new(true, &[]), |r| probe(t.path(), r));
+        assert_eq!(ops, vec![Op::PushDir(p("d")), Op::Remove(p("d/old"))]);
     }
 
     /// A rename (`a.txt` → `b.txt`) arrives as both paths: the old one is
