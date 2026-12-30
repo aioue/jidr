@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::bridge::{Bridge, Bridges, Conn, Data, HostKey, Update};
 use crate::i18n::tr;
 use crate::model::{self, Clock, DeviceInfo};
-use crate::{AppWindow, ConnState, DeviceVm, HostVm, PhoneVm, SimVm, Theme};
+use crate::{AppWindow, ConnState, DeviceVm, HostVm, JobVm, PhoneVm, SimVm, Theme};
 
 /// UI-thread state. Devices, phones and simulators are keyed by their host
 /// and their id (D53): ids are only unique on one host.
@@ -265,6 +265,48 @@ pub fn lists(state: &State, clock: &Clock) -> Lists {
     out
 }
 
+/// The jobs list: the downloads and setups among this machine's jobs.
+fn job_rows(jobs: &[jidr_core::Job]) -> ModelRc<JobVm> {
+    let rows: Vec<_> = jobs
+        .iter()
+        .filter(|j| {
+            j.kind == "image.install"
+                || j.kind == "sdk.install"
+                || j.kind == "base.create"
+                || j.kind.starts_with("root.")
+        })
+        .map(|j| {
+            // B5: real bytes while the daemon reports a download.
+            let bytes = j.bytes.map(|b| (b.done, b.total));
+            model::job_vm(j, &job_title(j), bytes, None)
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+/// Takes a `job.progress` event of `host` into its job (UI thread), without
+/// the reload other job events cause.
+pub fn job_progress(app: &AppWindow, host: &HostKey, event: &serde_json::Value) {
+    let state = state();
+    let mut st = state.borrow_mut();
+    let id = event["job"].as_str().and_then(|s| s.parse::<Uuid>().ok());
+    let Some(job) = st
+        .data
+        .get_mut(host)
+        .and_then(|d| d.jobs.iter_mut().find(|j| Some(j.id) == id))
+    else {
+        return;
+    };
+    job.progress = event["progress"]
+        .as_f64()
+        .map(|p| (p as f32).clamp(0.0, 1.0));
+    job.message = event["message"].as_str().unwrap_or_default().to_string();
+    job.bytes = serde_json::from_value(event["bytes"].clone()).ok();
+    if *host == HostKey::Local {
+        app.set_jobs(job_rows(&st.local().jobs));
+    }
+}
+
 /// Pushes `state` into the window's models: every host's devices, phones
 /// and simulators (sectioned by host once a remote host is saved), this
 /// machine's jobs, SDK state and budget meter.
@@ -291,25 +333,11 @@ pub fn render_at(app: &AppWindow, state: &State, clock: &Clock) {
             Some(model::tab_vm(vm))
         })
         .collect();
-    let jobs: Vec<_> = local
-        .jobs
-        .iter()
-        .filter(|j| {
-            j.kind == "image.install"
-                || j.kind == "sdk.install"
-                || j.kind == "base.create"
-                || j.kind.starts_with("root.")
-        })
-        .map(|j| {
-            // B5: real bytes while the daemon reports a download.
-            let bytes = j.bytes.map(|b| (b.done, b.total));
-            model::job_vm(j, &job_title(j), bytes, None)
-        })
-        .collect();
+    let jobs = job_rows(&local.jobs);
     let index = |i: Option<usize>| i.map(|i| i as i32).unwrap_or(-1);
     app.set_hosts(ModelRc::new(VecModel::from(lists.hosts)));
     app.set_devices(ModelRc::new(VecModel::from(lists.devices)));
-    app.set_jobs(ModelRc::new(VecModel::from(jobs)));
+    app.set_jobs(jobs);
     app.set_tabs(ModelRc::new(VecModel::from(tabs)));
     app.set_selected(index(selected));
     app.set_active_tab(index(state.active));
@@ -581,6 +609,9 @@ pub fn sink(weak: Weak<AppWindow>) -> impl Fn(Update) + Send + Sync + 'static {
                 }
                 Update::Data(host, data) => apply_data(&app, host, data),
                 Update::Event(host, ev) => {
+                    if ev.topic == "job.progress" {
+                        job_progress(&app, &host, &ev.data);
+                    }
                     if let Some(c) = ctx() {
                         crate::widgets::on_event(&c, &host, &ev);
                     }
@@ -1402,15 +1433,9 @@ pub(crate) mod tests {
         win.show().unwrap();
         crate::offscreen::render(win.window(), 760, 580).unwrap();
         let fired = Rc::new(RefCell::new(Vec::new()));
-        for (name, on) in [("next", 0), ("quit", 1), ("existing", 2)] {
-            let f = fired.clone();
-            let push = move || f.borrow_mut().push(name);
-            match on {
-                0 => win.on_next(push),
-                1 => win.on_quit(push),
-                _ => win.on_use_existing(push),
-            }
-        }
+        let (next, quit) = (fired.clone(), fired.clone());
+        win.on_next(move || next.borrow_mut().push("next"));
+        win.on_quit(move || quit.borrow_mut().push("quit"));
         let w = win.window();
         // A mouse click leaves the keyboard where it was: Space after it
         // presses nothing. "Continue", at the end of the footer.
@@ -1457,6 +1482,86 @@ pub(crate) mod tests {
         press(w, Key::Return);
         assert_eq!(*fired.borrow(), ["panel"]);
         assert_eq!(opened.get(), 1, "Return still opens the selected device");
+    }
+
+    /// Regression: with the New Device sheet or a question open, Return
+    /// opened the selected device behind it.
+    #[test]
+    fn return_does_not_act_behind_a_sheet() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::populated(crate::goldens::Variant::Dark).unwrap();
+        app.show().unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let o = opened.clone();
+        app.on_open_device(move |i| o.borrow_mut().push(i));
+        let ret = |app: &AppWindow| {
+            crate::offscreen::render(app.window(), 1440, 900).unwrap();
+            let text: slint::SharedString = Key::Return.into();
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        type Open = fn(&AppWindow, bool);
+        let sheets: [(&str, Open); 6] = [
+            ("new device", |a, v| a.set_sheet_open(v)),
+            ("question", |a, v| a.set_confirm_open(v)),
+            ("refused restore", |a, v| a.set_refuse_open(v)),
+            ("not enough RAM", |a, v| a.set_exhausted_open(v)),
+            ("license", |a, v| a.set_license_open(v)),
+            ("full root", |a, v| a.global::<RootUi>().set_open(v)),
+        ];
+        for (name, open) in sheets {
+            open(&app, true);
+            ret(&app);
+            assert!(opened.borrow().is_empty(), "{name}");
+            open(&app, false);
+        }
+        ret(&app);
+        assert_eq!(opened.borrow().len(), 1, "with nothing open it opens");
+    }
+
+    /// Regression: the "Save snapshot…" button and the Library showed ⌘S,
+    /// which did nothing.
+    #[test]
+    fn cmd_s_saves_a_snapshot_where_the_button_is() {
+        crate::offscreen::init().unwrap();
+        let app = crate::goldens::device_tab(crate::goldens::Variant::Dark, 0).unwrap();
+        app.show().unwrap();
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        let fired = record_shortcuts(&app);
+        let saves = Rc::new(std::cell::Cell::new(0));
+        let s = saves.clone();
+        app.on_snapshot_save_request(move || s.set(s.get() + 1));
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 1);
+        // ⇧⌘S stays the screenshot.
+        let shift: slint::SharedString = Key::Shift.into();
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        press_cmd(&app, "S");
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: shift });
+        assert_eq!(*fired.borrow(), ["screenshot"]);
+        assert_eq!(saves.get(), 1);
+        app.set_active_tab(-1);
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 1, "not from a device's page");
+
+        // The Snapshots page has the same button, off for a stopped device.
+        app.set_snapshots_open(true);
+        app.set_snap_can_save(true);
+        crate::offscreen::render(app.window(), 1440, 900).unwrap();
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 2, "from the Snapshots page");
+        app.set_snap_can_save(false);
+        press_cmd(&app, "s");
+        app.set_snap_can_save(true);
+        app.set_save_open(true);
+        press_cmd(&app, "s");
+        assert_eq!(saves.get(), 2, "not when off, nor behind the dialog");
     }
 
     #[test]
@@ -1507,5 +1612,37 @@ pub(crate) mod tests {
         press_cmd(&app, "l");
         assert_eq!(*fired.borrow(), ["logcat"]);
         assert_eq!(keys.borrow().len(), 1, "⌘L is not sent to the device");
+    }
+
+    /// Progress ticks change the job's row from the event alone.
+    #[test]
+    fn job_progress_updates_its_row() {
+        crate::offscreen::init().unwrap();
+        crate::i18n::set(crate::i18n::Lang::En);
+        let app = AppWindow::new().unwrap();
+        let id = Uuid::from_u128(5);
+        let job: jidr_core::Job = serde_json::from_value(serde_json::json!({
+            "id": id, "kind": "sdk.install", "progress": 0.0, "message": "",
+            "state": "running", "created_at": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        state().borrow_mut().data.insert(
+            HostKey::Local,
+            Data {
+                jobs: vec![job],
+                ..Data::default()
+            },
+        );
+        job_progress(
+            &app,
+            &HostKey::Local,
+            &serde_json::json!({
+                "job": id, "progress": 0.5, "message": "Downloading",
+                "bytes": { "done": 1_500_000_000u64, "total": 3_000_000_000u64 },
+            }),
+        );
+        let row = app.get_jobs().row_data(0).unwrap();
+        assert_eq!(row.progress, 0.5);
+        assert_eq!(row.detail, "1.5 / 3.0 GB");
     }
 }

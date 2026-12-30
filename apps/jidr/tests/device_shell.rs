@@ -6,10 +6,12 @@
 
 mod common;
 
+use std::io::Read;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use common::Env;
-use jidr_testkit::set_rules;
+use jidr_testkit::{install_fake_fn, set_rules};
 use serde_json::json;
 
 /// A running `Pixel` whose `adb shell` prints a line, exits with `exit` and
@@ -62,9 +64,116 @@ fn a_local_device_shell_command_runs_the_daemons_adb_and_prints_like_phone_shell
 #[test]
 fn a_failing_local_device_shell_command_is_exit_one_with_its_code_in_the_details() {
     let (env, _, _) = rig(4);
+    let o = env.jidr(&["--json", "device", "shell", "Pixel", "false"]);
+    let doc: serde_json::Value = serde_json::from_slice(&o.stdout).expect("one JSON document");
+    assert_eq!(
+        doc["result"],
+        json!({ "stdout": "phone says hi\n", "stderr": "", "exit_code": 4 })
+    );
     let e = env.fail(&["device", "shell", "Pixel", "false"], 1);
     assert_eq!(e["code"], "unexpected", "{e}");
     assert_eq!(e["data"], json!({ "exit_code": 4 }), "{e}");
+}
+
+/// `device shell` and `phone shell` write the command's bytes, UTF-8 or not,
+/// while it still runs.
+#[test]
+fn a_local_shell_copies_raw_bytes_as_they_arrive() {
+    const OUT: &[u8] = b"\x7fELF\xff\xfe\x00\r\n";
+    const ERR: &[u8] = b"\x80oops\n";
+    let (env, _, _) = rig(0);
+    let go = env.home.with_file_name("go");
+    let marker = go.clone();
+    install_fake_fn(
+        &env.studio().join("platform-tools"),
+        "adb",
+        move |call, reply| {
+            if call.arg(0) == "devices" {
+                reply.out("List of devices attached\nPHONE1 device usb:1-1 model:Pixel_8\n\n");
+                return 0;
+            }
+            if call.arg(1) != "cat blob" {
+                return 0;
+            }
+            reply.out(OUT);
+            reply.err(ERR);
+            // The command goes on until the test has read the first bytes.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !marker.exists() {
+                if Instant::now() > deadline || !reply.wait(Duration::from_millis(20)) {
+                    return 9;
+                }
+            }
+            reply.out(b"\xc3");
+            0
+        },
+    )
+    .unwrap();
+
+    for args in [
+        &["device", "shell", "Pixel", "cat", "blob"][..],
+        &["phone", "shell", "PHONE1", "cat", "blob"],
+    ] {
+        let _ = std::fs::remove_file(&go);
+        let mut child = env.spawn(args);
+        let mut stdout = child.stdout.take().unwrap();
+        let mut first = vec![0; OUT.len()];
+        stdout.read_exact(&mut first).unwrap();
+        assert_eq!(first, OUT, "{args:?}");
+        std::fs::write(&go, b"").unwrap();
+        let mut rest = Vec::new();
+        stdout.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"\xc3", "{args:?}");
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {o:?}");
+        assert_eq!(o.stderr, ERR, "{args:?}");
+    }
+}
+
+/// A reader that goes away ends the command (it may never end by itself);
+/// only stderr's reader going away doesn't.
+#[test]
+fn a_local_shell_ends_with_the_reader_of_its_stdout() {
+    let (env, _, _) = rig(0);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    install_fake_fn(
+        &env.studio().join("platform-tools"),
+        "adb",
+        move |call, reply| match call.arg(1) {
+            "endless" => {
+                while Instant::now() < deadline && reply.wait(Duration::from_millis(20)) {
+                    reply.out("line\n");
+                }
+                9
+            }
+            "noisy" => {
+                reply.err("one\n");
+                reply.wait(Duration::from_millis(300));
+                reply.err("two\n");
+                reply.wait(Duration::from_millis(300));
+                reply.out("done\n");
+                3
+            }
+            _ => 0,
+        },
+    )
+    .unwrap();
+
+    let mut child = env.spawn(&["device", "shell", "Pixel", "endless"]);
+    let mut first = [0; 5];
+    let mut stdout = child.stdout.take().unwrap();
+    stdout.read_exact(&mut first).unwrap();
+    drop(stdout);
+    let o = child.wait_with_output().unwrap();
+    assert!(Instant::now() < deadline, "it ran on without a reader");
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(o.stderr.is_empty(), "{o:?}");
+
+    let mut child = env.spawn(&["device", "shell", "Pixel", "noisy"]);
+    drop(child.stderr.take());
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.stdout, b"done\n");
+    assert_eq!(o.status.code(), Some(1), "the command's failure is kept");
 }
 
 #[test]

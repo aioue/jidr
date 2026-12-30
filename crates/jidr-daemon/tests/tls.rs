@@ -195,6 +195,43 @@ async fn an_unpaired_key_gets_not_paired_and_is_closed() {
     d.stop().await;
 }
 
+/// Regression: an unpaired connection stayed open after a line that isn't a
+/// request, and got an answer for every one it sent.
+#[tokio::test]
+async fn an_unpaired_connection_is_closed_on_its_first_invalid_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let addr = reserve_addr();
+    let paired = KeyPair::generate().unwrap();
+    TestDaemon::trust(tmp.path(), &paired.pin(), "laptop").unwrap();
+    listen_at(tmp.path(), addr);
+    let d = TestDaemon::start_in_server_mode(tmp.path()).await.unwrap();
+    let pin = server_pin(tmp.path(), addr).await;
+    let key = KeyPair::generate().unwrap();
+
+    let invalid = [
+        ("x", -32700),
+        (r#"{"jsonrpc":"1.0","id":1,"method":"hello"}"#, -32600),
+        (r#"{"jsonrpc":"2.0","id":1}"#, -32600),
+    ];
+    for (line, code) in invalid {
+        let mut c = tls_conn(addr, &key, pin).await;
+        c.send_raw(line).await;
+        let r = c.read().await;
+        assert_eq!(r["error"]["code"], code, "{line}: {r}");
+        assert!(closed(&mut c).await, "{line}");
+    }
+
+    // A paired connection stays open.
+    let mut c = tls_conn(addr, &paired, pin).await;
+    for (line, code) in invalid {
+        c.send_raw(line).await;
+        let r = c.read().await;
+        assert_eq!(r["error"]["code"], code, "{line}: {r}");
+    }
+    c.ok("hello", hello()).await;
+    d.stop().await;
+}
+
 #[tokio::test]
 async fn an_unpaired_connection_that_sends_nothing_is_closed() {
     let defaults = TlsLimits::default();
@@ -1114,7 +1151,7 @@ async fn revoke_aborts_requests_and_ends_an_open_stream_with_its_pty() {
 }
 
 /// #176: a revoked peer that stops reading can't keep its connection open:
-/// the answer being written gets `REVOKED_FLUSH`, then the writer is stopped.
+/// the answer being written gets `UNPAIRED_FLUSH`, then the writer is stopped.
 #[tokio::test]
 async fn revoke_stops_a_writer_whose_peer_stopped_reading() {
     /// More than the socket buffers of both ends take.

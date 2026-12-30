@@ -17,7 +17,6 @@ export const C = {
   surfaceControlHover: '#272c34',
   surfaceSelected: '#232936',
   bezel: '#1c1f25',
-  elev2: '#22262e',
   elev3: '#252a33',
   textPrimary: '#e7e9ee',
   textSecondary: '#9ba3b0',
@@ -33,10 +32,8 @@ export const C = {
   accentText: '#7aa2ff',
   accentContainer: '#1b2a4d',
   positive: '#5dd38a',
-  warning: '#f2b94b',
   info: '#7aa2ff',
   root: '#a78bfa',
-  scrim: 'rgba(0,0,0,0.64)',
   neutralContainer: '#20242b',
   neutralOn: '#b8bfca',
   neutralBorder: '#3a414c',
@@ -55,8 +52,6 @@ export const C = {
   rootStrong: '#a78bfa',
   rootStrongOn: '#120d22',
   // assets/brand/README.md
-  brandBlueTop: '#2A88FA',
-  brandBlueBottom: '#1267E0',
   lilac: '#B9A6F7',
 };
 

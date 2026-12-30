@@ -31,7 +31,6 @@ fn payload_xz() -> Compression {
 /// What was extracted from the Magisk APK for one ABI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payload {
-    pub abi: String,
     /// Replaces `/init` inside the ramdisk.
     pub magisk_init: Vec<u8>,
     /// The magisk binary, stored compressed in `overlay.d/sbin`.
@@ -55,7 +54,10 @@ pub fn normalize_abi(abi: &str) -> JidrResult<&'static str> {
     }
 }
 
-fn read_entry(archive: &mut zip::ZipArchive<Cursor<Vec<u8>>>, name: &str) -> JidrResult<Vec<u8>> {
+pub(super) fn read_entry(
+    archive: &mut zip::ZipArchive<Cursor<Vec<u8>>>,
+    name: &str,
+) -> JidrResult<Vec<u8>> {
     let mut f = archive
         .by_name(name)
         .map_err(|_| JidrError::sdk(format!("{name} is missing from the Magisk APK")))?;
@@ -109,7 +111,6 @@ pub fn load_payload(apk: &Path, abi: &str) -> JidrResult<Payload> {
     let stub = read_entry(&mut archive, "assets/stub.apk")?;
 
     Ok(Payload {
-        abi: lib.to_string(),
         magisk_init,
         magisk,
         init_ld,
@@ -188,7 +189,6 @@ pub fn patch_ramdisk(
         ));
     }
     backup(archive, &original)?;
-    archive.insert(Entry::dir(".backup", 0));
     archive.insert(Entry::file(".backup/.magisk", 0, config()));
 
     ramdisk
@@ -319,7 +319,6 @@ mod tests {
 
     fn payload() -> Payload {
         Payload {
-            abi: "arm64-v8a".into(),
             magisk_init: b"MAGISKINIT".to_vec(),
             magisk: b"MAGISK".to_vec(),
             init_ld: b"INITLD".to_vec(),

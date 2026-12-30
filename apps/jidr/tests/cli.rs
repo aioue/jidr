@@ -5,6 +5,46 @@ mod common;
 
 use common::Env;
 
+/// Regression: `-n` was dropped with `-f`, on a device and on a phone.
+#[test]
+fn logcat_follow_passes_the_number_of_lines() {
+    let e = Env::new();
+    e.ok(&["device", "create", "P", "--image", "35"]);
+    e.ok(&["device", "start", "P"]);
+    let (tx, calls) = std::sync::mpsc::channel();
+    jidr_testkit::install_fake_fn(
+        &e.studio().join("platform-tools"),
+        "adb",
+        move |call, reply| {
+            match call.arg(0) {
+                "devices" => {
+                    reply.out("List of devices attached\nPHONE1 device usb:1-1 model:Pixel_8\n\n")
+                }
+                "logcat" => {
+                    let _ = tx.send(call.line());
+                }
+                _ => {}
+            }
+            0
+        },
+    )
+    .unwrap();
+    for args in [
+        &["logcat", "P", "-f", "-n", "3"][..],
+        &["phone", "logcat", "PHONE1", "-f", "-n", "3"],
+    ] {
+        let mut child = e.spawn_quiet(args);
+        let line = calls.recv_timeout(std::time::Duration::from_secs(20));
+        let _ = child.kill();
+        let _ = child.wait();
+        let line = line.unwrap();
+        assert!(
+            line.ends_with("logcat -v threadtime -T 3"),
+            "{args:?}: {line}"
+        );
+    }
+}
+
 #[test]
 fn device_lifecycle_json() {
     let e = Env::new();
@@ -23,6 +63,15 @@ fn device_lifecycle_json() {
     std::fs::create_dir_all(&e.home).unwrap();
     std::fs::write(&apk, b"apk").unwrap();
     e.ok(&["install", "Phone", apk.to_str().unwrap()]);
+    let split = e.home.join("split_en.apk");
+    std::fs::write(&split, b"apk").unwrap();
+    e.ok(&[
+        "install",
+        "Phone",
+        apk.to_str().unwrap(),
+        split.to_str().unwrap(),
+        "--grant",
+    ]);
     let log = e.ok(&["logcat", "Phone", "-n", "5"]);
     assert!(log["text"].as_str().unwrap().contains("hello"));
     e.ok(&["logcat", "Phone", "--clear"]);
@@ -231,4 +280,45 @@ fn pool_base_budget_and_hibernate() {
     assert_eq!(h[0]["status"]["state"], "hibernated", "{h}");
     let s = e.ok(&["device", "start", "Src"]);
     assert_eq!(s[0]["status"]["state"], "running");
+}
+
+/// Regression: `start --all` stopped at a base, and `delete --all` took bases
+/// and leased clones with it.
+#[test]
+fn all_leaves_out_bases_and_leased_clones() {
+    let e = Env::new();
+    e.ok(&["device", "create", "Src", "--image", "35"]);
+    e.ok(&["device", "start", "Src"]);
+    e.ok(&["base", "create", "Src", "Base"]);
+    let clone = e.ok(&["pool", "get", "Base"]);
+    let clone = clone["device"]["name"].as_str().unwrap();
+    // Listed after the base.
+    e.ok(&["device", "create", "Zed", "--image", "35"]);
+
+    let started = e.ok(&["device", "start", "--all"]);
+    let names: Vec<_> = started
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Src", "Zed"]);
+
+    let deleted = e.ok(&["device", "delete", "--all", "--yes"]);
+    assert_eq!(deleted.as_array().unwrap().len(), 2, "{deleted}");
+    let left = e.ok(&["device", "list"]);
+    let left: Vec<_> = left
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(left, ["Base", clone]);
+
+    // Nothing left that `--all` takes: it says why, and succeeds.
+    let out = e.jidr(&["device", "delete", "--all", "--yes"]);
+    assert!(out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("Base (a base)"), "{err}");
+    assert!(err.contains("(a leased clone)"), "{err}");
 }

@@ -86,56 +86,17 @@ fn create_clone_boot_delete() {
     );
 
     // Boot the clone to prove a cloned AVD is valid.
-    let port = free_console_port();
-    let serial = format!("emulator-{port}");
-    let mut child = Command::new(tools.emulator())
-        .args([
-            "-avd",
-            &clone_name,
-            "-no-window",
-            "-no-audio",
-            "-no-boot-anim",
-            "-no-snapshot",
-        ])
-        .args(["-gpu", gpu(), "-port", &port.to_string()])
-        .env("ANDROID_AVD_HOME", avds.home())
-        .env("ANDROID_SDK_ROOT", &sdk.root)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let adb = |args: &[&str]| {
-        Command::new(tools.adb())
-            .arg("-s")
-            .arg(&serial)
-            .args(args)
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default()
-    };
-    let start = Instant::now();
-    let mut booted = false;
-    while start.elapsed() < Duration::from_secs(300) {
-        if adb(&["shell", "getprop", "sys.boot_completed"]) == "1" {
-            booted = true;
-            break;
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            panic!("emulator exited early: {status}");
-        }
-        std::thread::sleep(Duration::from_secs(2));
-    }
-    let model = adb(&["shell", "getprop", "ro.product.cpu.abi"]);
-    adb(&["emu", "kill"]);
+    let mut emu = Emu::launch(&avds, &sdk, &tools, &clone_name, &["-no-snapshot"]);
+    let boot = emu.wait_booted(Duration::from_secs(300));
+    let model = emu.adb(&["shell", "getprop", "ro.product.cpu.abi"]);
+    emu.adb(&["emu", "kill"]);
     let deadline = Instant::now() + Duration::from_secs(30);
-    while child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
+    while emu.child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(500));
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(booted, "clone did not boot within 300 s");
+    drop(emu);
     assert_eq!(model, image.abi);
-    println!("clone booted in {:.1} s", start.elapsed().as_secs_f64());
+    println!("clone booted in {boot:.1} s");
 
     assert!(avds.disk_usage(&clone_name).unwrap() > 0);
     avds.delete(&src).unwrap();

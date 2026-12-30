@@ -310,7 +310,6 @@ export component SettingsWindow inherits Window {
     callback quick-boot-changed(bool);
     callback hibernate-changed(int);
     callback record-audio-changed(bool);
-    callback change-sdk();
     callback show-sdk();
     callback clear-cache();
     callback add-to-claude();
@@ -543,17 +542,10 @@ export component SettingsWindow inherits Window {
             row-height: 68px;
             TextField {
                 y: 0px;
-                width: parent.cw - 94px;
-                x: Theme.rtl ? 94px : 0px;
+                width: parent.cw;
                 text: root.sdk-path;
                 mono: true;
                 enabled: false;
-            }
-            Button {
-                y: 0px;
-                x: Theme.rtl ? 0px : parent.cw - self.width;
-                text: @tr("Change…");
-                clicked => { root.change-sdk(); }
             }
             Pill {
                 x: Theme.rtl ? parent.cw - self.width : 0px;

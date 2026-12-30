@@ -3,12 +3,14 @@
 
 use std::rc::Rc;
 
-use jidr_core::{HardwareProfile, Support, SystemImage};
+use jidr_core::{HardwareProfile, Job, Support, SystemImage};
 use serde_json::{Value, json};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::i18n::{tr, trn};
+use crate::launcher::models;
+use crate::launcher::{after_create, run_after_create};
 use crate::licenses::{self, PendingLicense};
 use crate::model;
 use crate::{DetectRow, JobTone, JobVm, PlanRow, RootChoice, SetupWindow, Theme};
@@ -107,10 +109,6 @@ pub fn plan(needs_emulator: bool, image: Option<&SystemImage>) -> (Vec<PlanRow>,
     (rows, total)
 }
 
-fn models<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
-    ModelRc::new(VecModel::from(v))
-}
-
 /// Opens the setup window and drives it.
 pub fn open(ctx: &Rc<Ctx>) {
     let Ok(win) = SetupWindow::new() else { return };
@@ -185,23 +183,14 @@ pub fn open(ctx: &Rc<Ctx>) {
         }
     });
     let w = weak.clone();
-    win.on_decline(move || {
+    let hide = move || {
         if let Some(win) = w.upgrade() {
             let _ = win.hide();
         }
-    });
-    let w = weak.clone();
-    win.on_quit(move || {
-        if let Some(win) = w.upgrade() {
-            let _ = win.hide();
-        }
-    });
-    let w = weak.clone();
-    win.on_run_in_background(move || {
-        if let Some(win) = w.upgrade() {
-            let _ = win.hide();
-        }
-    });
+    };
+    win.on_decline(hide.clone());
+    win.on_quit(hide.clone());
+    win.on_run_in_background(hide);
 
     let c = ctx.clone();
     let st = state.clone();
@@ -234,7 +223,7 @@ pub fn open(ctx: &Rc<Ctx>) {
             Err(e) => win.set_error(e.into()),
             Ok(params) => {
                 win.set_error("".into());
-                let start = form.start_after;
+                let next = after_create(form.root, form.start_after);
                 let w2 = w.clone();
                 let bridge = c.bridges.local().clone();
                 let app = c.app.as_weak();
@@ -242,10 +231,8 @@ pub fn open(ctx: &Rc<Ctx>) {
                     .local()
                     .call("device.create", params, move |r| match r {
                         Ok(dev) => {
-                            if start && let Some(id) = dev.get("id").cloned() {
-                                bridge.run("device.start", json!({ "device": id }), |_| {}, |_| {});
-                            }
                             crate::app::toast(&app, tr!("Created your first device"));
+                            run_after_create(next, &dev, &bridge, &app);
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = w2.upgrade() {
                                     let _ = win.hide();
@@ -262,6 +249,16 @@ pub fn open(ctx: &Rc<Ctx>) {
                     });
             }
         }
+    });
+
+    let c = ctx.clone();
+    let st = state.clone();
+    let w = weak.clone();
+    win.on_more_options(move || {
+        let Some(win) = w.upgrade() else { return };
+        let image = lock(&st).image.as_ref().map(|i| i.image.package());
+        crate::launcher::new_device_with(&c, win.get_form(), image);
+        let _ = win.hide();
     });
 
     let _ = win.show();
@@ -321,9 +318,6 @@ fn load_licenses(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
 
 /// Shows `lics` on the license step; the user must read them to the end again.
 fn show_licenses(win: &SetupWindow, st: &St, lics: Vec<PendingLicense>) {
-    if lics.is_empty() {
-        return;
-    }
     win.set_license_title(licenses::title(&lics).into());
     win.set_license_text(licenses::text(&lics).into());
     win.set_license_read(false);
@@ -383,10 +377,12 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
         let (wp, wd) = (weak.clone(), weak.clone());
         let (tp, td) = (title.clone(), title.clone());
         let started = std::time::Instant::now();
+        let st3 = st2.clone();
         b.run(
             method,
             params,
             move |job| {
+                note_job(&st3, job);
                 let p = job.progress.unwrap_or(0.0);
                 let eta = eta_text(started.elapsed().as_secs_f32(), p);
                 let tp = tp.clone();
@@ -400,7 +396,10 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
             move |r| {
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(win) = wd.upgrade() else { return };
+                    lock(&st2).job = None;
                     match r {
+                        // Cancel: back to what would be downloaded.
+                        Err(e) if jidr_core::cancel::is_cancelled(&e) => win.set_step(1),
                         Ok(_) => {
                             set_download(&win, &td, JobTone::Done, 1.0, size, &tr!("Done"));
                             win.set_downloads_done(true);
@@ -424,6 +423,11 @@ fn accept_and_download(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
             },
         );
     });
+}
+
+/// Remembers the download's job, which Cancel cancels.
+fn note_job(st: &St, job: &Job) {
+    lock(st).job = Some(job.id);
 }
 
 fn eta_text(elapsed: f32, progress: f32) -> String {
@@ -545,6 +549,33 @@ mod tests {
             installed_in: installed.then(|| "/sdk".into()),
             pristine_ramdisk_sha256: None,
         }
+    }
+
+    /// Regression: Setup only ever started the new device, so Full root
+    /// was never set up.
+    #[test]
+    fn full_root_from_setup_is_set_up() {
+        use crate::launcher::AfterCreate;
+        assert_eq!(after_create(RootChoice::Full, true), AfterCreate::FullRoot);
+        assert_eq!(after_create(RootChoice::Full, false), AfterCreate::FullRoot);
+        assert_eq!(after_create(RootChoice::Shell, true), AfterCreate::Start);
+        assert_eq!(after_create(RootChoice::None, false), AfterCreate::Nothing);
+    }
+
+    /// Regression: the job's id was never kept, so Cancel did nothing.
+    #[test]
+    fn the_download_job_is_kept_for_cancel() {
+        let st = St::default();
+        let job: Job = serde_json::from_value(json!({
+            "id": "4b0c1a2e-0000-0000-0000-000000000001",
+            "kind": "image.install",
+            "state": "running",
+            "message": "",
+            "created_at": "2026-10-13T11:00:00Z",
+        }))
+        .unwrap();
+        note_job(&st, &job);
+        assert_eq!(lock(&st).job, Some(job.id));
     }
 
     #[test]

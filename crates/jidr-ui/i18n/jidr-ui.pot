@@ -165,6 +165,10 @@ msgstr ""
 msgid "Saved {} as a base"
 msgstr ""
 
+#: src/launcher/mod.rs
+msgid "{}'s state was not saved; the next start is a cold boot"
+msgstr ""
+
 #: src/launcher/mod.rs src/phones.rs src/simulators.rs
 msgid "Saved {}"
 msgstr ""
@@ -899,6 +903,10 @@ msgstr ""
 
 #: src/root/mod.rs
 msgid "{} didn't finish booting after the reboot (waited {} s). Your data is intact and the original boot image is kept, so you can revert."
+msgstr ""
+
+#: src/root/mod.rs
+msgid "the device didn't start"
 msgstr ""
 
 #: src/root/mod.rs
@@ -2429,10 +2437,6 @@ msgstr ""
 msgid "Android SDK"
 msgstr ""
 
-#: ui/settings.slint ui/widgets/panels.slint
-msgid "Change…"
-msgstr ""
-
 #: ui/settings.slint
 msgid "Show in Finder"
 msgstr ""
@@ -3194,6 +3198,10 @@ msgid "Choose a file…"
 msgstr ""
 
 #: ui/widgets/panels.slint
+msgid "Change…"
+msgstr ""
+
+#: ui/widgets/panels.slint
 msgid "Play the route"
 msgstr ""
 
@@ -3259,10 +3267,6 @@ msgstr ""
 
 #: ui/wizard.slint
 msgid "Into {}"
-msgstr ""
-
-#: ui/wizard.slint
-msgid "Use an existing SDK…"
 msgstr ""
 
 #: ui/wizard.slint
