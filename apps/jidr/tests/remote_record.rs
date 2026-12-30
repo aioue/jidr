@@ -109,6 +109,10 @@ impl CommandProvider for FakeDevice {
             "gps.route" => {
                 let p: gps::RouteParams = parse_params(params)?;
                 let track = read(&p.path)?;
+                // Still reading a long track, until a stop has come too early.
+                while self.dir.join("route.slow").exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
                 ctx.report(None, "Playing");
                 let stop = self.dir.join("route.stop");
                 while !stop.exists() && !self.dir.join("route.done").exists() {
@@ -123,6 +127,10 @@ impl CommandProvider for FakeDevice {
             }
             "gps.route_stop" => {
                 let _: DeviceParams = parse_params(params)?;
+                // Too early: there is no route to stop yet.
+                if std::fs::remove_file(self.dir.join("route.slow")).is_ok() {
+                    return Ok(json!({ "stopped": false }));
+                }
                 std::fs::write(self.dir.join("route.stop"), b"").unwrap();
                 Ok(json!({ "stopped": true }))
             }
@@ -185,6 +193,7 @@ impl Drop for Rig {
         let _ = std::fs::write(self.path("rec.stop"), b"");
         let _ = std::fs::write(self.path("audio.done"), b"");
         let _ = std::fs::write(self.path("route.done"), b"");
+        let _ = std::fs::remove_file(self.path("route.slow"));
         if let Some(d) = self.server.take() {
             self.rt.block_on(d.stop());
         }
@@ -668,6 +677,24 @@ fn ctrl_c_in_jidr_shell_stops_the_route_too() {
     std::fs::write(&script, line).unwrap();
     let running = rig.spawn(&["shell", script.to_str().unwrap()]);
     running.says("gps.route Playing");
+
+    running.interrupt();
+
+    let (code, stdout) = running.end();
+    assert_eq!(code, Some(0), "{stdout}");
+    assert_eq!(stdout.trim(), "The route stopped at 4.1 of 10.8 km.");
+}
+
+/// A Ctrl-C right after the start comes before the route can be stopped: it
+/// is stopped as soon as it can be.
+#[test]
+fn ctrl_c_stops_a_route_that_is_still_being_read() {
+    let rig = rig();
+    let kml = rig.path("run.kml");
+    std::fs::write(&kml, "<kml/>").unwrap();
+    std::fs::write(rig.path("route.slow"), b"").unwrap();
+    let running = rig.spawn(&["gps", "route", "Pixel", kml.to_str().unwrap(), "--loop"]);
+    running.says("Playing the route on Pixel");
 
     running.interrupt();
 

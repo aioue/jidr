@@ -511,7 +511,7 @@ async fn until_ctrl_c(
     let (started, stop_now) = match start_until_ctrl_c(start, ctrl_c.as_mut()).await {
         Ok(v) => v,
         Err(e) => {
-            prepared.discard(c).await;
+            after_ctrl_c(prepared.discard(c)).await;
             return Err(missing_provider(run.method, e));
         }
     };
@@ -532,7 +532,7 @@ async fn until_ctrl_c(
         // still be running.
         Err(e) if !c.is_connected() => Err(left_on_host(e, run.what, &prepared.server_outputs())),
         Err(e) => {
-            prepared.discard(c).await;
+            after_ctrl_c(prepared.discard(c)).await;
             Err(e)
         }
     }
@@ -566,12 +566,17 @@ async fn start_until_ctrl_c(
     }
 }
 
+/// Between two stops of a job that isn't stoppable yet.
+const STOP_AGAIN_AFTER: Duration = Duration::from_millis(200);
+
 /// Calls `stop` for `device` after a Ctrl-C, then follows the job it ends.
 ///
 /// A terminal's Ctrl-C also ends `ssh` (it is in this process group), so on a
 /// remote host `stop` usually meets a lost connection. It is sent again once
 /// the connection is back, unless the job has ended by then: another client
-/// may be using the device. A second Ctrl-C during that wait gives up.
+/// may be using the device. So is a stop that finds nothing to stop while the
+/// job is there: the job has started, but not got as far as to be stoppable.
+/// A second Ctrl-C during either wait gives up.
 async fn stop_and_follow(
     c: &Client,
     out: Out,
@@ -581,7 +586,21 @@ async fn stop_and_follow(
 ) -> JidrResult<Value> {
     let mut lost = false;
     loop {
-        match c.call(stop, json!({ "device": device })).await {
+        let answer = c.call(stop, json!({ "device": device })).await;
+        let nothing_to_stop = match &answer {
+            Ok(v) => v["stopped"] == false || v["disconnected"] == false,
+            Err(e) => e.code == ErrorCode::NotFound,
+        };
+        if nothing_to_stop
+            && let Ok(running) = c.call("jobs.list", json!({})).await
+            && lists_job(&running, &started["job"])
+        {
+            tokio::select! {
+                () = tokio::time::sleep(STOP_AGAIN_AFTER) => continue,
+                _ = tokio::signal::ctrl_c() => return Err(jidr_core::cancel::cancelled()),
+            }
+        }
+        match answer {
             Ok(_) => break,
             Err(e) if jidr_client::is_lost(&e) => {
                 if !lost {
