@@ -607,7 +607,17 @@ async fn stream_log(
     let follow = json!({ "device": device });
     let mut batch = Vec::new();
     let mut tick = tokio::time::interval(Duration::from_millis(150));
-    let mut health = tokio::time::interval(LOG_HEALTH);
+    // On its own, so waiting for the answer doesn't hold up the log's lines.
+    let gone = async {
+        let mut every = tokio::time::interval(LOG_HEALTH);
+        loop {
+            every.tick().await;
+            if client.call("daemon.status", json!({})).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::pin!(gone);
     // When to ask for the log; `None` while it is followed.
     let mut due = Some(tokio::time::Instant::now());
     loop {
@@ -632,11 +642,7 @@ async fn stream_log(
                 }
                 due = Some(tokio::time::Instant::now());
             }
-            _ = health.tick(), if !remote => {
-                if client.call("daemon.status", json!({})).await.is_err() {
-                    return;
-                }
-            }
+            () = &mut gone, if !remote => return,
             ev = events.recv() => match ev {
                 Ok(ev) if ev.topic == "logcat" => {
                     if let Some(l) = ev.data.get("line").and_then(|l| l.as_str()).and_then(logcat::parse) {
