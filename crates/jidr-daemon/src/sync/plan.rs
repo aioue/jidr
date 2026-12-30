@@ -292,8 +292,9 @@ pub fn scripts(commands: &[String], limit: usize) -> Vec<String> {
 
 /// The device commands that prepare `ops`: removals, a file where a folder
 /// was (and the reverse), and the folders pushes land in. `mkdirs` are the
-/// folders of the `PushDir` scans.
-pub fn prepare(remote: &str, ops: &[Op], mkdirs: &[PathBuf]) -> Vec<String> {
+/// folders of the `PushDir` scans. `limit` is [`pack`]'s: 0 gives each path a
+/// command of its own.
+pub fn prepare(remote: &str, ops: &[Op], mkdirs: &[PathBuf], limit: usize) -> Vec<String> {
     let mut commands = Vec::new();
     let removes: Vec<String> = ops
         .iter()
@@ -302,7 +303,7 @@ pub fn prepare(remote: &str, ops: &[Op], mkdirs: &[PathBuf]) -> Vec<String> {
             _ => None,
         })
         .collect();
-    commands.extend(pack("rm -rf", &removes, SCRIPT_LIMIT / 2));
+    commands.extend(pack("rm -rf", &removes, limit));
     let mut dirs = BTreeSet::new();
     for o in ops {
         match o {
@@ -320,8 +321,56 @@ pub fn prepare(remote: &str, ops: &[Op], mkdirs: &[PathBuf]) -> Vec<String> {
     }
     dirs.extend(mkdirs.iter().map(|d| remote_path(remote, d)));
     let dirs: Vec<String> = dirs.into_iter().collect();
-    commands.extend(pack("mkdir -p", &dirs, SCRIPT_LIMIT / 2));
+    commands.extend(pack("mkdir -p", &dirs, limit));
     commands
+}
+
+/// What must hold on the device before the pushes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
+    /// Deleted.
+    Gone(PathBuf),
+    /// Not a folder: a file is pushed there, and would land inside it.
+    NoFolder(PathBuf),
+    /// A folder: files are pushed into it.
+    Folder(PathBuf),
+}
+
+/// What [`prepare`] is to bring about for `ops`, `mkdirs` and `batches`.
+pub fn needs(ops: &[Op], mkdirs: &[PathBuf], batches: &[Batch]) -> Vec<Need> {
+    let dirs: BTreeSet<&PathBuf> = mkdirs
+        .iter()
+        .chain(batches.iter().map(|b| &b.dir))
+        .collect();
+    // Shared storage ignores case: after `Web` became `web`, `Web` is still
+    // there, and removing it again would delete the new folder.
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    let made: Vec<PathBuf> = dirs.iter().map(|d| lower(d)).collect();
+    let ops = ops.iter().filter_map(|o| match o {
+        Op::Remove(r) => {
+            let gone = lower(r);
+            let renamed = made.iter().any(|d| d.starts_with(&gone));
+            (!renamed).then(|| Need::Gone(r.clone()))
+        }
+        Op::PushFile(r) => Some(Need::NoFolder(r.clone())),
+        Op::PushDir(_) => None,
+    });
+    ops.chain(dirs.iter().map(|d| Need::Folder((*d).clone())))
+        .collect()
+}
+
+/// Device commands that print the index of each of `needs` that doesn't hold.
+pub fn checks(remote: &str, needs: &[Need]) -> Vec<String> {
+    let check = |(i, need): (usize, &Need)| {
+        let (test, path) = match need {
+            Need::Gone(p) => ("! -e", p),
+            Need::NoFolder(p) => ("! -d", p),
+            Need::Folder(p) => ("-d", p),
+        };
+        let q = jidr_adb::shell_quote(&remote_path(remote, path));
+        format!("[ {test} {q} ] || echo {i}")
+    };
+    needs.iter().enumerate().map(check).collect()
 }
 
 /// The batches that push `ops`' files, grouped by device folder.
@@ -555,7 +604,7 @@ mod tests {
             Op::PushFile(p("d/f.txt")),
             Op::PushDir(p("e")),
         ];
-        let cmds = prepare("/sdcard/s", &ops, &[p("e"), p("e/sub")]);
+        let cmds = prepare("/sdcard/s", &ops, &[p("e"), p("e/sub")], 2000);
         assert_eq!(
             cmds,
             vec![
@@ -582,5 +631,59 @@ mod tests {
         assert_eq!(b[0].sources, vec![p("/h/a.txt"), p("/h/c.txt")]);
         assert_eq!(b[0].files, 2);
         assert_eq!(b[1].dir, p("d"));
+    }
+
+    /// The scripts in a real shell: a file where a folder's parent should be
+    /// makes one `mkdir` fail, and only that folder is reported.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_prepare_names_what_is_not_ready() {
+        let device = tree(&["blocked", "old/x", "was_dir/x", "was_file"]);
+        let remote = device.path().to_str().unwrap();
+        let ops = [
+            Op::Remove(p("old")),
+            Op::PushFile(p("was_dir")),
+            Op::PushDir(p("was_file")),
+        ];
+        let mkdirs = [p("blocked/sub"), p("was_file"), p("new/it's")];
+        let sh = |commands: &[String]| {
+            let script = scripts(commands, SCRIPT_LIMIT).concat();
+            let out = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            let said = String::from_utf8(out.stdout).unwrap();
+            (out.status.success(), said)
+        };
+        assert!(!sh(&prepare(remote, &ops, &mkdirs, SCRIPT_LIMIT)).0);
+        let alone: Vec<String> = prepare(remote, &ops, &mkdirs, 0)
+            .iter()
+            .map(|c| format!("{c} 2>&1 || :"))
+            .collect();
+        let (ok, why) = sh(&alone);
+        // Not every `mkdir` names the path.
+        assert!(ok && why.contains("mkdir"), "{why}");
+        let needs = needs(&ops, &mkdirs, &[]);
+        let (ok, unmet) = sh(&checks(remote, &needs));
+        assert!(ok);
+        let unmet: Vec<&Need> = unmet
+            .lines()
+            .map(|l| &needs[l.parse::<usize>().unwrap()])
+            .collect();
+        assert_eq!(unmet, [&Need::Folder(p("blocked/sub"))]);
+        assert!(device.path().join("new/it's").is_dir());
+    }
+
+    #[test]
+    fn a_folder_renamed_only_in_case_is_not_removed_again() {
+        let ops = [
+            Op::Remove(p("Web")),
+            Op::Remove(p("old")),
+            Op::PushDir(p("web")),
+        ];
+        assert_eq!(
+            needs(&ops, &[p("web/sub")], &[]),
+            [Need::Gone(p("old")), Need::Folder(p("web/sub"))]
+        );
     }
 }

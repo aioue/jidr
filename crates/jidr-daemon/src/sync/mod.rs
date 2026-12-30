@@ -49,7 +49,7 @@ use crate::core_provider::json;
 use crate::state::{State, lock};
 use jidr_core::sync::{DEFAULT_MAX_FILES, Debouncer, Ignore, device_folder};
 use jidr_core::watch::FolderWatcher;
-use plan::{Batch, Mirror, Op};
+use plan::{Batch, Mirror, Need, Op};
 
 /// adb pushes of one batch and the shell scripts.
 const ADB_TIMEOUT: Duration = Duration::from_secs(600);
@@ -903,6 +903,80 @@ impl Failed {
     }
 }
 
+/// `changed` when none of it was sent. A file counts as one that must
+/// overwrite: a later copy of its folder could skip it as old.
+fn unsent(root: &Path, changed: &BTreeSet<PathBuf>, overwrite: &BTreeSet<PathBuf>) -> Failed {
+    let files = changed
+        .iter()
+        .filter(|p| plan::probe(root, p) == plan::Now::File);
+    Failed {
+        paths: changed.clone(),
+        overwrite: files.chain(overwrite).cloned().collect(),
+        untried: BTreeSet::new(),
+    }
+}
+
+/// Takes what is `unmet` out of `batches`: nothing is pushed into a folder
+/// that isn't there, nor a file where a folder is. Returns what to send again.
+fn hold_back(root: &Path, unmet: &[Need], ops: &[Op], batches: &mut Vec<Batch>) -> Failed {
+    let mut failed = Failed::default();
+    let changed_files: HashSet<&Path> = ops
+        .iter()
+        .filter_map(|o| match o {
+            Op::PushFile(r) => Some(r.as_path()),
+            _ => None,
+        })
+        .collect();
+    for need in unmet {
+        match need {
+            Need::Gone(p) => {
+                failed.paths.insert(p.clone());
+            }
+            Need::NoFolder(p) => {
+                let source = root.join(p);
+                for b in batches.iter_mut() {
+                    if b.sources.contains(&source) {
+                        b.sources.retain(|s| *s != source);
+                        b.files = b.files.saturating_sub(1);
+                    }
+                }
+                failed.paths.insert(p.clone());
+                failed.overwrite.insert(p.clone());
+            }
+            Need::Folder(dir) => {
+                let (held, rest) = std::mem::take(batches)
+                    .into_iter()
+                    .partition::<Vec<_>, _>(|b| b.dir == *dir);
+                *batches = rest;
+                // Changed files go again by themselves, the rest with its folder.
+                let mut whole = held.is_empty();
+                for b in held {
+                    let files: Vec<PathBuf> = b
+                        .sources
+                        .iter()
+                        .filter_map(|s| s.strip_prefix(root).ok())
+                        .filter(|r| changed_files.contains(r))
+                        .map(Path::to_path_buf)
+                        .collect();
+                    if files.is_empty() {
+                        whole = true;
+                        if !b.newer_only {
+                            failed.overwrite.insert(dir.clone());
+                        }
+                    }
+                    failed.paths.extend(files.iter().cloned());
+                    failed.overwrite.extend(files);
+                }
+                if whole {
+                    failed.paths.insert(dir.clone());
+                }
+            }
+        }
+    }
+    batches.retain(|b| !b.sources.is_empty());
+    failed
+}
+
 /// What one copy did.
 #[derive(Debug, Default)]
 struct Sent {
@@ -1104,17 +1178,23 @@ impl Run {
                 batches.extend(m.batches.into_iter().map(|b| Batch { newer_only, ..b }));
             }
         }
-        let prepare = plan::prepare(&self.remote, &ops, &mkdirs);
-        let mut sent = self
-            .run_batches(
-                &prepare,
-                &batches,
-                Phase::Change,
-                changed,
-                overwrite,
-                removed,
-            )
-            .await;
+        let mut sent = match self.prepare(&ops, &mkdirs, &mut batches).await {
+            Ok(prepared) => {
+                let kept = prepared.failed.paths.iter();
+                let kept = kept.filter(|p| ops.contains(&Op::Remove((*p).clone())));
+                let removed = removed - kept.count() as u64;
+                let sent = Sent {
+                    removed,
+                    ..prepared
+                };
+                self.run_batches(&batches, Phase::Change, sent).await
+            }
+            Err(error) => Sent {
+                failed: unsent(&self.root, changed, overwrite),
+                error: Some(error),
+                ..Default::default()
+            },
+        };
         sent.failed.extend(unscanned);
         sent.error = sent.error.or(scan_error);
         Some(sent)
@@ -1122,60 +1202,88 @@ impl Run {
 
     /// The first copy.
     async fn mirror(&self, m: &Mirror) -> Sent {
-        let dirs: Vec<String> = m
-            .mkdirs
-            .iter()
-            .map(|d| plan::remote_path(&self.remote, d))
-            .collect();
-        let commands = plan::pack("mkdir -p", &dirs, plan::SCRIPT_LIMIT / 2);
-        // The empty path: the whole folder, over whatever the device has.
-        let all = BTreeSet::from([PathBuf::new()]);
-        self.run_batches(&commands, &m.batches, Phase::Mirror, &all, &all, 0)
-            .await
-    }
-
-    /// Runs the shell commands, then the pushes, reporting progress. A push
-    /// that fails doesn't stop the others, unless [`GIVE_UP_AFTER`] in a row
-    /// do or adb can't reach the device. `changed` and `overwrite` are what
-    /// to send again if the device couldn't be prepared, `removed` what the
-    /// commands delete.
-    async fn run_batches(
-        &self,
-        commands: &[String],
-        batches: &[Batch],
-        phase: Phase,
-        changed: &BTreeSet<PathBuf>,
-        overwrite: &BTreeSet<PathBuf>,
-        removed: u64,
-    ) -> Sent {
-        let mut sent = Sent {
-            removed,
-            ..Default::default()
-        };
-        let mut unprepared = false;
-        for script in plan::scripts(commands, plan::SCRIPT_LIMIT) {
-            match self.adb.shell_status(&script).await {
-                Ok((0, _)) => {}
-                Ok((_, out)) => {
-                    unprepared = true;
-                    sent.error.get_or_insert_with(|| {
-                        format!(
-                            "preparing {} on the device failed: {}",
-                            self.remote,
-                            out.trim()
-                        )
-                    });
-                }
-                // adb itself can't reach the device: no push would either.
-                Err(e) => {
-                    sent.removed = 0;
-                    sent.failed.paths = changed.clone();
-                    sent.failed.overwrite = overwrite.clone();
-                    sent.error = Some(e.message);
-                    return sent;
+        let mut batches = m.batches.clone();
+        match self.prepare(&[], &m.mkdirs, &mut batches).await {
+            Ok(sent) => self.run_batches(&batches, Phase::Mirror, sent).await,
+            Err(error) => {
+                // The empty path: the whole folder, over whatever the device has.
+                let all = BTreeSet::from([PathBuf::new()]);
+                Sent {
+                    failed: unsent(&self.root, &all, &all),
+                    error: Some(error),
+                    ..Default::default()
                 }
             }
         }
+    }
+
+    /// Readies the device for `batches`: removes what `ops` say and makes the
+    /// folders. When that fails, each command runs by itself and what still
+    /// isn't as it should be is taken out of `batches`, as [`Sent::failed`]:
+    /// a path the device never takes holds up nothing else. `Err` when the
+    /// device can't even tell; then nothing must be pushed.
+    async fn prepare(
+        &self,
+        ops: &[Op],
+        mkdirs: &[PathBuf],
+        batches: &mut Vec<Batch>,
+    ) -> Result<Sent, String> {
+        let limit = plan::SCRIPT_LIMIT / 2;
+        let commands = plan::prepare(&self.remote, ops, mkdirs, limit);
+        if self.run_scripts(&commands).await?.is_ok() {
+            return Ok(Sent::default());
+        }
+        // `rm` and `mkdir` say why on stderr, which isn't in the answer.
+        let alone: Vec<String> = plan::prepare(&self.remote, ops, mkdirs, 0)
+            .iter()
+            .map(|c| format!("{c} 2>&1 || :"))
+            .collect();
+        let why = self.run_scripts(&alone).await??;
+        let needs = plan::needs(ops, mkdirs, batches);
+        let checks = plan::checks(&self.remote, &needs);
+        let unmet: Vec<Need> = self
+            .run_scripts(&checks)
+            .await??
+            .lines()
+            .filter_map(|l| needs.get(l.trim().parse::<usize>().ok()?).cloned())
+            .collect();
+        if unmet.is_empty() {
+            return Ok(Sent::default());
+        }
+        let why = why.lines().find(|l| !l.trim().is_empty());
+        Ok(Sent {
+            failed: hold_back(&self.root, &unmet, ops, batches),
+            error: Some(self.unprepared(why.unwrap_or_default())),
+            ..Default::default()
+        })
+    }
+
+    /// What the device printed for `commands`, or the error of the script that
+    /// failed; the outer `Err` when adb can't reach the device.
+    async fn run_scripts(&self, commands: &[String]) -> Result<Result<String, String>, String> {
+        let mut said = String::new();
+        for script in plan::scripts(commands, plan::SCRIPT_LIMIT) {
+            match self.adb.shell_status(&script).await {
+                Ok((0, out)) => said.push_str(&out),
+                Ok((_, out)) => return Ok(Err(self.unprepared(&out))),
+                Err(e) => return Err(e.message),
+            }
+        }
+        Ok(Ok(said))
+    }
+
+    fn unprepared(&self, why: &str) -> String {
+        let why = match why.trim() {
+            "" => "adb gave no reason",
+            why => why,
+        };
+        format!("preparing {} on the device failed: {why}", self.remote)
+    }
+
+    /// Runs the pushes, reporting progress, and adds what they did to `sent`.
+    /// A push that fails doesn't stop the others, unless [`GIVE_UP_AFTER`] in
+    /// a row do or adb can't reach the device.
+    async fn run_batches(&self, batches: &[Batch], phase: Phase, mut sent: Sent) -> Sent {
         let total: u64 = batches.iter().map(|b| b.files).sum();
         let mut done = 0;
         let mut in_a_row = 0;
@@ -1254,12 +1362,6 @@ impl Run {
             );
         }
         sent.pushed = done;
-        if unprepared {
-            // Which command failed isn't known, so the whole batch goes again.
-            sent.removed = 0;
-            sent.failed.paths.extend(changed.iter().cloned());
-            sent.failed.overwrite.extend(overwrite.iter().cloned());
-        }
         sent
     }
 
@@ -1335,6 +1437,61 @@ mod tests {
         assert_eq!(failed.next(), set(&["e/old.js"]));
         failed.update(&set(&["d", "e/old.js"]), Failed::default());
         assert!(failed.next().is_empty() && failed.overwrite.is_empty());
+    }
+
+    #[test]
+    fn only_what_is_not_ready_is_held_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let set = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
+        let batch = |dir: &str, files: &[&str], newer_only| Batch {
+            dir: dir.into(),
+            sources: files.iter().map(|f| root.join(f)).collect(),
+            files: files.len() as u64,
+            newer_only,
+        };
+        let ops = [
+            Op::Remove("old".into()),
+            Op::PushFile("a".into()),
+            Op::PushFile("b".into()),
+            Op::PushFile("bad/c".into()),
+            Op::PushDir("d".into()),
+            Op::PushDir("e".into()),
+        ];
+        let mut batches = vec![
+            batch("", &["a", "b"], false),
+            batch("bad", &["bad/c"], false),
+            batch("d", &["d/1", "d/2"], true),
+            batch("e", &["e/1"], false),
+            batch("e/ok", &["e/ok/1"], false),
+        ];
+        let unmet = [
+            Need::Gone("old".into()),
+            Need::NoFolder("a".into()),
+            Need::Folder("bad".into()),
+            Need::Folder("d".into()),
+            Need::Folder("e".into()),
+        ];
+        let failed = hold_back(root, &unmet, &ops, &mut batches);
+        assert_eq!(
+            batches,
+            [batch("", &["b"], false), batch("e/ok", &["e/ok/1"], false)]
+        );
+        assert_eq!(failed.paths, set(&["old", "a", "bad/c", "d", "e"]));
+        assert_eq!(failed.overwrite, set(&["a", "bad/c", "e"]));
+        assert!(failed.untried.is_empty());
+    }
+
+    #[test]
+    fn unsent_files_must_overwrite_later() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("d/sub")).unwrap();
+        std::fs::write(tmp.path().join("d/f"), "1").unwrap();
+        let set = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
+        let changed = set(&["d/f", "d/gone", "d/sub"]);
+        let failed = unsent(tmp.path(), &changed, &set(&["d/sub/x"]));
+        assert_eq!(failed.paths, changed);
+        assert_eq!(failed.overwrite, set(&["d/f", "d/sub/x"]));
     }
 
     #[test]
