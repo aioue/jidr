@@ -43,6 +43,7 @@ struct FakeState {
     footprints: HashMap<String, u64>,
     /// Snapshots saved: (AVD, name).
     saves: Vec<(String, String)>,
+    loads: Vec<(String, String)>,
     /// `save_snapshot` writes an empty `ram.bin` (a failed save).
     empty_saves: bool,
     /// `stop` kills the instance, leaving a half-written `default_boot` in
@@ -153,6 +154,11 @@ impl FakeBackend {
     /// Every `save_snapshot` so far: (AVD, snapshot name).
     pub fn saves(&self) -> Vec<(String, String)> {
         self.lock().saves.clone()
+    }
+
+    /// `(avd, snapshot)` of every restore, in order.
+    pub fn loads(&self) -> Vec<(String, String)> {
+        self.lock().loads.clone()
     }
 
     /// AVDs stopped with `stop_without_save`.
@@ -387,6 +393,15 @@ impl Backend for FakeBackend {
             .and_then(|()| std::fs::write(dir.join("snapshot.pb"), b"pb"))
             .and_then(|()| std::fs::write(dir.join("ram.bin"), ram))
             .map_err(|e| JidrError::unexpected(format!("fake snapshot: {e}")))
+    }
+
+    async fn load_snapshot(&self, instance: &InstanceInfo, name: &str) -> JidrResult<()> {
+        let mut s = self.lock();
+        if !s.running.contains_key(&instance.pid) {
+            return Err(JidrError::not_found("not running"));
+        }
+        s.loads.push((instance.avd.clone(), name.to_string()));
+        Ok(())
     }
 
     async fn stop_without_save(&self, instance: &InstanceInfo) -> JidrResult<()> {

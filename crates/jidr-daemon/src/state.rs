@@ -657,6 +657,13 @@ impl DaemonContext for State {
         self.backend.save_snapshot(&info, id, &dir).await
     }
 
+    async fn load_snapshot(&self, device: Uuid, id: &str) -> JidrResult<()> {
+        let info = self
+            .instance(device)
+            .ok_or_else(|| JidrError::not_found("device is not running; start it first"))?;
+        self.backend.load_snapshot(&info, id).await
+    }
+
     async fn connect_info(&self, device: Uuid) -> JidrResult<ConnectInfo> {
         let info = self
             .instance(device)

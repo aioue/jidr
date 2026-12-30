@@ -326,17 +326,7 @@ pub async fn call(ctx: &CallCtx, method: &str, params: Value) -> JidrResult<Valu
             }
             let t = target(ctx, &p.device).await?;
             ctx.report(None, "Restoring");
-            let r = t
-                .snapshots()
-                .await?
-                .load_snapshot(pb::SnapshotPackage {
-                    snapshot_id: id,
-                    ..Default::default()
-                })
-                .await
-                .map_err(grpc_err("LoadSnapshot"))?
-                .into_inner();
-            failed("restoring the snapshot", &r)?;
+            ctx.daemon.load_snapshot(t.device.id, &id).await?;
             // The guest's adbd connection is stale after a restore: "restored"
             // means usable from the CLI, MCP and GUI.
             crate::device::wait_for_adb(

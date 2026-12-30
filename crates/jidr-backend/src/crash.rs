@@ -62,9 +62,9 @@ impl AospBackend {
         }
     }
 
-    /// A heartbeat missed while a snapshot is being saved doesn't count: the
-    /// emulator may not answer until the guest's RAM is written, and ending
-    /// it then would lose the save.
+    /// A heartbeat missed while a snapshot is being saved or restored doesn't
+    /// count: the emulator may not answer until the guest's RAM is written or
+    /// read, and ending it then would lose the save.
     async fn watch(&self, info: &InstanceInfo, every: Duration) -> (CrashKind, Option<i32>) {
         let mut failures = 0;
         let mut controller = None;
@@ -83,7 +83,7 @@ impl AospBackend {
             };
             if ok {
                 failures = 0;
-            } else if self.is_saving(info.pid) {
+            } else if self.is_busy(info.pid) {
                 failures = 0;
                 controller = None;
             } else {
@@ -183,8 +183,8 @@ mod tests {
         let every = Duration::from_millis(50);
         let mut watch = std::pin::pin!(backend.watch(&info, every));
 
-        let save = backend.saving(info.pid);
-        let other = backend.saving(info.pid);
+        let save = backend.busy(info.pid);
+        let other = backend.busy(info.pid);
         drop(other);
         let early = timeout(Duration::from_secs(2), &mut watch).await;
         assert!(early.is_err(), "reported during the save: {early:?}");

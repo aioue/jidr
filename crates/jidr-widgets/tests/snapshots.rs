@@ -1,4 +1,4 @@
-//! `snapshot.save` offline, with the fake backend. A real save is
+//! `snapshot.save` and `load` offline, with the fake backend. Real ones are in
 //! `snapshot_emulator.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -6,14 +6,23 @@ use jidr_client::Client;
 use jidr_daemon::testing::TestDaemon;
 use serde_json::json;
 
-/// The save goes through the backend, which bounds it and keeps the crash
-/// watcher from taking an emulator busy saving for a hung one.
+/// They go through the backend, which bounds them and keeps the crash watcher
+/// from taking an emulator busy with one for a hung one.
 #[tokio::test]
-async fn a_save_goes_through_the_backend() {
+async fn saves_and_restores_go_through_the_backend() {
     let tmp = tempfile::tempdir().unwrap();
     let d = TestDaemon::start_with_providers(tmp.path(), vec![jidr_widgets::provider()])
         .await
         .unwrap();
+    // A restore waits until the guest answers.
+    jidr_testkit::set_rules(
+        &d.studio.join("platform-tools/adb"),
+        &json!([
+            { "args": ["shell", "echo ok"], "skip_serial": true, "stdout": "ok\n" },
+            { "stdout": "ok\n" }
+        ]),
+    )
+    .unwrap();
     let c = Client::connect(&d.paths.endpoint(), "test").await.unwrap();
     c.call("device.create", json!({ "name": "P", "image": "35" }))
         .await
@@ -37,5 +46,13 @@ async fn a_save_goes_through_the_backend() {
         .await
         .unwrap();
     assert_eq!(list["snapshots"][0]["name"], "Logged in", "{list}");
+    c.run(
+        "snapshot.load",
+        json!({ "device": "P", "name": "Logged in" }),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(d.backend.loads(), saves);
     d.stop().await;
 }

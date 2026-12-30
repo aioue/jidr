@@ -153,18 +153,24 @@ pub struct AospBackend {
     exits: Arc<Mutex<HashMap<u32, Spawned>>>,
     /// AVDs being launched right now (before the emulator holds its lock).
     launching: Arc<Mutex<HashSet<std::path::PathBuf>>>,
-    /// Snapshot saves in progress, by `InstanceInfo::pid`.
-    saving: Arc<Mutex<Vec<u32>>>,
+    /// Snapshots being saved or restored, by `InstanceInfo::pid`.
+    busy: Arc<Mutex<Vec<u32>>>,
 }
 
-/// A snapshot save in progress: until it is dropped, the crash watcher
-/// doesn't count missed heartbeats of the emulator.
-pub(crate) struct Saving {
+#[derive(Debug, Clone, Copy)]
+enum SnapshotCall {
+    Save,
+    Load,
+}
+
+/// A snapshot being saved or restored: until it is dropped, the crash
+/// watcher doesn't count missed heartbeats of the emulator.
+pub(crate) struct Busy {
     pid: u32,
     all: Arc<Mutex<Vec<u32>>>,
 }
 
-impl Drop for Saving {
+impl Drop for Busy {
     fn drop(&mut self) {
         let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(i) = all.iter().position(|p| *p == self.pid) {
@@ -188,20 +194,20 @@ impl AospBackend {
         self.spawned(pid).map(|s| s.exit)
     }
 
-    /// Marks a snapshot save of the emulator `pid` as in progress.
-    pub(crate) fn saving(&self, pid: u32) -> Saving {
-        self.saving
+    /// Marks the emulator `pid` as busy with a snapshot.
+    pub(crate) fn busy(&self, pid: u32) -> Busy {
+        self.busy
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(pid);
-        Saving {
+        Busy {
             pid,
-            all: self.saving.clone(),
+            all: self.busy.clone(),
         }
     }
 
-    pub(crate) fn is_saving(&self, pid: u32) -> bool {
-        self.saving
+    pub(crate) fn is_busy(&self, pid: u32) -> bool {
+        self.busy
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(&pid)
@@ -691,21 +697,65 @@ impl AospBackend {
     /// that doesn't answer isn't one that refuses: on a busy host it may be
     /// saving the quick-boot snapshot already, and a kill would cut that off.
     async fn shut_down(&self, instance: &InstanceInfo, answer: Duration, within: Duration) -> bool {
-        let refused = async {
-            let mut ask = pin!(set_vm_state(instance, RunState::Shutdown));
-            if timeout(answer, &mut ask).await == Ok(false) {
-                return;
-            }
-            // Accepted, or no answer yet. The request stays open, so that a
-            // slow emulator still gets it; how it ends says nothing more.
-            ask.await;
-            std::future::pending::<()>().await;
-        };
+        let ask = set_vm_state(instance, RunState::Shutdown);
         tokio::select! {
             biased;
             exited = self.wait_exit(instance, within) => exited,
-            () = refused => false,
+            () = refusal(ask, answer) => false,
         }
+    }
+
+    /// Saves or restores snapshot `name`, in bounded time. The crash watcher
+    /// leaves the emulator alone meanwhile.
+    async fn snapshot_call(
+        &self,
+        instance: &InstanceInfo,
+        call: SnapshotCall,
+        name: &str,
+    ) -> JidrResult<()> {
+        let (mut controller, mut snaps) = grpc::connect(instance).await?;
+        // This takes long enough that a frozen emulator would only be found
+        // out minutes later: ask it something quick first.
+        timeout(GRPC_CALL_TIMEOUT, controller.get_status(()))
+            .await
+            .map_err(|_| no_answer("getStatus"))?
+            .map_err(|s| grpc::status_error("getStatus", s))?;
+        // It may not answer heartbeats while it writes or reads guest RAM.
+        let busy = self.busy(instance.pid);
+        let package = jidr_proto::control::SnapshotPackage {
+            snapshot_id: name.to_string(),
+            ..Default::default()
+        };
+        let (method, doing) = match call {
+            SnapshotCall::Save => ("SaveSnapshot", "saving"),
+            SnapshotCall::Load => ("LoadSnapshot", "restoring"),
+        };
+        let answer = timeout(SNAPSHOT_TIMEOUT, async {
+            match call {
+                SnapshotCall::Save => snaps.save_snapshot(package).await,
+                SnapshotCall::Load => snaps.load_snapshot(package).await,
+            }
+        })
+        .await;
+        let Ok(answer) = answer else {
+            // It may still be at it: give it as long again before missed
+            // heartbeats count, since a kill now would lose the save.
+            tokio::spawn(async move {
+                sleep(SNAPSHOT_TIMEOUT).await;
+                drop(busy);
+            });
+            return Err(no_answer(method));
+        };
+        let r = answer
+            .map_err(|s| grpc::status_error(method, s))?
+            .into_inner();
+        if !r.success {
+            return Err(JidrError::sdk(format!(
+                "{doing} snapshot {name}: {}",
+                String::from_utf8_lossy(&r.err).trim()
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -774,33 +824,11 @@ impl Backend for AospBackend {
         name: &str,
         _avd_dir: &Path,
     ) -> JidrResult<()> {
-        let (mut controller, mut snaps) = grpc::connect(instance).await?;
-        // A save takes long enough that a frozen emulator would only be found
-        // out minutes later: ask it something quick first.
-        timeout(GRPC_CALL_TIMEOUT, controller.get_status(()))
-            .await
-            .map_err(|_| no_answer("getStatus"))?
-            .map_err(|s| grpc::status_error("getStatus", s))?;
-        // It may not answer heartbeats while it writes the guest's RAM.
-        let _saving = self.saving(instance.pid);
-        let r = timeout(
-            SNAPSHOT_TIMEOUT,
-            snaps.save_snapshot(jidr_proto::control::SnapshotPackage {
-                snapshot_id: name.to_string(),
-                ..Default::default()
-            }),
-        )
-        .await
-        .map_err(|_| no_answer("SaveSnapshot"))?
-        .map_err(|s| grpc::status_error("SaveSnapshot", s))?
-        .into_inner();
-        if !r.success {
-            return Err(JidrError::sdk(format!(
-                "saving snapshot {name}: {}",
-                String::from_utf8_lossy(&r.err).trim()
-            )));
-        }
-        Ok(())
+        self.snapshot_call(instance, SnapshotCall::Save, name).await
+    }
+
+    async fn load_snapshot(&self, instance: &InstanceInfo, name: &str) -> JidrResult<()> {
+        self.snapshot_call(instance, SnapshotCall::Load, name).await
     }
 
     async fn stop_without_save(&self, instance: &InstanceInfo) -> JidrResult<()> {
@@ -1001,6 +1029,22 @@ async fn set_vm_state(instance: &InstanceInfo, state: RunState) -> bool {
     })
     .await
     .is_ok()
+}
+
+/// Ends when `ask`, a request to shut down, is refused within `answer`; never
+/// when it is accepted or not answered by then. An unanswered request stays
+/// open, so that a slow emulator still gets it, but how it ends then says
+/// nothing: the connection also breaks when the emulator exits.
+async fn refusal(ask: impl Future<Output = bool>, answer: Duration) {
+    let mut ask = pin!(ask);
+    match timeout(answer, &mut ask).await {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(_) => {
+            ask.await;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 fn no_answer(what: &str) -> JidrError {
@@ -1378,6 +1422,24 @@ mod tests {
         };
         let (exited, killed) = tokio::join!(down, saved);
         assert!(exited && !killed, "exited: {exited}, killed: {killed}");
+    }
+
+    /// Only a prompt refusal ends the wait for the exit. An accepted request
+    /// must not be polled again: that panicked, and `device.stop` with it.
+    #[tokio::test]
+    async fn only_a_prompt_refusal_ends_the_wait_for_the_exit() {
+        let second = Duration::from_secs(1);
+        let within = |ask, answer| timeout(Duration::from_millis(300), refusal(ask, answer));
+        let ask = |after_ms, accepted| async move {
+            sleep(Duration::from_millis(after_ms)).await;
+            accepted
+        };
+        assert!(within(ask(0, false), second).await.is_ok());
+        assert!(within(ask(0, true), second).await.is_err());
+        // Late answers, either way.
+        let soon = Duration::from_millis(20);
+        assert!(within(ask(100, true), soon).await.is_err());
+        assert!(within(ask(100, false), soon).await.is_err());
     }
 
     /// One that can't be asked is killed without the wait.

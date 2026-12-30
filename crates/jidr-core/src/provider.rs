@@ -255,6 +255,10 @@ pub trait DaemonContext: Send + Sync {
     /// device doesn't count as hung meanwhile.
     async fn save_snapshot(&self, device: Uuid, id: &str) -> JidrResult<()>;
 
+    /// Restores snapshot `id` in the running device, which doesn't count as
+    /// hung meanwhile.
+    async fn load_snapshot(&self, device: Uuid, id: &str) -> JidrResult<()>;
+
     /// Applies `f` to the stored device and saves it.
     async fn update_device(&self, device: Uuid, f: DeviceUpdate) -> JidrResult<Device>;
 
