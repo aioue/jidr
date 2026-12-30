@@ -851,6 +851,10 @@ msgid "{} didn't finish booting after the reboot (waited {} s). Your data is int
 msgstr "لم يكتمل إقلاع ⁨{}⁩ بعد إعادة التشغيل (بعد انتظار ⁨{}⁩ ث). بياناتك سليمة وصورة الإقلاع الأصلية محفوظة، لذا يمكنك إزالة الجذر."
 
 #: src/root/mod.rs
+msgid "the device didn't start"
+msgstr "لم يبدأ تشغيل الجهاز"
+
+#: src/root/mod.rs
 msgid "Copied the root setup log"
 msgstr "نُسخ سجل إعداد الجذر"
 
@@ -861,6 +865,10 @@ msgstr "تحصل التطبيقات الآن على الجذر دون سؤال"
 #: src/root/mod.rs
 msgid "Apps ask before they get root"
 msgstr "تطلب التطبيقات الإذن قبل الحصول على الجذر"
+
+#: src/root/mod.rs
+msgid "The device stopped before root setup could begin."
+msgstr "توقّف الجهاز قبل أن يبدأ إعداد الجذر."
 
 #: src/root/mod.rs src/root/root.slint
 msgid "Root failed: {}"
@@ -2440,10 +2448,6 @@ msgstr "تلتقط تسجيلات الشاشة أيضًا ما يشغّله ال
 msgid "Android SDK"
 msgstr "Android SDK"
 
-#: ui/settings.slint ui/widgets/panels.slint
-msgid "Change…"
-msgstr "تغيير…"
-
 #: ui/settings.slint
 msgid "Show in Finder"
 msgstr "إظهار في Finder"
@@ -3213,6 +3217,10 @@ msgid "Choose a file…"
 msgstr "اختيار ملف…"
 
 #: ui/widgets/panels.slint
+msgid "Change…"
+msgstr "تغيير…"
+
+#: ui/widgets/panels.slint
 msgid "Play the route"
 msgstr "تشغيل المسار"
 
@@ -3280,10 +3288,6 @@ msgstr "سينزّل جذر ما يلي بعد قبولك رخصة Google"
 #: ui/wizard.slint
 msgid "Into {}"
 msgstr "إلى ⁨{}⁩"
-
-#: ui/wizard.slint
-msgid "Use an existing SDK…"
-msgstr "استخدام SDK موجود…"
 
 #: ui/wizard.slint
 msgid "Decline"

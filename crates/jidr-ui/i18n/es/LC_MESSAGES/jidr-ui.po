@@ -815,6 +815,10 @@ msgid "{} didn't finish booting after the reboot (waited {} s). Your data is int
 msgstr "{} no terminó de arrancar tras el reinicio (se esperó {} s). Tus datos están intactos y se conserva la imagen de arranque original, así que puedes quitar el root."
 
 #: src/root/mod.rs
+msgid "the device didn't start"
+msgstr "el dispositivo no arrancó"
+
+#: src/root/mod.rs
 msgid "Copied the root setup log"
 msgstr "Registro de configuración de root copiado"
 
@@ -825,6 +829,10 @@ msgstr "Las apps ahora obtienen root sin preguntar"
 #: src/root/mod.rs
 msgid "Apps ask before they get root"
 msgstr "Las apps preguntan antes de obtener root"
+
+#: src/root/mod.rs
+msgid "The device stopped before root setup could begin."
+msgstr "El dispositivo se detuvo antes de que pudiera empezar la configuración de root."
 
 #: src/root/mod.rs src/root/root.slint
 msgid "Root failed: {}"
@@ -2369,10 +2377,6 @@ msgstr "Las grabaciones de pantalla también capturan lo que reproduce el dispos
 msgid "Android SDK"
 msgstr "SDK de Android"
 
-#: ui/settings.slint ui/widgets/panels.slint
-msgid "Change…"
-msgstr "Cambiar…"
-
 #: ui/settings.slint
 msgid "Show in Finder"
 msgstr "Mostrar en Finder"
@@ -3135,6 +3139,10 @@ msgid "Choose a file…"
 msgstr "Elegir un archivo…"
 
 #: ui/widgets/panels.slint
+msgid "Change…"
+msgstr "Cambiar…"
+
+#: ui/widgets/panels.slint
 msgid "Play the route"
 msgstr "Reproducir la ruta"
 
@@ -3201,10 +3209,6 @@ msgstr "Jidr descargará, cuando aceptes la licencia de Google"
 #: ui/wizard.slint
 msgid "Into {}"
 msgstr "En {}"
-
-#: ui/wizard.slint
-msgid "Use an existing SDK…"
-msgstr "Usar un SDK existente…"
 
 #: ui/wizard.slint
 msgid "Decline"

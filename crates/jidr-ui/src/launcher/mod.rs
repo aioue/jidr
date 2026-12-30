@@ -585,7 +585,41 @@ fn load_catalog(c: &Rc<Ctx>, bridge: Arc<Bridge>, then: impl FnOnce(&Rc<Ctx>) + 
 
 /// The create sheet: a new device on this machine.
 fn new_device(c: &Rc<Ctx>) {
-    load_catalog(c, c.bridges.local().clone(), |c| {
+    open_create_sheet(c, None);
+}
+
+/// The create sheet with what was chosen in Setup ("More options…");
+/// `image` is the package Setup showed.
+pub(crate) fn new_device_with(c: &Rc<Ctx>, setup: DeviceForm, image: Option<String>) {
+    open_create_sheet(c, Some((setup, image)));
+}
+
+/// `form` (the sheet's defaults) with Setup's name, profile, root mode,
+/// "start after" and Android version.
+fn carry_over(
+    mut form: DeviceForm,
+    setup: &DeviceForm,
+    image: Option<&str>,
+    profiles: &[HardwareProfile],
+    images: &[SystemImage],
+) -> DeviceForm {
+    form.name = setup.name.clone();
+    form.root = setup.root;
+    form.start_after = setup.start_after;
+    if let Ok(i) = usize::try_from(setup.profile) {
+        device_form::apply_profile(&mut form, profiles, i);
+    }
+    if let Some(i) = images
+        .iter()
+        .position(|i| Some(i.image.package().as_str()) == image)
+    {
+        form.image = i32::try_from(i).unwrap_or_default();
+    }
+    form
+}
+
+fn open_create_sheet(c: &Rc<Ctx>, setup: Option<(DeviceForm, Option<String>)>) {
+    load_catalog(c, c.bridges.local().clone(), move |c| {
         let taken: Vec<String> = c
             .state
             .borrow()
@@ -597,7 +631,10 @@ fn new_device(c: &Rc<Ctx>) {
         let preferred = c.prefs.borrow().root_choice();
         let jobs = c.state.borrow().local().jobs.clone();
         let cat = c.catalog.borrow();
-        let form = device_form::new_form(&cat.profiles, &cat.images, &taken, preferred);
+        let mut form = device_form::new_form(&cat.profiles, &cat.images, &taken, preferred);
+        if let Some((setup, image)) = &setup {
+            form = carry_over(form, setup, image.as_deref(), &cat.profiles, &cat.images);
+        }
         c.app
             .set_profiles(models(device_form::profile_options(&cat.profiles)));
         c.app
@@ -680,9 +717,7 @@ fn submit(c: &Rc<Ctx>, form: DeviceForm) {
     let bridge = c.bridges.local().clone();
     let start = form.start_after;
     let name = form.name.to_string();
-    // 9e: Full root runs `root.set magisk` after create (it boots the
-    // device and opens the Root sheet) instead of a plain start.
-    let full_root = crate::root::mode_of(form.root) == jidr_core::RootMode::Magisk;
+    let next = after_create(form.root, start);
     // A missing image is downloaded first (a job, shown in the sidebar).
     let create = move |bridge: std::sync::Arc<crate::bridge::Bridge>,
                        w: slint::Weak<crate::AppWindow>| {
@@ -690,18 +725,7 @@ fn submit(c: &Rc<Ctx>, form: DeviceForm) {
         bridge.call("device.create", params, move |r| match r {
             Ok(dev) => {
                 toast(&w, tr!("Created {}", name));
-                let Some(id) = dev
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
-                else {
-                    return;
-                };
-                if full_root {
-                    crate::root::start_later(id, jidr_core::RootMode::Magisk);
-                } else if start {
-                    start_device(&b2, &w, id, false);
-                }
+                run_after_create(next, &dev, &b2, &w);
             }
             Err(e) => toast(&w, e.message),
         });
@@ -711,6 +735,47 @@ fn submit(c: &Rc<Ctx>, form: DeviceForm) {
             install_image(bridge, w, img.image.package(), Box::new(create));
         }
         _ => create(bridge, w),
+    }
+}
+
+/// What follows `device.create`, for the New Device sheet and Setup alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterCreate {
+    /// 9e: `root.set magisk`, which boots the device and opens the Root
+    /// sheet, instead of a plain start.
+    FullRoot,
+    Start,
+    Nothing,
+}
+
+pub(crate) fn after_create(root: RootChoice, start: bool) -> AfterCreate {
+    if crate::root::mode_of(root) == jidr_core::RootMode::Magisk {
+        AfterCreate::FullRoot
+    } else if start {
+        AfterCreate::Start
+    } else {
+        AfterCreate::Nothing
+    }
+}
+
+/// Runs `next` for the device `device.create` answered with.
+pub(crate) fn run_after_create(
+    next: AfterCreate,
+    dev: &Value,
+    bridge: &Bridge,
+    w: &Weak<AppWindow>,
+) {
+    let Some(id) = dev
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return;
+    };
+    match next {
+        AfterCreate::FullRoot => crate::root::start_later(id, jidr_core::RootMode::Magisk),
+        AfterCreate::Start => start_device(bridge, w, id, false),
+        AfterCreate::Nothing => {}
     }
 }
 
@@ -860,5 +925,26 @@ mod tests {
         ] {
             assert_eq!(state_not_saved(&stopped), None);
         }
+    }
+
+    /// "More options…" in Setup had no handler; it opens the sheet with
+    /// what Setup showed.
+    #[test]
+    fn the_sheet_takes_setups_choices() {
+        let profiles = crate::fixtures::profiles();
+        let images = device_form::sorted_images(&crate::fixtures::system_images());
+        let base = device_form::new_form(&profiles, &images, &[], RootChoice::Shell);
+        let mut setup = base.clone();
+        setup.name = "From setup".into();
+        setup.root = RootChoice::Full;
+        setup.start_after = false;
+        setup.profile = 1;
+        let package = images[1].image.package();
+        let form = carry_over(base, &setup, Some(&package), &profiles, &images);
+        assert_eq!(form.name, "From setup");
+        assert_eq!(form.root, RootChoice::Full);
+        assert!(!form.start_after);
+        assert_eq!((form.profile, form.image), (1, 1));
+        assert_eq!(form.cpus, profiles[1].cpus.to_string());
     }
 }

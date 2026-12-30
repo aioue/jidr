@@ -810,6 +810,10 @@ msgid "{} didn't finish booting after the reboot (waited {} s). Your data is int
 msgstr ""
 
 #: src/root/mod.rs
+msgid "the device didn't start"
+msgstr ""
+
+#: src/root/mod.rs
 msgid "Copied the root setup log"
 msgstr ""
 
@@ -819,6 +823,10 @@ msgstr ""
 
 #: src/root/mod.rs
 msgid "Apps ask before they get root"
+msgstr ""
+
+#: src/root/mod.rs
+msgid "The device stopped before root setup could begin."
 msgstr ""
 
 #: src/root/mod.rs src/root/root.slint
@@ -2353,10 +2361,6 @@ msgstr ""
 msgid "Android SDK"
 msgstr ""
 
-#: ui/settings.slint ui/widgets/panels.slint
-msgid "Change…"
-msgstr ""
-
 #: ui/settings.slint
 msgid "Show in Finder"
 msgstr ""
@@ -3118,6 +3122,10 @@ msgid "Choose a file…"
 msgstr ""
 
 #: ui/widgets/panels.slint
+msgid "Change…"
+msgstr ""
+
+#: ui/widgets/panels.slint
 msgid "Play the route"
 msgstr ""
 
@@ -3183,10 +3191,6 @@ msgstr ""
 
 #: ui/wizard.slint
 msgid "Into {}"
-msgstr ""
-
-#: ui/wizard.slint
-msgid "Use an existing SDK…"
 msgstr ""
 
 #: ui/wizard.slint

@@ -138,7 +138,6 @@ export component SetupWindow inherits Window {
 
     callback next();
     callback quit();
-    callback use-existing();
     callback back();
     callback decline();
     callback accept();
@@ -461,11 +460,6 @@ export component SetupWindow inherits Window {
             width: self.preferred-width;
             height: 30px;
             spacing: 8px;
-            if root.step == 1: Button {
-                kind: ButtonKind.tertiary;
-                text: @tr("Use an existing SDK…");
-                clicked => { root.use-existing(); }
-            }
             if root.step == 2: Button {
                 text: @tr("Back");
                 clicked => { root.back(); }
