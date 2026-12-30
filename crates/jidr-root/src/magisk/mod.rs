@@ -144,9 +144,8 @@ async fn ensure_patched(
 }
 
 /// Rebuilds a Full-root device's patched ramdisk after its build props
-/// changed (Phase 9f), with the same Magisk APK it was patched from (or the
-/// cached pinned release of the same version), and makes the next start a
-/// cold boot. Never downloads.
+/// changed (Phase 9f), with the same Magisk APK it was patched from, and
+/// makes the next start a cold boot. Never downloads.
 pub(crate) async fn repatch(ctx: &CallCtx, device: &Device) -> JidrResult<Device> {
     let version = device
         .root
@@ -161,14 +160,12 @@ pub(crate) async fn repatch(ctx: &CallCtx, device: &Device) -> JidrResult<Device
         .and_then(patch::read_provenance)
         .and_then(|p| p.apk_sha256);
     let pin = pins::default_pin().ok().filter(|p| p.version == version);
-    let mut found = None;
-    for sha in recorded.into_iter().chain(pin.map(|p| p.sha256)) {
-        if let Some(apk) = cache.get_verified(&sha)? {
-            found = Some((apk, sha));
-            break;
-        }
-    }
-    let (apk, sha) = found.ok_or_else(|| {
+    let sha = patched_from(recorded, pin.map(|p| p.sha256));
+    let found = match &sha {
+        Some(sha) => cache.get_verified(sha)?,
+        None => None,
+    };
+    let (apk, sha) = found.zip(sha).ok_or_else(|| {
         JidrError::usage(format!(
             "the Magisk {version} APK isn't in the download cache; run `root.set magisk` again"
         ))
@@ -185,6 +182,13 @@ pub(crate) async fn repatch(ctx: &CallCtx, device: &Device) -> JidrResult<Device
             }),
         )
         .await
+}
+
+/// The APK a patched ramdisk came from. The pinned release of the same
+/// version stands in only for a patch from before Jidr recorded it: next to a
+/// recorded one it may be another build than the user chose.
+fn patched_from(recorded: Option<String>, pin: Option<String>) -> Option<String> {
+    recorded.or(pin)
 }
 
 /// Shuts the device down if it is running, then cold-boots it. The stored
@@ -607,7 +611,17 @@ fn parse_zygisk_setting(out: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_zygisk_setting;
+    use super::{parse_zygisk_setting, patched_from};
+
+    /// Regression: with the chosen APK gone from the cache, a change of the
+    /// build props patched with the pinned release of the same version.
+    #[test]
+    fn the_pin_never_stands_in_for_a_recorded_apk() {
+        let sha = |s: &str| Some(s.to_string());
+        assert_eq!(patched_from(sha("chosen"), sha("pin")), sha("chosen"));
+        assert_eq!(patched_from(None, sha("pin")), sha("pin"));
+        assert_eq!(patched_from(None, None), None);
+    }
 
     #[test]
     fn zygisk_is_on_unless_magisk_stores_zero() {
