@@ -163,12 +163,14 @@ export component Sheet inherits Rectangle {
     /// Its number in the window's `TopLayer`; its buttons and fields get it
     /// too, or the keyboard doesn't reach them.
     in property <int> layer: 1;
+    /// It opens with the cursor in one of its fields (that sheet's `init`).
+    in property <bool> starts-in-field: false;
     callback dismiss();
     background: Theme.scrim;
     // The keyboard comes along, and Tab goes on from here: what had the focus
     // is behind the sheet now.
     entry := KeyScope { layer: root.layer; focus-on-tab-navigation: false; }
-    init => { entry.focus(); }
+    init => { if (!root.starts-in-field) { entry.focus(); } }
     TouchArea { clicked => { root.dismiss(); } }
     sheet := Rectangle {
         x: (parent.width - self.width) / 2;

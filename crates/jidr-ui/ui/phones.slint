@@ -487,6 +487,7 @@ export component PhoneView inherits Rectangle {
 /// "Pull a file" path prompt: the in-app stand-in for the macOS text
 /// dialog, built like the save-snapshot sheet.
 export component PullPathDialog inherits Sheet {
+    starts-in-field: true;
     in-out property <string> path;
     in property <string> device-name;
     callback pull(string);

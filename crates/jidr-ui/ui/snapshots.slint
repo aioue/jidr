@@ -206,6 +206,7 @@ export component SnapshotsPage inherits Rectangle {
 
 /// Save dialog (`.sheet.w-dialog`).
 export component SaveSnapshotDialog inherits Sheet {
+    starts-in-field: true;
     in-out property <string> name;
     in property <string> device-name;
     in property <RootKind> root-kind;

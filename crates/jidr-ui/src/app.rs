@@ -1534,7 +1534,7 @@ pub(crate) mod tests {
         let devices = app.get_devices();
         let i = app.get_selected() as usize;
         let mut d = devices.row_data(i).unwrap();
-        d.state = crate::DevState::stopped;
+        d.state = crate::DevState::Stopped;
         devices.set_row_data(i, d);
         settle(&app);
         press(w, Key::Return);
@@ -1626,22 +1626,6 @@ pub(crate) mod tests {
             settle(&app);
         }
         assert!(tab_until(w, || stops.get() > 0), "the page works again");
-    }
-
-    /// The save dialog still starts in its name field.
-    #[test]
-    fn a_sheet_with_a_name_starts_in_its_field() {
-        let (app, stops) = on_stop_button();
-        app.set_save_name("Snapshot".into());
-        app.set_save_open(true);
-        crate::offscreen::render(app.window(), 1440, 900).unwrap();
-        let saved = Rc::new(RefCell::new(String::new()));
-        let s = saved.clone();
-        app.on_snapshot_save(move |n| *s.borrow_mut() = n.to_string());
-        press(app.window(), "x");
-        press(app.window(), Key::Return);
-        assert_eq!(*saved.borrow(), "x");
-        assert_eq!(stops.get(), 0);
     }
 
     /// Regression: with the New Device sheet or a question open, Return

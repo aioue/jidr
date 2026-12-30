@@ -289,6 +289,13 @@ export component AppWindow inherits Window {
     /// A sheet or a question is over the window: Return and ⌘S aren't for
     /// the page behind it.
     property <bool> overlay-open: PageKeys.top-layer != 0;
+    changed overlay-open => {
+        // The focus was on the sheet that closed.
+        if (!root.overlay-open && PageKeys.held) {
+            PageKeys.held = false;
+            keys.focus();
+        }
+    }
     // In the order they are drawn, the last one on top.
     TopLayer {
         layer: RootUi.open ? 9
