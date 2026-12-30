@@ -32,7 +32,6 @@ pub struct Player {
     pub session: Option<Session>,
     opening: Option<Uuid>,
     gesture: Gesture,
-    quarter: i32,
     logical: (f32, f32),
     overlay: Option<slint::Timer>,
     /// The device whose log is followed, and its host.
@@ -107,6 +106,7 @@ pub fn sync(ctx: &Rc<Ctx>) {
     let running = active.filter(|a| a.1);
     let live = running.filter(|_| here);
     crate::recording::show(ctx, active.as_ref().map(|a| a.0));
+    crate::widgets::follow_tab(ctx);
     // Only a device tab is fullscreen: the Library leaves it.
     if active.is_none() && ctx.player.borrow().fullscreen.on {
         fullscreen::set(ctx, false);
@@ -385,12 +385,9 @@ fn tool_action(ctx: &Rc<Ctx>, tool: &str) {
     }
     match tool {
         "rotate-left" | "rotate-right" => {
-            let q = {
-                let mut p = ctx.player.borrow_mut();
-                p.quarter = (p.quarter + if tool == "rotate-left" { 1 } else { 3 }) % 4;
-                p.quarter
-            };
+            // The panel values are this device's (`widgets::follow_tab`).
             let mut vm = ctx.app.get_widgets();
+            let q = (vm.rotation + if tool == "rotate-left" { 1 } else { 3 }) % 4;
             vm.rotation = q;
             ctx.app.set_widgets(vm);
             b.call(
@@ -984,6 +981,49 @@ mod tests {
         assert!(ends_log(&ev("logcat.end", device), device));
         assert!(!ends_log(&ev("logcat.end", Uuid::from_u128(2)), device));
         assert!(!ends_log(&ev("logcat", device), device));
+    }
+
+    /// Regression: one rotation was kept for all tabs, so the first press on
+    /// B turned it from A's angle.
+    #[test]
+    fn rotate_counts_from_the_device_on_screen() {
+        crate::offscreen::init().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        app.set_widgets(crate::widgets::default_vm());
+        let mut devices = crate::fixtures::device_infos();
+        devices.truncate(2);
+        for d in &mut devices {
+            d.device.status = DeviceStatus::Running;
+        }
+        {
+            let mut st = ctx.state.borrow_mut();
+            st.tabs = devices
+                .iter()
+                .map(|d| (HostKey::Local, d.device.id))
+                .collect();
+            st.data.insert(
+                HostKey::Local,
+                Data {
+                    devices,
+                    ..Data::default()
+                },
+            );
+        }
+        let open = |i| {
+            ctx.state.borrow_mut().active = Some(i);
+            sync(&ctx);
+        };
+        open(0);
+        tool_action(&ctx, "rotate-left");
+        assert_eq!(app.get_widgets().rotation, 1);
+        open(1);
+        tool_action(&ctx, "rotate-left");
+        assert_eq!(app.get_widgets().rotation, 1, "B was upright");
+        open(0);
+        tool_action(&ctx, "rotate-left");
+        assert_eq!(app.get_widgets().rotation, 2);
     }
 
     /// RB6 (#140): a saved host's running device opens its tab with the

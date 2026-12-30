@@ -725,8 +725,21 @@ fn sheet_action(ctx: &Rc<Ctx>, action: &str) {
         }
         "save-snapshot" => {
             ui.set_open(false);
-            if let Some(i) = device_index(ctx, device) {
-                ctx.app.set_selected(i);
+            // The save sheet saves the selected device: select this one (its
+            // tab, if a tab is in front, so the two stay the same device).
+            let (key, in_tab) = {
+                let st = ctx.state.borrow();
+                let Some(host) = st.host_of(device) else {
+                    return;
+                };
+                ((host, device), st.active.is_some())
+            };
+            if in_tab {
+                crate::launcher::open_tab(ctx, key);
+            } else {
+                ctx.state.borrow_mut().selected = Some(key);
+                ctx.rerender();
+                crate::snapshots::load(ctx);
             }
             ctx.app.invoke_snapshot_save_request();
         }
@@ -768,7 +781,7 @@ fn tools_action(ctx: &Rc<Ctx>, action: &str, value: &str) {
                             Err(e) => e.message,
                         },
                     );
-                    // Show the stored flag again (it stays put on an error).
+                    // Show the stored flag (unchanged on an error).
                     let _ = slint::invoke_from_event_loop(|| {
                         if let Some(c) = crate::app::ctx() {
                             sync(&c);
@@ -904,6 +917,8 @@ pub fn tools_vm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AppWindow;
+    use crate::bridge::HostKey;
     use crate::fixtures;
 
     fn pixel() -> DeviceInfo {
@@ -1080,6 +1095,39 @@ mod tests {
         // The start's own job, if there is one, may know more.
         start_failed(device, JidrError::unexpected("the GPU failed"));
         assert_eq!(ui.get_detail(), "the GPU failed");
+    }
+
+    /// Regression: the sheet's "Save snapshot…" only moved the window's
+    /// highlight, so the save sheet saved the Library's selection.
+    #[test]
+    fn save_snapshot_saves_the_sheets_device() {
+        crate::offscreen::init().unwrap();
+        crate::i18n::set(crate::i18n::Lang::En);
+        let tmp = tempfile::tempdir().unwrap();
+        let app = AppWindow::new().unwrap();
+        let ctx = crate::app::tests::test_ctx(&app, tmp.path());
+        crate::snapshots::wire(&ctx);
+        let mut devices = crate::fixtures::device_infos();
+        devices.truncate(2);
+        for d in &mut devices {
+            d.device.status = jidr_core::DeviceStatus::Running;
+        }
+        let (a, b) = (devices[0].device.id, devices[1].device.id);
+        {
+            let mut st = ctx.state.borrow_mut();
+            st.data.insert(
+                HostKey::Local,
+                crate::bridge::Data {
+                    devices,
+                    ..Default::default()
+                },
+            );
+            st.selected = Some((HostKey::Local, a));
+        }
+        SHEET.with(|s| s.borrow_mut().device = Some(b));
+        sheet_action(&ctx, "save-snapshot");
+        assert!(app.get_save_open());
+        assert_eq!(ctx.state.borrow().selected, Some((HostKey::Local, b)));
     }
 
     #[test]
