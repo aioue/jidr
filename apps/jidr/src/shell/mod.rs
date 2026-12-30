@@ -158,6 +158,8 @@ async fn ends_itself<T>(f: impl Future<Output = JidrResult<T>>) -> JidrResult<T>
         tokio::signal::ctrl_c().await
     };
     tokio::select! {
+        // The command first: a Ctrl-C it can still act on is its own.
+        biased;
         r = f => r,
         _ = twice => Err(jidr_core::cancel::cancelled()),
     }
