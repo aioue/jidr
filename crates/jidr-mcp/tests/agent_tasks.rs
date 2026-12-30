@@ -377,14 +377,13 @@ async fn five_agent_tasks() {
             ),
         }
     }
-    let settings = settings.expect("Settings never opened (screens above)");
+    settings.expect("Settings never opened (screens above)");
     println!("task 2 (open Settings): {:.1} s", t.elapsed().as_secs_f64());
 
     // Task 3: type into a search field: the launcher's app search. (Settings'
     // own search lives in Settings Intelligence, which a freshly booted device
     // restarts during first-boot updates: "app died" mid-task. The launcher
     // stays up.) Like an agent: look, act, check, retry.
-    let _ = settings;
     let t = Instant::now();
     let mut typed = None;
     for attempt in 1..=3 {

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use jidr_backend::fake::FakeBackend;
 use jidr_client::transport::{Reader, Writer};
+use jidr_core::provider::CommandProvider;
 use jidr_core::{Endpoint, JidrPaths};
 use jidr_daemon::Daemon;
 use jidr_daemon::testing::TestDaemon;
@@ -27,6 +28,15 @@ impl Harness {
     pub async fn start() -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let inner = TestDaemon::start(tmp.path()).await.unwrap();
+        Self::wrap(tmp, inner)
+    }
+
+    /// A daemon with extra command providers.
+    pub async fn start_with_providers(providers: Vec<Arc<dyn CommandProvider>>) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let inner = TestDaemon::start_with_providers(tmp.path(), providers)
+            .await
+            .unwrap();
         Self::wrap(tmp, inner)
     }
 
@@ -68,6 +78,12 @@ impl Harness {
             .await;
         assert!(r.get("result").is_some(), "{r}");
         c
+    }
+
+    /// Restarts the daemon; the fake emulators keep running.
+    pub async fn restart(self) -> Self {
+        let inner = self.inner.restart().await.unwrap();
+        Self::wrap(self.tmp, inner)
     }
 
     pub async fn stop(self) {
@@ -204,5 +220,15 @@ impl Conn {
         r.get("error")
             .cloned()
             .unwrap_or_else(|| panic!("{method} unexpectedly succeeded: {r}"))
+    }
+}
+
+/// Reads notifications until one with `topic` arrives.
+pub async fn next_event(c: &mut Conn, topic: &str) -> Value {
+    loop {
+        let v = c.read().await;
+        if v["method"] == "event" && v["params"]["topic"] == topic {
+            return v["params"]["data"].clone();
+        }
     }
 }

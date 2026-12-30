@@ -180,8 +180,6 @@ fn probe_gui_session(program: &std::ffi::OsStr, uid: u32, timeout: Duration) -> 
     }
 }
 
-// ---- params -------------------------------------------------------------
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateParams {
@@ -313,9 +311,12 @@ pub struct StartParams {
 #[serde(deny_unknown_fields)]
 pub struct InstallParams {
     pub device: String,
-    /// Path of the APK on this machine.
+    /// Path of the APK on this machine (the base APK of a split app).
     pub apk: PathBuf,
-    /// Replace an installed app (`-r`).
+    /// Paths of the app's split APKs, installed together with `apk`.
+    #[serde(default)]
+    pub splits: Vec<PathBuf>,
+    /// Replace an installed app (`-r`); `false` refuses to (`-R`).
     #[serde(default = "yes")]
     pub replace: bool,
     /// Grant runtime permissions (`-g`).
@@ -433,8 +434,6 @@ pub struct DeviceDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pristine_ramdisk_sha256: Option<String>,
 }
-
-// ---- helpers ------------------------------------------------------------
 
 /// The root mode `device.create` uses without `root_mode`: the setting, but
 /// `none` instead of `adb` on images that refuse adb root (Play Store).
@@ -557,13 +556,25 @@ fn remote_image(repo: &Repository, image: ImageRef) -> ImageRef {
 /// `logcat -d` arguments. logcat applies `-t N` to the raw buffer *before*
 /// tag filtering, so with a filter we dump everything and keep the last N
 /// matching lines ourselves (`tail_lines`).
-pub fn logcat_args(lines: Option<u32>, filter: &[String]) -> Vec<String> {
+pub fn logcat_args(lines: Option<u32>, filter: &[String]) -> JidrResult<Vec<String>> {
+    check_logcat_filter(filter)?;
     let mut args = Vec::new();
     if let (Some(n), true) = (lines, filter.is_empty()) {
         args.extend(["-t".to_string(), n.to_string()]);
     }
     args.extend(filter.iter().cloned());
-    args
+    Ok(args)
+}
+
+/// logcat reads an argument that starts with `-` as an option wherever it
+/// stands, and some options write files on the device (`-f`) or clear the log.
+pub(crate) fn check_logcat_filter(filter: &[String]) -> JidrResult<()> {
+    match filter.iter().find(|f| f.starts_with('-')) {
+        Some(f) => Err(JidrError::usage(format!(
+            "{f:?} is a logcat option, not a filter; filters look like `ActivityManager:I` or `*:S`"
+        ))),
+        None => Ok(()),
+    }
 }
 
 pub fn tail_lines(text: &str, n: usize) -> String {
@@ -590,7 +601,7 @@ pub(crate) fn validate_device_name(name: &str) -> JidrResult<()> {
     Ok(())
 }
 
-fn json<T: Serialize>(v: T) -> JidrResult<Value> {
+pub(crate) fn json<T: Serialize>(v: T) -> JidrResult<Value> {
     serde_json::to_value(v).map_err(|e| JidrError::unexpected(format!("encoding result: {e}")))
 }
 
@@ -735,8 +746,6 @@ impl CoreProvider {
                 image.tag
             )));
         }
-        let profile_audio = profile.audio;
-        let profile_cameras = (profile.camera_back.clone(), profile.camera_front.clone());
         let avds = self.state.avds();
         let avd = self
             .state
@@ -751,7 +760,7 @@ impl CoreProvider {
         let device = Device {
             id: Uuid::new_v4(),
             name,
-            avd: avd.clone(),
+            avd,
             profile: profile.id,
             image,
             sdk_root: sdk.root,
@@ -762,9 +771,9 @@ impl CoreProvider {
             agent_owned: p.agent_owned.unwrap_or(false),
             created_at: chrono::Utc::now(),
             launch: LaunchPrefs {
-                audio: (!profile_audio).then_some(false),
-                camera_back: profile_cameras.0,
-                camera_front: profile_cameras.1,
+                audio: (!profile.audio).then_some(false),
+                camera_back: profile.camera_back,
+                camera_front: profile.camera_front,
                 ..Default::default()
             },
             status: Default::default(),
@@ -775,20 +784,15 @@ impl CoreProvider {
             pool_base: None,
             network_shaping: Default::default(),
         };
-        if let Err(e) = self.state.with_store(|s| s.insert(device.clone())) {
-            let _ = avds.delete(&avd);
-            return Err(e);
-        }
-        self.state.emit(
-            "device.created",
-            json!({ "device": device.id, "name": device.name }),
-        );
+        self.state.insert_device(&device)?;
         json(device)
     }
 
     async fn edit(&self, p: EditParams) -> JidrResult<Value> {
         let d = self.state.device(&p.device).await?;
         let changes = hw_changes(p.ram_mb, p.cpus, p.width, p.height, p.density);
+        // The measured footprint belongs to the RAM it ran with.
+        let new_ram = p.ram_mb.is_some_and(|mb| mb != self.state.ram_mb(&d));
         if !changes.is_empty() {
             if d.status.is_active() {
                 return Err(JidrError::busy(format!(
@@ -824,6 +828,9 @@ impl CoreProvider {
                     }
                     if let Some(m) = auto {
                         d.auto_hibernate_minutes = m;
+                    }
+                    if new_ram {
+                        d.footprint_mb = None;
                     }
                 }),
             )
@@ -871,7 +878,7 @@ impl CoreProvider {
         let device = Device {
             id: Uuid::new_v4(),
             name,
-            avd: avd.clone(),
+            avd,
             created_at: chrono::Utc::now(),
             launch,
             root,
@@ -882,19 +889,19 @@ impl CoreProvider {
             pool_base: None,
             ..src
         };
-        if let Err(e) = self.state.with_store(|s| s.insert(device.clone())) {
-            let _ = avds.delete(&avd);
-            return Err(e);
-        }
-        self.state.emit(
-            "device.created",
-            json!({ "device": device.id, "name": device.name }),
-        );
+        self.state.insert_device(&device)?;
         json(device)
     }
 
     async fn reset(&self, p: DeviceParams) -> JidrResult<Value> {
         let d = self.state.device(&p.device).await?;
+        // A wipe would take the snapshot its clones resume.
+        if d.base {
+            return Err(JidrError::usage(format!(
+                "{} is a base (read-only) and can't be reset; remove it with `jidr base rm` and make it again",
+                d.name
+            )));
+        }
         if d.status.is_active() {
             self.state.stop_device(d.id).await?;
         }
@@ -918,16 +925,23 @@ impl CoreProvider {
 
     async fn delete(&self, p: DeviceParams) -> JidrResult<Value> {
         let d = self.state.device(&p.device).await?;
-        if d.status.is_active() {
-            self.state.stop_device(d.id).await?;
+        // The pool deletes these itself, with the checks on their leases.
+        if d.base {
+            return Err(JidrError::usage(format!(
+                "{} is a base; remove it with `jidr base rm` (base.delete)",
+                d.name
+            )));
         }
-        let avds = self.state.avds();
-        if avds.exists(&d.avd) {
-            avds.delete(&d.avd)?;
+        if crate::state::lock(&self.state.leases)
+            .for_device(d.id)
+            .is_some()
+        {
+            return Err(JidrError::usage(format!(
+                "{} is a leased clone; give it back with `jidr pool release` (pool.release)",
+                d.name
+            )));
         }
-        self.state.with_store(|s| s.remove(d.id))?;
-        self.state
-            .emit("device.deleted", json!({ "device": d.id, "name": d.name }));
+        let d = self.state.remove_device(d.id).await?;
         Ok(json!({ "deleted": d.id, "name": d.name }))
     }
 
@@ -1114,7 +1128,8 @@ impl CommandProvider for CoreProvider {
             ),
             CommandSpec::new::<InstallParams>("file.install", "Install an APK on a running device")
                 .locks_device()
-                .path_in("apk"),
+                .path_in("apk")
+                .path_in("splits"),
             CommandSpec::new::<PushParams>(
                 "file.push",
                 "Copy a file to a running device (default /sdcard/Download/)",
@@ -1162,6 +1177,7 @@ impl CommandProvider for CoreProvider {
             }
             "host.budget" => {
                 parse_params::<NoParams>(params)?;
+                self.state.read_memory_ahead().await;
                 self.state.list_simulators_for_budget().await;
                 json(self.state.budget()?)
             }
@@ -1209,7 +1225,12 @@ impl CommandProvider for CoreProvider {
             "device.stop" => {
                 let p: DeviceParams = parse_params(params)?;
                 let d = self.state.device(&p.device).await?;
-                json(self.state.stop_device(d.id).await?)
+                let (d, state_lost) = self.state.stop(d.id, false).await?;
+                let mut v = json(d)?;
+                if state_lost {
+                    v["state_saved"] = json!(false);
+                }
+                Ok(v)
             }
             "device.hibernate" => {
                 let p: DeviceParams = parse_params(params)?;
@@ -1272,10 +1293,13 @@ impl CommandProvider for CoreProvider {
             "file.install" => {
                 let p: InstallParams = parse_params(params)?;
                 let d = self.state.device(&p.device).await?;
-                if !p.apk.is_file() {
+                if let Some(missing) = std::iter::once(&p.apk)
+                    .chain(&p.splits)
+                    .find(|f| !f.is_file())
+                {
                     return Err(JidrError::usage(format!(
                         "no such APK: {}",
-                        p.apk.display()
+                        missing.display()
                     )));
                 }
                 let opts = InstallOptions {
@@ -1286,7 +1310,7 @@ impl CommandProvider for CoreProvider {
                 self.adb(&d)
                     .await?
                     .with_timeout(Duration::from_secs(600))
-                    .install(&p.apk, opts)
+                    .install_with_splits(&p.apk, &p.splits, opts)
                     .await?;
                 Ok(json!({ "installed": p.apk }))
             }
@@ -1313,8 +1337,8 @@ impl CommandProvider for CoreProvider {
             }
             "logcat.dump" => {
                 let p: LogcatDumpParams = parse_params(params)?;
+                let args = logcat_args(p.lines, &p.filter)?;
                 let d = self.state.device(&p.device).await?;
-                let args = logcat_args(p.lines, &p.filter);
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 let text = self.adb(&d).await?.logcat_dump(&args).await?;
                 let text = match (p.lines, p.filter.is_empty()) {
@@ -1363,7 +1387,9 @@ impl CommandProvider for CoreProvider {
             }
             "cache.prune" => {
                 let p: CachePruneParams = parse_params(params)?;
-                let age = p.older_than_days.map(|d| Duration::from_secs(d * 86_400));
+                let age = p
+                    .older_than_days
+                    .map(|d| Duration::from_secs(d.saturating_mul(86_400)));
                 json(self.cache().prune(age))
             }
             "logcat.clear" => {
@@ -1504,9 +1530,13 @@ mod tests {
     #[test]
     fn filtered_logcat_tails_after_filtering() {
         let f = vec!["ActivityManager:I".to_string(), "*:S".to_string()];
-        assert_eq!(logcat_args(Some(500), &f), f, "no -t with a filter");
-        assert_eq!(logcat_args(Some(50), &[]), vec!["-t", "50"]);
-        assert!(logcat_args(None, &[]).is_empty());
+        assert_eq!(
+            logcat_args(Some(500), &f).unwrap(),
+            f,
+            "no -t with a filter"
+        );
+        assert_eq!(logcat_args(Some(50), &[]).unwrap(), vec!["-t", "50"]);
+        assert!(logcat_args(None, &[]).unwrap().is_empty());
         assert_eq!(tail_lines("a\nb\nc\n", 2), "b\nc\n");
         assert_eq!(tail_lines("a\n", 5), "a\n");
         assert_eq!(tail_lines("", 5), "");
@@ -1524,6 +1554,33 @@ mod tests {
         ] {
             assert!(validate_device_name(bad).is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn daemon_status_probes_again_only_once_its_cache_is_old() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = jidr_core::JidrPaths::under(tmp.path());
+        let tls = TlsListener::new(&paths, Default::default());
+        let state = State::new(
+            crate::DaemonConfig::new(paths.clone()),
+            Arc::new(jidr_backend::fake::FakeBackend::default()),
+            None,
+        )
+        .unwrap();
+        let p = CoreProvider::new(state, false, Arc::default(), Arc::new(tls));
+        remember(&p.gui_session, Some(false));
+        let bytes = async || p.daemon_status().await.unwrap()["transfers"]["bytes"].clone();
+        assert_eq!(bytes().await, 0);
+
+        std::fs::create_dir_all(paths.transfers_dir()).unwrap();
+        std::fs::write(paths.transfers_dir().join("f"), b"12345").unwrap();
+        assert_eq!(bytes().await, 0, "not measured again");
+        let status = p.daemon_status().await.unwrap();
+        assert_eq!(status["gui_session"], false, "not probed again");
+
+        let old = Instant::now().checked_sub(STATUS_CACHE).unwrap();
+        *p.transfers_bytes.lock().unwrap() = Some((old, 0));
+        assert_eq!(bytes().await, 5, "the old value is not reused");
     }
 
     #[cfg(target_os = "macos")]

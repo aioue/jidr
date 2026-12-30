@@ -45,6 +45,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::core_provider::json;
 use crate::state::{State, lock};
 use jidr_core::sync::{DEFAULT_MAX_FILES, Debouncer, Ignore, device_folder};
 use jidr_core::watch::FolderWatcher;
@@ -52,8 +53,6 @@ use plan::{Batch, Mirror, Op};
 
 /// adb pushes of one batch and the shell scripts.
 const ADB_TIMEOUT: Duration = Duration::from_secs(600);
-
-// ---- params and results -------------------------------------------------
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -157,8 +156,6 @@ pub enum StopReason {
     /// The connection that started a remote sync closed.
     ClientGone,
 }
-
-// ---- staging folders ------------------------------------------------------
 
 /// The folder under the transfers folder that holds staging folders.
 pub const STAGING_DIR: &str = "sync";
@@ -321,8 +318,6 @@ impl Drop for Staged<'_> {
     }
 }
 
-// ---- provider -----------------------------------------------------------
-
 struct Entry {
     info: Arc<Mutex<SyncInfo>>,
     task: JoinHandle<()>,
@@ -477,7 +472,7 @@ impl SyncProvider {
             if let Some(g) = staged.as_mut() {
                 g.keep = true;
             }
-            self.state.emit("file.sync.started", to_value(&sync)?);
+            self.state.emit("file.sync.started", json(&sync)?);
             // The watcher lives as long as the run: stopped before the
             // staging folder goes.
             let task = tokio::spawn(async move {
@@ -498,7 +493,7 @@ impl SyncProvider {
             .await;
             return Err(JidrError::not_found(format!("{} stopped", d.name)));
         }
-        to_value(&sync)
+        json(&sync)
     }
 
     /// Creates sync `id`'s staging folder, `<transfers>/sync/<id>`, and
@@ -615,7 +610,7 @@ impl SyncProvider {
             .filter(|s| device.is_none_or(|d| s.device == d))
             .collect();
         all.sort_by_key(|s| s.started_at);
-        to_value(&all)
+        json(&all)
     }
 }
 
@@ -653,7 +648,7 @@ impl CommandProvider for SyncProvider {
                 )
                 .await
                 .ok_or_else(|| JidrError::not_found(format!("no sync {id}")))?;
-                to_value(&info)
+                json(&info)
             }
             "file.sync.list" => self.list(parse_params(params)?).await,
             other => Err(JidrError::usage(format!(
@@ -679,10 +674,6 @@ impl CommandProvider for SyncProvider {
             });
         }
     }
-}
-
-fn to_value<T: Serialize>(v: &T) -> JidrResult<Value> {
-    serde_json::to_value(v).map_err(|e| JidrError::unexpected(format!("encoding result: {e}")))
 }
 
 /// The host folder, canonical (FSEvents reports `/private/var/…` for
@@ -845,8 +836,6 @@ async fn watch_devices(
         }
     }
 }
-
-// ---- one sync -----------------------------------------------------------
 
 /// Which copy a `file.sync.progress` event is about.
 #[derive(Debug, Clone, Copy, Serialize)]

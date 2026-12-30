@@ -538,7 +538,9 @@ fn systemd_word(s: &str) -> String {
 }
 
 /// The LaunchAgent plist that runs `exe daemon --server` in the user's GUI
-/// session and restarts it after a crash (see [`render_unit`]).
+/// session and restarts it after a crash (see [`render_unit`]). launchd
+/// throttles the CPU and I/O of an agent whose `ProcessType` isn't
+/// `Interactive` (launchd.plist(5)).
 pub fn render_plist(exe: &Path) -> String {
     let exe = exe
         .to_string_lossy()
@@ -567,6 +569,8 @@ pub fn render_plist(exe: &Path) -> String {
          \x20 </dict>\n\
          \x20 <key>AbandonProcessGroup</key>\n\
          \x20 <true/>\n\
+         \x20 <key>ProcessType</key>\n\
+         \x20 <string>Interactive</string>\n\
          </dict>\n\
          </plist>\n"
     )

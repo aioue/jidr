@@ -118,7 +118,7 @@ async fn stored(c: &Client) -> usize {
 
 #[tokio::test]
 async fn an_in_file_is_uploaded_to_the_transfers_folder_and_deleted_after() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, adb) = daemon(tmp.path(), Vec::new()).await;
     let c = remote(tmp.path(), &d).await;
     assert!(c.is_remote());
@@ -145,8 +145,48 @@ async fn an_in_file_is_uploaded_to_the_transfers_folder_and_deleted_after() {
 }
 
 #[tokio::test]
+async fn split_apks_are_uploaded_with_their_base() {
+    let tmp = jidr_testkit::short_tempdir().unwrap();
+    let (d, adb) = daemon(tmp.path(), Vec::new()).await;
+    let c = remote(tmp.path(), &d).await;
+    let [base, arm, en] = ["base.apk", "split_arm64.apk", "split_en.apk"].map(|name| {
+        let p = tmp.path().join(name);
+        std::fs::write(&p, name).unwrap();
+        p
+    });
+
+    c.run_with_files(
+        "file.install",
+        json!({ "device": "P", "apk": base, "splits": [arm, en] }),
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    let log = adb.log();
+    let line = log
+        .lines()
+        .find(|l| l.contains("install-multiple"))
+        .expect(&log);
+    let inside = d.paths.transfers_dir();
+    assert_eq!(
+        line.matches(&*inside.to_string_lossy()).count(),
+        3,
+        "{line}"
+    );
+    let at = |name: &str| line.find(name).unwrap();
+    assert!(
+        at("base.apk") < at("split_arm64.apk") && at("split_arm64.apk") < at("split_en.apk"),
+        "{line}"
+    );
+    assert_eq!(stored(&c).await, 0, "every upload is deleted afterwards");
+    drop(c);
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn a_file_the_server_already_holds_is_not_sent_again() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, _adb) = daemon(tmp.path(), Vec::new()).await;
     let c = remote(tmp.path(), &d).await;
     let apk = tmp.path().join("app.apk");
@@ -188,7 +228,7 @@ async fn a_file_the_server_already_holds_is_not_sent_again() {
 /// second, whose command then failed.
 #[tokio::test]
 async fn two_clients_sending_the_same_file_at_once_both_run() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, _adb) = daemon(tmp.path(), Vec::new()).await;
     let a = remote(tmp.path(), &d).await;
     let second = tmp.path().join("second");
@@ -240,7 +280,7 @@ fn base64_of(data: &[u8]) -> String {
 
 #[tokio::test]
 async fn an_out_file_lands_at_the_local_path_and_is_gone_from_the_server() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let content = bytes(2_500_000);
     let (d, adb) = daemon(tmp.path(), content.clone()).await;
     let c = remote(tmp.path(), &d).await;
@@ -273,7 +313,7 @@ async fn an_out_file_lands_at_the_local_path_and_is_gone_from_the_server() {
 /// by the unit tests of `files.rs`.
 #[tokio::test]
 async fn a_folder_given_to_push_is_refused_not_zipped() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, adb) = daemon(tmp.path(), Vec::new()).await;
     let c = remote(tmp.path(), &d).await;
     let app = tmp.path().join("Foo.app");
@@ -301,7 +341,7 @@ async fn a_folder_given_to_push_is_refused_not_zipped() {
 /// deleted the file it had pulled).
 #[tokio::test]
 async fn pull_into_a_folder_saves_the_device_files_name_there() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let content = bytes(3000);
     let (d, _adb) = daemon(tmp.path(), content.clone()).await;
     let c = remote(tmp.path(), &d).await;
@@ -324,7 +364,7 @@ async fn pull_into_a_folder_saves_the_device_files_name_there() {
 
 #[tokio::test]
 async fn pulling_a_device_folder_is_refused_before_it_runs() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, adb) = daemon(tmp.path(), Vec::new()).await;
     let c = remote(tmp.path(), &d).await;
 
@@ -347,7 +387,7 @@ async fn pulling_a_device_folder_is_refused_before_it_runs() {
 /// output (a recording that took minutes).
 #[tokio::test]
 async fn an_output_that_could_not_be_downloaded_stays_on_the_server() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, _adb) = daemon(tmp.path(), bytes(2000)).await;
     let c = remote(tmp.path(), &d).await;
     // A file where the folder of the output would have to be.
@@ -381,7 +421,7 @@ async fn an_output_that_could_not_be_downloaded_stays_on_the_server() {
 
 #[tokio::test]
 async fn a_prepared_command_is_finished_by_the_caller() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let content = bytes(4096);
     let (d, _adb) = daemon(tmp.path(), content.clone()).await;
     let c = remote(tmp.path(), &d).await;
@@ -409,7 +449,7 @@ async fn a_prepared_command_is_finished_by_the_caller() {
 
 #[tokio::test]
 async fn a_local_client_makes_plain_calls_and_no_transfer() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, adb) = daemon(tmp.path(), Vec::new()).await;
     let c = Client::connect(&d.paths.endpoint(), "local").await.unwrap();
     assert!(!c.is_remote());
@@ -620,7 +660,7 @@ impl Link {
 /// Sends a new file of [`CHUNKS`] chunks over a link, checks the server's
 /// copy and returns what the link saw.
 async fn send_over(delay: Duration, fault: Fault) -> Seen {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let d = TestDaemon::start(tmp.path()).await.unwrap();
     let (link, socket) = Link::start(tmp.path(), &d, delay, fault);
     let c = remote_at(tmp.path(), &socket).await;
@@ -696,7 +736,7 @@ async fn a_link_lost_with_chunks_in_flight_resumes() {
 
 #[tokio::test]
 async fn a_failed_chunk_ends_the_upload_with_its_own_error() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let d = TestDaemon::start(tmp.path()).await.unwrap();
     let (link, socket) = Link::start(tmp.path(), &d, NEAR, Fault::Full);
     let c = remote_at(tmp.path(), &socket).await;
@@ -719,7 +759,7 @@ async fn a_failed_chunk_ends_the_upload_with_its_own_error() {
 /// Two uploads and another command share one connection.
 #[tokio::test]
 async fn uploads_at_once_on_one_connection_are_both_right() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let d = TestDaemon::start(tmp.path()).await.unwrap();
     let (link, socket) = Link::start(tmp.path(), &d, NEAR, Fault::None);
     let c = remote_at(tmp.path(), &socket).await;

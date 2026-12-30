@@ -492,6 +492,11 @@ mod screen {
             self.input(json!({ "type": "ack", "seq": seq })).await;
         }
 
+        async fn ack_unless_closed(&mut self, seq: u32) {
+            let event = json!({ "type": "ack", "seq": seq }).to_string();
+            let _ = write_frame(&mut self.writer, FrameType::Input, event.as_bytes()).await;
+        }
+
         /// True when no frame comes within `ms`.
         async fn quiet(&mut self, ms: u64) -> bool {
             tokio::time::timeout(Duration::from_millis(ms), read_frame(&mut self.reader))
@@ -857,7 +862,7 @@ mod screen {
                 return;
             }
             let (header, _) = ScreenFrameHeader::decode(&f.payload).unwrap();
-            c.ack(header.seq).await;
+            c.ack_unless_closed(header.seq).await;
         }
         panic!("the stream outlived its device");
     }
@@ -885,7 +890,7 @@ mod screen {
                 }
                 _ => {
                     let (header, _) = ScreenFrameHeader::decode(&f.payload).unwrap();
-                    c.ack(header.seq).await;
+                    c.ack_unless_closed(header.seq).await;
                 }
             }
         }

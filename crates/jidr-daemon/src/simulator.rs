@@ -47,8 +47,9 @@ use uuid::Uuid;
 
 use crate::budget::DeviceUse;
 use crate::leases::Renewal;
+use crate::physical::write_file;
 use crate::sim_runner::{KeyAction, to_points};
-use crate::state::State;
+use crate::state::{State, lock};
 
 /// What a booted simulator is expected to cost (simslim measured ~4 GB
 /// `phys_footprint` for a stock iOS 26.5 simulator on an M1 Pro).
@@ -62,8 +63,6 @@ const POLL_EVERY: Duration = Duration::from_secs(3);
 const BUDGET_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A TTL lease's default lifetime (the CLI's).
 pub const DEFAULT_TTL: Duration = Duration::from_secs(2 * 60 * 60);
-
-// ---- params -------------------------------------------------------------
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -484,8 +483,6 @@ pub struct DownloadParams {
     pub version: Option<String>,
 }
 
-// ---- state --------------------------------------------------------------
-
 /// A simulator Jidr created.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Owned {
@@ -603,10 +600,6 @@ pub struct SimHub {
     logs: PathBuf,
     /// XCTest input runners by UDID.
     pub(crate) runners: crate::sim_runner::Runners,
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn grace() -> chrono::Duration {
@@ -912,8 +905,6 @@ impl SimHub {
         *lock(&self.listing) = devices.to_vec();
     }
 }
-
-// ---- the provider -------------------------------------------------------
 
 pub struct SimulatorProvider {
     state: Arc<State>,
@@ -1752,6 +1743,7 @@ impl SimulatorProvider {
     ) -> JidrResult<Room> {
         if !force {
             self.relist(simctl).await;
+            self.state.read_memory_ahead().await;
         }
         // Checked and held under the gate Android starts use.
         let _gate = lock(&self.state.budget_gate);
@@ -1985,16 +1977,11 @@ impl SimulatorProvider {
             let mut child = simctl.record(&s.udid, &path).await?;
             ctx.report(None, "Recording");
             let started = tokio::time::Instant::now();
-            let cancel = ctx.cancel.clone();
             let cancelled = tokio::select! {
                 _ = child.wait() => false,
                 _ = stop.notified() => false,
                 _ = tokio::time::sleep(Duration::from_secs(u64::from(secs))) => false,
-                _ = async move {
-                    while !cancel.is_cancelled() {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                    }
-                } => true,
+                _ = wait_cancel(&ctx.cancel) => true,
             };
             jidr_simctl::interrupt(&child).await.ok();
             ctx.report(None, "Saving the recording");
@@ -2713,15 +2700,6 @@ async fn wait_cancel(c: &jidr_core::Cancel) {
     }
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> JidrResult<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| JidrError::unexpected(format!("{}: {e}", dir.display())))?;
-    }
-    std::fs::write(path, bytes)
-        .map_err(|e| JidrError::unexpected(format!("{}: {e}", path.display())))
-}
-
 fn to_value<T: Serialize>(v: T) -> JidrResult<Value> {
     serde_json::to_value(v).map_err(|e| JidrError::unexpected(format!("encoding result: {e}")))
 }
@@ -2895,15 +2873,7 @@ mod tests {
     #[tokio::test]
     async fn admission_counts_simulators_booted_before_the_first_listing() {
         let dir = tempfile::tempdir().unwrap();
-        let td = crate::testing::TestDaemon::start_with_memory(
-            dir.path(),
-            jidr_sdk::host::HostMemory {
-                total_mb: 8192,
-                available_mb: 8192,
-            },
-        )
-        .await
-        .unwrap();
+        let td = daemon(dir.path(), 8192).await;
         // A simctl that reports one booted simulator, someone else's.
         let fake = install_fake(
             dir.path(),

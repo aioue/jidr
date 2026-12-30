@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 
 use crate::i18n::{Lang, tr, trn};
+use crate::launcher::models;
 use crate::model::{self, DeviceInfo};
 use crate::{OptionVm, RootChoice, UsageRow};
 
@@ -287,10 +288,6 @@ pub fn copy_text(text: &str) {
     crate::desktop::copy_text(text);
 }
 
-fn models<T: Clone + 'static>(v: Vec<T>) -> slint::ModelRc<T> {
-    slint::ModelRc::new(slint::VecModel::from(v))
-}
-
 /// The Settings window's About tab.
 pub const ABOUT_TAB: i32 = 4;
 
@@ -452,7 +449,6 @@ pub fn open(ctx: &std::rc::Rc<crate::app::Ctx>, tab: i32) {
         let sdk = data.join("sdk");
         crate::desktop::reveal(&sdk);
     });
-    win.on_change_sdk(|| {});
     let c = ctx.clone();
     let cache_dir = ctx.paths.cache.clone();
     let w = win.as_weak();

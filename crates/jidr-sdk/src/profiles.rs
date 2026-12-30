@@ -47,6 +47,7 @@ mod tests {
         let all = builtin();
         assert_eq!(all.len(), BUILTIN.len());
         let mut ids: Vec<&str> = all.iter().map(|p| p.id.as_str()).collect();
+        ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), all.len(), "ids are unique");
         assert_eq!(default_profile().unwrap().id, "phone-6.1-fhd");

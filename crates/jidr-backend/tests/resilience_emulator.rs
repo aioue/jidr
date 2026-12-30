@@ -30,29 +30,6 @@ async fn double_launch_console_adopt_crash() {
             panic!("boot failed: {e}")
         });
 
-    // Observation aid (#50, D54): the shape of the AVD's lock entries.
-    let avd_dir = f.paths.avd_home().join(format!("{}.avd", f.spec.avd));
-    for e in std::fs::read_dir(&avd_dir).into_iter().flatten().flatten() {
-        if !e.file_name().to_string_lossy().contains(".lock") {
-            continue;
-        }
-        let meta = std::fs::symlink_metadata(e.path()).ok();
-        let kind = match meta.as_ref().map(|m| m.file_type()) {
-            Some(t) if t.is_symlink() => "symlink",
-            Some(t) if t.is_dir() => "dir",
-            Some(_) => "file",
-            None => "unreadable",
-        };
-        let size = meta.as_ref().map_or(0, |m| m.len());
-        println!("lock entry {:?}: {kind}, {size} bytes", e.file_name());
-        if kind == "dir" {
-            for inner in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
-                let len = inner.metadata().map_or(0, |m| m.len());
-                println!("  inside: {:?} ({len} bytes)", inner.file_name());
-            }
-        }
-    }
-
     // Cleanup check: a deliberately failing run must not leak its emulator.
     assert!(
         std::env::var_os("JIDR_TEST_FAIL_AFTER_BOOT").is_none(),
