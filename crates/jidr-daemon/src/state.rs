@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use jidr_adb::Adb;
-use jidr_backend::{Backend, BootStage, CrashKind, InstanceInfo, LaunchOptions, LaunchSpec};
+use jidr_backend::{
+    Backend, BootStage, CrashKind, InstanceInfo, LaunchOptions, LaunchSpec, StopOutcome,
+};
 use jidr_core::provider::{CallCtx, CommandProvider, DaemonContext, DeviceUpdate};
 use jidr_core::{
     Cancel, ConnectInfo, Device, DeviceStatus, JidrError, JidrPaths, JidrResult, RootMode, Settings,
@@ -77,14 +79,11 @@ pub struct State {
     budget_gate: Mutex<()>,
     /// When each running device last saw activity (auto-hibernate).
     pub(crate) activity: Mutex<HashMap<Uuid, std::time::Instant>>,
-    /// Open `stream.open` streams per device: auto-hibernate treats one as
-    /// an attached client.
-    pub(crate) open_streams: Mutex<HashMap<Uuid, usize>>,
+    /// Streams, jobs and followed logcats per device ([`crate::idle::Busy`]):
+    /// auto-hibernate treats one as an attached client.
+    pub(crate) busy: Mutex<HashMap<Uuid, usize>>,
     /// Pool leases (D42, Phase 13d).
     pub(crate) leases: Mutex<crate::leases::Leases>,
-    /// Running devices launched from a named snapshot (`-no-snapshot-save`):
-    /// their stop saves `default_boot` explicitly.
-    resumed: Mutex<std::collections::HashSet<Uuid>>,
     /// iOS simulators Jidr created or leased (D50).
     pub(crate) sims: crate::simulator::SimHub,
 }
@@ -145,6 +144,10 @@ impl State {
             config.paths.cache.clone(),
             config.paths.logs.clone(),
         );
+        let leases = crate::leases::Leases::load(
+            config.paths.data.join("pool-leases.json"),
+            chrono::Utc::now(),
+        );
         Ok(Arc::new_cyclic(|me| Self {
             paths: config.paths,
             studio_sdk: config.studio_sdk,
@@ -163,9 +166,8 @@ impl State {
             footprints: Mutex::new(HashMap::new()),
             budget_gate: Mutex::new(()),
             activity: Mutex::new(HashMap::new()),
-            open_streams: Mutex::new(HashMap::new()),
-            leases: Mutex::new(crate::leases::Leases::default()),
-            resumed: Mutex::new(std::collections::HashSet::new()),
+            busy: Mutex::new(HashMap::new()),
+            leases: Mutex::new(leases),
             sims,
         }))
         .inspect(|s| s.adopt_pool_clones())
@@ -178,9 +180,19 @@ impl State {
         }
     }
 
+    /// Reads the host's memory off the async workers, so the budget check
+    /// that follows finds it cached: on Windows a reading starts PowerShell
+    /// ([`jidr_sdk::host::memory`]). Elsewhere it is cheap and not cached.
+    pub async fn read_memory_ahead(&self) {
+        if cfg!(windows) && self.host_memory.is_none() {
+            // A failure shows in the check itself.
+            let _ = tokio::task::spawn_blocking(jidr_sdk::host::memory).await;
+        }
+    }
+
     /// Guest RAM of a device: `hw.ramSize` in its `config.ini`, else its
     /// profile's.
-    fn ram_mb(&self, d: &Device) -> u32 {
+    pub(crate) fn ram_mb(&self, d: &Device) -> u32 {
         self.avds()
             .config(&d.avd)
             .ok()
@@ -259,6 +271,9 @@ impl State {
                 "{} is a base (read-only); lease a clone of it with pool.get",
                 d.name
             )));
+        }
+        if !force {
+            self.read_memory_ahead().await;
         }
         self.admit(id, force)?;
         let r = self.start_device(id, cold_boot, cancel).await;
@@ -352,6 +367,20 @@ impl State {
         f(&mut lock(&self.store))
     }
 
+    /// Stores a device whose AVD was just made; the AVD goes when the store
+    /// refuses it.
+    pub(crate) fn insert_device(&self, device: &Device) -> JidrResult<()> {
+        if let Err(e) = self.with_store(|s| s.insert(device.clone())) {
+            let _ = self.avds().delete(&device.avd);
+            return Err(e);
+        }
+        self.emit(
+            "device.created",
+            json!({ "device": device.id, "name": device.name }),
+        );
+        Ok(())
+    }
+
     pub fn instance(&self, id: Uuid) -> Option<InstanceInfo> {
         lock(&self.instances).get(&id).cloned()
     }
@@ -411,7 +440,7 @@ impl State {
             // Releases ports. A process that exited is gone already; a hung
             // one is ended without asking it to shut down and save.
             let _ = match report.kind {
-                CrashKind::Exited => me.backend.stop(&info).await,
+                CrashKind::Exited => me.backend.stop(&info).await.map(drop),
                 CrashKind::Unresponsive => me.backend.stop_without_save(&info).await,
             };
             me.set_status(
@@ -430,23 +459,28 @@ impl State {
     }
 
     /// `stop_device`, or with `shut_down` the Android shutdown of
-    /// `shut_down_device`.
-    async fn stop(&self, id: Uuid, shut_down: bool) -> JidrResult<Device> {
+    /// `shut_down_device`. The flag is true when the emulator was cut off
+    /// while saving and the unfinished quick-boot state was removed.
+    pub(crate) async fn stop(&self, id: Uuid, shut_down: bool) -> JidrResult<(Device, bool)> {
         let current = self.with_store(|s| s.get(id).cloned())?;
         if matches!(current.status, DeviceStatus::Hibernated) {
             // Already stopped, with its state saved for the next start.
-            return Ok(current);
+            return Ok((current, false));
         }
         if let Some(w) = lock(&self.watchers).remove(&id) {
             w.abort();
         }
+        let mut state_lost = false;
         let info = lock(&self.instances).remove(&id);
         if let Some(info) = info {
             self.set_status(id, DeviceStatus::Stopping, None);
-            let resumed = lock(&self.resumed).remove(&id);
+            let resumed = current.launch.resumed;
             let stopped = if shut_down && self.shut_down_guest(&info).await {
                 // Powered off: there is nothing left to save.
-                self.backend.stop_without_save(&info).await
+                self.backend
+                    .stop_without_save(&info)
+                    .await
+                    .map(|()| StopOutcome::Clean)
             } else {
                 self.flush_guest_storage(&current.name, &info).await;
                 if resumed
@@ -467,17 +501,41 @@ impl State {
                 }
                 self.backend.stop(&info).await
             };
-            if let Err(e) = stopped {
-                // Put it back: we don't know its state.
-                lock(&self.instances).insert(id, info.clone());
-                self.watch_crash(id, info);
-                return Err(e);
+            match stopped {
+                Ok(StopOutcome::Clean) => {}
+                Ok(StopOutcome::CutShort) => state_lost = self.drop_unfinished_quick_boot(&current),
+                Err(e) => {
+                    // Put it back: we don't know its state.
+                    lock(&self.instances).insert(id, info.clone());
+                    self.watch_crash(id, info);
+                    return Err(e);
+                }
             }
         }
         self.finish_footprint(id);
         crate::state::lock(&self.activity).remove(&id);
         self.set_status(id, DeviceStatus::Stopped, Some(None));
-        self.with_store(|s| s.get(id).cloned())
+        let device = self.with_store(|s| s.get(id).cloned())?;
+        Ok((device, state_lost))
+    }
+
+    /// Removes `default_boot` if the emulator didn't finish writing it, so
+    /// the next start cold boots. True if it was unfinished.
+    fn drop_unfinished_quick_boot(&self, d: &Device) -> bool {
+        let dir = self.avds().dir(&d.avd);
+        if !jidr_sdk::avd::snapshot_unfinished(&dir, "default_boot") {
+            return false;
+        }
+        tracing::warn!(device = %d.name, "stop cut off the quick-boot save; removing it");
+        if let Err(e) = std::fs::remove_dir_all(dir.join("snapshots").join("default_boot")) {
+            tracing::warn!(device = %d.name, "removing the unfinished quick-boot state: {e}");
+            // It is still there (Windows: a file still open): don't load it.
+            let cold = self.with_store(|s| s.update(d.id, |d| d.launch.force_cold_boot = true));
+            if let Err(e) = cold {
+                tracing::warn!(device = %d.name, "forcing a cold boot: {e}");
+            }
+        }
+        true
     }
 
     /// Asks Android to shut down (the framework path, which saves what its
@@ -514,9 +572,9 @@ impl State {
         off
     }
 
-    fn launch_spec(&self, d: &Device) -> JidrResult<(LaunchSpec, Sdk)> {
+    fn launch_spec(&self, d: &Device) -> JidrResult<LaunchSpec> {
         let sdks = self.sdks();
-        let image_sdk = sdks.find_image(&d.image).cloned().ok_or_else(|| {
+        let image_sdk = sdks.find_image(&d.image).ok_or_else(|| {
             JidrError::sdk(format!(
                 "system image {} is not installed; run `jidr image install {}:{}`",
                 d.image.package(),
@@ -525,18 +583,15 @@ impl State {
             ))
         })?;
         let tools = sdks.tools()?.clone();
-        Ok((
-            LaunchSpec {
-                avd: d.avd.clone(),
-                avd_home: self.paths.avd_home(),
-                sdk_root: image_sdk.root.clone(),
-                sysdir: image_sdk.image_dir(&d.image),
-                emulator: tools.emulator(),
-                adb: tools.adb(),
-                log_dir: self.paths.device_logs(&d.avd),
-            },
-            image_sdk,
-        ))
+        Ok(LaunchSpec {
+            avd: d.avd.clone(),
+            avd_home: self.paths.avd_home(),
+            sdk_root: image_sdk.root.clone(),
+            sysdir: image_sdk.image_dir(&d.image),
+            emulator: tools.emulator(),
+            adb: tools.adb(),
+            log_dir: self.paths.device_logs(&d.avd),
+        })
     }
 
     async fn run_boot_hooks(&self, device: &Device) {
@@ -593,6 +648,15 @@ impl DaemonContext for State {
         self.with_store(|s| s.all().to_vec())
     }
 
+    async fn save_snapshot(&self, device: Uuid, id: &str) -> JidrResult<()> {
+        let info = self
+            .instance(device)
+            .ok_or_else(|| JidrError::not_found("device is not running; start it first"))?;
+        let avd = self.with_store(|s| s.get(device).map(|d| d.avd.clone()))?;
+        let dir = self.avds().dir(&avd);
+        self.backend.save_snapshot(&info, id, &dir).await
+    }
+
     async fn connect_info(&self, device: Uuid) -> JidrResult<ConnectInfo> {
         let info = self
             .instance(device)
@@ -622,7 +686,7 @@ impl DaemonContext for State {
             }
             lock(&self.instances).remove(&id);
         }
-        let (spec, _) = self.launch_spec(&device)?;
+        let spec = self.launch_spec(&device)?;
         for cam in [&device.launch.camera_back, &device.launch.camera_front]
             .into_iter()
             .flatten()
@@ -659,6 +723,10 @@ impl DaemonContext for State {
             // Without it the headless emulator skips the exit save (13c).
             self.avds().set_save_on_exit(&device.avd, true)?;
         }
+        // Before the launch: a daemon that dies during the boot may adopt it.
+        if device.launch.resumed != resume.is_some() {
+            self.with_store(|s| s.update(id, |d| d.launch.resumed = resume.is_some()))?;
+        }
         self.set_status(id, DeviceStatus::Starting, None);
         let progress = |stage: BootStage| {
             if stage == BootStage::Spawned {
@@ -689,22 +757,17 @@ impl DaemonContext for State {
         }
         self.watch_crash(id, info);
         self.touch(id);
-        if resume.is_some() {
-            lock(&self.resumed).insert(id);
-        } else {
-            lock(&self.resumed).remove(&id);
-        }
         let device = self.with_store(|s| s.get(id).cloned())?;
         self.run_boot_hooks(&device).await;
         Ok(device)
     }
 
     async fn stop_device(&self, id: Uuid) -> JidrResult<Device> {
-        self.stop(id, false).await
+        Ok(self.stop(id, false).await?.0)
     }
 
     async fn shut_down_device(&self, id: Uuid) -> JidrResult<Device> {
-        self.stop(id, true).await
+        Ok(self.stop(id, true).await?.0)
     }
 
     fn emit(&self, topic: &str, data: Value) {

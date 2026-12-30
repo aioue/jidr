@@ -3,10 +3,51 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use common::Harness;
-use serde_json::json;
+use jidr_core::provider::{CallCtx, CommandProvider, CommandSpec, DeviceParams};
+use jidr_core::{JidrError, JidrResult};
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+
+/// A long-running command on a device, like a recording: it runs until
+/// `end` gets a permit (`test.fail` then fails) or the job is cancelled.
+struct LongJob {
+    end: Arc<Semaphore>,
+}
+
+#[async_trait]
+impl CommandProvider for LongJob {
+    fn name(&self) -> &str {
+        "test"
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        vec![
+            CommandSpec::new::<DeviceParams>("test.record", "Run until told").long_running(),
+            CommandSpec::new::<DeviceParams>("test.fail", "Fail when told").long_running(),
+        ]
+    }
+
+    async fn call(&self, ctx: &CallCtx, method: &str, _: Value) -> JidrResult<Value> {
+        loop {
+            ctx.cancel.check()?;
+            if let Ok(Ok(permit)) =
+                tokio::time::timeout(Duration::from_millis(10), self.end.acquire()).await
+            {
+                permit.forget();
+                break;
+            }
+        }
+        match method {
+            "test.fail" => Err(JidrError::unexpected("failed")),
+            _ => Ok(Value::Null),
+        }
+    }
+}
 
 #[tokio::test]
 async fn hibernate_saves_stops_and_resumes() {
@@ -206,5 +247,190 @@ async fn hibernate_candidates_in_resource_exhausted() {
     let done = c.ok("jobs.wait", json!({ "job": job["job"] })).await;
     let cands = &done["error"]["data"]["hibernate_candidates"];
     assert_eq!(cands[0]["name"], "Idle", "{done}");
+    h.stop().await;
+}
+
+/// Regression: an emulator killed while saving left a half-written
+/// `default_boot`, and the stop reported nothing.
+#[tokio::test]
+async fn a_cut_short_stop_drops_the_unfinished_quick_boot_state() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "K", "image": "35" }))
+        .await;
+    let dir = c.ok("device.details", json!({ "device": "K" })).await["avd_dir"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let snapshots = std::path::Path::new(&dir).join("snapshots");
+    let named = snapshots.join("Logged_in");
+    std::fs::create_dir_all(&named).unwrap();
+    std::fs::write(named.join("ram.bin"), b"").unwrap();
+
+    c.run("device.start", json!({ "device": "K" })).await;
+    let s = c.ok("device.stop", json!({ "device": "K" })).await;
+    assert!(s.get("state_saved").is_none(), "{s}");
+
+    c.run("device.start", json!({ "device": "K" })).await;
+    h.backend.cut_short_stops(std::path::Path::new(&dir));
+    let s = c.ok("device.stop", json!({ "device": "K" })).await;
+    assert_eq!(s["status"]["state"], "stopped");
+    assert_eq!(s["state_saved"], false, "{s}");
+    assert!(!snapshots.join("default_boot").exists());
+    assert!(named.join("ram.bin").is_file(), "named snapshots stay");
+    h.stop().await;
+}
+
+/// An unfinished state that can't be removed isn't loaded by the next start.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unfinished_state_that_stays_forces_a_cold_boot() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "K", "image": "35" }))
+        .await;
+    let details = c.ok("device.details", json!({ "device": "K" })).await;
+    let dir = std::path::PathBuf::from(details["avd_dir"].as_str().unwrap());
+    let snapshots = dir.join("snapshots");
+    std::fs::create_dir_all(snapshots.join("default_boot")).unwrap();
+    let mode = |m| std::fs::set_permissions(&snapshots, PermissionsExt::from_mode(m)).unwrap();
+
+    c.run("device.start", json!({ "device": "K" })).await;
+    h.backend.cut_short_stops(&dir);
+    mode(0o555);
+    let s = c.ok("device.stop", json!({ "device": "K" })).await;
+    let left = snapshots.join("default_boot").exists();
+    mode(0o755);
+    assert_eq!(s["state_saved"], false, "{s}");
+    // Root ignores the permission.
+    if left {
+        c.run("device.start", json!({ "device": "K" })).await;
+        assert!(h.backend.launches().last().unwrap().1.cold_boot);
+    }
+    h.stop().await;
+}
+
+/// Regression: a resumed run has no exit save, and the daemon forgot that it
+/// had to save the quick-boot state after a restart or a failed stop.
+#[tokio::test]
+async fn hibernate_resume_still_saves_after_a_restart_or_a_failed_stop() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    let d = c
+        .ok("device.create", json!({ "name": "S", "image": "35" }))
+        .await;
+    let avd = d["avd"].as_str().unwrap().to_string();
+    c.run("device.start", json!({ "device": "S" })).await;
+    c.run("device.hibernate", json!({ "device": "S" })).await;
+    c.run("device.start", json!({ "device": "S" })).await;
+    let quick_boot = (avd.clone(), "default_boot".to_string());
+
+    let h = h.restart().await;
+    let mut c = h.client().await;
+    h.backend
+        .fail_next_stop(jidr_core::JidrError::unexpected("won't stop"));
+    c.err("device.stop", json!({ "device": "S" })).await;
+    assert_eq!(h.backend.saves().last().unwrap(), &quick_boot);
+    let n = h.backend.saves().len();
+    c.ok("device.stop", json!({ "device": "S" })).await;
+    assert_eq!(h.backend.saves().len(), n + 1, "the retry saves again");
+    assert_eq!(h.backend.saves().last().unwrap(), &quick_boot);
+
+    // A normal boot afterwards leaves the save to the emulator.
+    c.run("device.start", json!({ "device": "S" })).await;
+    c.ok("device.stop", json!({ "device": "S" })).await;
+    assert_eq!(h.backend.saves().len(), n + 1);
+    h.stop().await;
+}
+
+/// Regression: the saved record said `stopped`.
+#[tokio::test]
+async fn hibernate_status_survives_a_daemon_restart() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "P", "image": "35" }))
+        .await;
+    c.run("device.start", json!({ "device": "P" })).await;
+    c.run("device.hibernate", json!({ "device": "P" })).await;
+    let h = h.restart().await;
+    let mut c = h.client().await;
+    let list = c.ok("device.list", json!({})).await;
+    assert_eq!(list[0]["status"]["state"], "hibernated", "{list}");
+    h.stop().await;
+}
+
+/// Regression: a job outlived the idle limit and its device was hibernated
+/// under it. The guard is released however the job ends.
+#[tokio::test]
+async fn hibernate_auto_waits_for_running_jobs() {
+    let end = Arc::new(Semaphore::new(0));
+    let h = Harness::start_with_providers(vec![Arc::new(LongJob { end: end.clone() })]).await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "J", "image": "35" }))
+        .await;
+    c.ok("settings.set", json!({ "auto_hibernate_minutes": 10 }))
+        .await;
+    let state = h.daemon.state().clone();
+    let later = || Instant::now() + Duration::from_secs(11 * 60);
+
+    for (method, outcome) in [
+        ("test.record", "succeeded"),
+        ("test.fail", "failed"),
+        ("test.record", "cancelled"),
+    ] {
+        c.run("device.start", json!({ "device": "J" })).await;
+        let job = c.ok(method, json!({ "device": "J" })).await["job"].clone();
+        assert!(state.auto_hibernate(later()).await.is_empty(), "{outcome}");
+        if outcome == "cancelled" {
+            c.ok("jobs.cancel", json!({ "job": job })).await;
+        } else {
+            end.add_permits(1);
+        }
+        assert_eq!(c.wait_job(&job).await["state"], outcome);
+        assert_eq!(state.auto_hibernate(later()).await.len(), 1, "{outcome}");
+    }
+    h.stop().await;
+}
+
+/// Regression: a followed logcat didn't count as use either.
+#[tokio::test]
+async fn hibernate_auto_waits_for_a_followed_logcat() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "L", "image": "35" }))
+        .await;
+    c.ok("settings.set", json!({ "auto_hibernate_minutes": 10 }))
+        .await;
+    c.run("device.start", json!({ "device": "L" })).await;
+    jidr_testkit::set_rules(
+        &h.tmp
+            .path()
+            .join("studio/platform-tools/adb")
+            .with_extension(std::env::consts::EXE_EXTENSION),
+        &json!([
+            { "args": ["logcat"], "skip_serial": true, "sleep_ms": 60_000 },
+            { "stdout": "ok\n" }
+        ]),
+    )
+    .unwrap();
+    let state = h.daemon.state().clone();
+    let later = || Instant::now() + Duration::from_secs(11 * 60);
+
+    let mut follower = h.client().await;
+    follower.ok("logcat.follow", json!({ "device": "L" })).await;
+    assert!(state.auto_hibernate(later()).await.is_empty());
+
+    drop(follower);
+    // The daemon sees the closed connection a moment later.
+    let mut done = Vec::new();
+    for _ in 0..500 {
+        done = state.auto_hibernate(later()).await;
+        if !done.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(done.len(), 1);
     h.stop().await;
 }

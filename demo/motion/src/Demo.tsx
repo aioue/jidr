@@ -1,6 +1,5 @@
 import React from 'react';
 import {AbsoluteFill, interpolate, spring, useCurrentFrame} from 'remotion';
-import './theme';
 import {C} from './theme';
 import {
   FPS,

@@ -79,7 +79,7 @@ async fn remote_client_waiting(
 /// Follows a job with `run`, breaks the connection and makes every later
 /// `ssh` fail with `stderr` (exit 255); returns what the follower gets.
 async fn follower_after_a_break(stderr: &str, wait: Duration) -> (JidrError, JidrError) {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, c, stop, ssh) = remote_client_waiting(tmp.path(), wait).await;
     let c = std::sync::Arc::new(c);
     c.call("device.create", json!({ "name": "P", "image": "35" }))
@@ -157,7 +157,7 @@ async fn kill_and_wait(c: &Client, stop: &Path) {
 
 #[tokio::test]
 async fn a_remote_client_reconnects_and_keeps_its_subscription() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, c, stop) = remote_client(tmp.path()).await;
     let mut events = c.subscribe(&["device.boot"]).await.unwrap();
     assert_eq!(*c.subscribe_reconnects().borrow(), 0);
@@ -189,7 +189,7 @@ async fn a_remote_client_reconnects_and_keeps_its_subscription() {
 
 #[tokio::test]
 async fn a_call_in_flight_at_the_kill_is_lost_and_a_followed_job_is_followed_again() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, c, stop) = remote_client(tmp.path()).await;
     let c = std::sync::Arc::new(c);
     c.call("device.create", json!({ "name": "P", "image": "35" }))
@@ -245,7 +245,7 @@ async fn a_call_in_flight_at_the_kill_is_lost_and_a_followed_job_is_followed_aga
 /// follower ends with an error that says so.
 #[tokio::test]
 async fn a_job_the_server_forgot_during_a_break_ends_the_follower() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let (d, c, stop) = remote_client(tmp.path()).await;
     let gone = uuid::Uuid::new_v4();
     let plain = c.poll_job(gone).await.unwrap_err();
@@ -266,7 +266,7 @@ async fn a_job_the_server_forgot_during_a_break_ends_the_follower() {
 
 #[tokio::test]
 async fn a_local_client_does_not_reconnect() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let d = TestDaemon::start(tmp.path()).await.unwrap();
     let c = Client::connect(&d.paths.endpoint(), "test").await.unwrap();
     d.stop().await;
@@ -278,7 +278,7 @@ async fn a_local_client_does_not_reconnect() {
 
 #[tokio::test]
 async fn connect_host_reaches_the_daemon_through_ssh() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let d = TestDaemon::start(tmp.path()).await.unwrap();
     let Endpoint::Unix(socket) = d.paths.endpoint() else {
         panic!("a Unix socket");
@@ -300,9 +300,9 @@ async fn connect_host_reaches_the_daemon_through_ssh() {
     assert!(c.daemon().host.is_some(), "hello names the server's host");
     assert_eq!(c.call("device.list", json!({})).await.unwrap(), json!([]));
 
-    // Under a long temp folder this is the `/tmp/jidr-<hash>` fallback.
     let control = jidr_client::ssh::control_dir(&paths);
     assert!(control.is_dir(), "the control socket folder is created");
+    assert!(control.starts_with(tmp.path()), "and goes with the test");
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&control).unwrap().permissions().mode();
@@ -314,7 +314,7 @@ async fn connect_host_reaches_the_daemon_through_ssh() {
 
 #[tokio::test]
 async fn an_unknown_host_is_not_found() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let paths = client_paths(tmp.path());
     let e = Client::connect_host(&paths, "nope", "test")
         .await
@@ -324,7 +324,7 @@ async fn an_unknown_host_is_not_found() {
 
 #[tokio::test]
 async fn ssh_failures_become_typed_errors() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let paths = client_paths(tmp.path());
     let cases: [(&str, i32, Option<&str>); 13] = [
         ("Host key verification failed.\n", 255, Some("host_key")),
@@ -412,7 +412,7 @@ async fn ssh_failures_become_typed_errors() {
 /// exits 2. That is "server too old", not an unknown ssh failure.
 #[tokio::test]
 async fn an_old_jidr_on_the_server_is_a_stale_server_error() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let paths = client_paths(tmp.path());
     let ssh = install_fake(
         &tmp.path().join("bin"),
@@ -434,7 +434,7 @@ async fn an_old_jidr_on_the_server_is_a_stale_server_error() {
 
 #[tokio::test]
 async fn a_missing_ssh_program_is_unexpected() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = jidr_testkit::short_tempdir().unwrap();
     let paths = client_paths(tmp.path());
     let e = Client::connect_host_with(&paths, "mini", "test", &opts(tmp.path().join("no-ssh")))
         .await

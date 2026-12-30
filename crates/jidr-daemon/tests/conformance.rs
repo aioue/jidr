@@ -141,6 +141,18 @@ async fn device_lifecycle() {
     std::fs::write(&apk, b"apk").unwrap();
     c.ok("file.install", json!({ "device": "Phone A", "apk": apk }))
         .await;
+    let gone = h.tmp.path().join("split_gone.apk");
+    let e = c
+        .err(
+            "file.install",
+            json!({ "device": "Phone A", "apk": apk, "splits": [gone] }),
+        )
+        .await;
+    assert_eq!(e["data"]["code"], "usage");
+    assert!(
+        e["message"].as_str().unwrap().contains("split_gone.apk"),
+        "{e}"
+    );
     let log = c
         .ok("logcat.dump", json!({ "device": "Phone A", "lines": 10 }))
         .await;

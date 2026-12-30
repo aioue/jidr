@@ -298,17 +298,7 @@ pub async fn call(ctx: &CallCtx, method: &str, params: Value) -> JidrResult<Valu
                 ));
             }
             ctx.report(None, "Saving memory and disk");
-            let r = t
-                .snapshots()
-                .await?
-                .save_snapshot(pb::SnapshotPackage {
-                    snapshot_id: id.clone(),
-                    ..Default::default()
-                })
-                .await
-                .map_err(grpc_err("SaveSnapshot"))?
-                .into_inner();
-            failed("saving the snapshot", &r)?;
+            ctx.daemon.save_snapshot(t.device.id, &id).await?;
             tags.insert(
                 id.clone(),
                 Tag {

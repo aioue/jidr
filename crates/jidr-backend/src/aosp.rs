@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::pin::pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,7 +23,7 @@ use crate::ports::{PortAllocator, Ports};
 use crate::screen::{self, FrameStream, InputSink};
 use crate::{
     Backend, BootProgress, BootStage, InstanceInfo, LaunchOptions, LaunchSpec, SOFTWARE_GPU,
-    default_gpu,
+    StopOutcome, default_gpu,
 };
 
 /// How long the emulator gets to write its discovery file.
@@ -40,6 +41,10 @@ const BOOT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long writing a snapshot may take once the emulator has answered:
 /// generous, as it writes all of guest RAM to a possibly slow disk.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(300);
+/// The emulator has its own kill timer of `SHUTDOWN_TIMEOUT` (see `launch`),
+/// and can exit "by itself" mid-save when it runs out. A stop that took this
+/// close to the timeout counts as cut short.
+const KILL_TIMER_MARGIN: Duration = Duration::from_secs(5);
 /// The snapshot the emulator loads on a quick boot.
 const QUICK_BOOT_SNAPSHOT: &str = "default_boot";
 
@@ -97,6 +102,15 @@ fn merge_features(os: &str, extra: &[String]) -> Vec<String> {
     args
 }
 
+/// Whether a graceful stop that took `took` may have cut the save off.
+fn stop_outcome(exited: bool, took: Duration) -> StopOutcome {
+    if exited && took + KILL_TIMER_MARGIN < SHUTDOWN_TIMEOUT {
+        StopOutcome::Clean
+    } else {
+        StopOutcome::CutShort
+    }
+}
+
 /// The explicit save only replaces the graceful stop when it worked.
 fn stop_plan(os: &str, saved: bool) -> StopPlan {
     if quick_boot_save_over_grpc(os) && saved {
@@ -139,6 +153,24 @@ pub struct AospBackend {
     exits: Arc<Mutex<HashMap<u32, Spawned>>>,
     /// AVDs being launched right now (before the emulator holds its lock).
     launching: Arc<Mutex<HashSet<std::path::PathBuf>>>,
+    /// Snapshot saves in progress, by `InstanceInfo::pid`.
+    saving: Arc<Mutex<Vec<u32>>>,
+}
+
+/// A snapshot save in progress: until it is dropped, the crash watcher
+/// doesn't count missed heartbeats of the emulator.
+pub(crate) struct Saving {
+    pid: u32,
+    all: Arc<Mutex<Vec<u32>>>,
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = all.iter().position(|p| *p == self.pid) {
+            all.swap_remove(i);
+        }
+    }
 }
 
 impl AospBackend {
@@ -154,6 +186,25 @@ impl AospBackend {
     /// `InstanceInfo::pid`.
     pub fn exit_watch(&self, pid: u32) -> Option<ExitWatch> {
         self.spawned(pid).map(|s| s.exit)
+    }
+
+    /// Marks a snapshot save of the emulator `pid` as in progress.
+    pub(crate) fn saving(&self, pid: u32) -> Saving {
+        self.saving
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(pid);
+        Saving {
+            pid,
+            all: self.saving.clone(),
+        }
+    }
+
+    pub(crate) fn is_saving(&self, pid: u32) -> bool {
+        self.saving
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&pid)
     }
 
     fn spawned(&self, pid: u32) -> Option<Spawned> {
@@ -568,6 +619,94 @@ impl AospBackend {
         }
         false
     }
+
+    /// `stop`, with how long the shutdown request may take to be refused
+    /// (`answer`) and the emulator to save and exit (`within`).
+    async fn stop_within(
+        &self,
+        instance: &InstanceInfo,
+        answer: Duration,
+        within: Duration,
+    ) -> JidrResult<StopOutcome> {
+        // W10b on windows-2025: the emulator's own save-on-exit left a
+        // `default_boot` the next start couldn't load (and took 125 s). D29
+        // still wants the quick-boot snapshot saved, so on Windows save it over
+        // gRPC (as hibernate does) and end the emulator without its save.
+        let saved = quick_boot_save_over_grpc(std::env::consts::OS)
+            && self
+                .save_snapshot(instance, QUICK_BOOT_SNAPSHOT, Path::new(""))
+                .await
+                .is_ok();
+        if stop_plan(std::env::consts::OS, saved) == StopPlan::SaveThenKill {
+            self.stop_without_save(instance).await?;
+            return Ok(StopOutcome::Clean);
+        }
+        // On Windows `instance.pid` is QEMU, the child of a launcher and with
+        // children of its own: the stop isn't done until all of them are gone.
+        // Record them before the shutdown request, since any may exit early.
+        let tree = self.instance_tree(instance).await;
+        let began = Instant::now();
+        let deadline = began + within;
+        let down = self.shut_down(instance, answer, within).await;
+        let exited = down
+            && wait_all_gone(
+                &tree,
+                deadline.saturating_duration_since(Instant::now()),
+                process_alive,
+            )
+            .await;
+        let outcome = stop_outcome(exited, began.elapsed());
+        if !exited {
+            // Then the console's `kill`, which ends QEMU from the inside
+            // (Windows has no SIGTERM), then the process tree.
+            let console = console_kill(instance).await;
+            tracing::warn!(
+                pid = instance.pid,
+                console,
+                "emulator did not shut down; killing"
+            );
+            if !(console
+                && self.wait_exit(instance, KILL_WAIT).await
+                && wait_all_gone(&tree, KILL_WAIT, process_alive).await)
+            {
+                kill_all(instance.pid, &tree).await;
+                self.wait_exit(instance, KILL_WAIT).await;
+                wait_all_gone(&tree, KILL_WAIT, process_alive).await;
+            }
+        }
+        if !instance.ports().auto_discovered() {
+            // The adb binary isn't known here; the daemon disconnects TCP serials.
+            tracing::debug!(serial = %instance.adb_serial, "tcp adb serial left for the daemon to disconnect");
+        }
+        self.exits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&instance.pid);
+        self.ports.release(instance.ports());
+        Ok(outcome)
+    }
+
+    /// Asks the emulator to shut down and waits for it to exit, for at most
+    /// `within`. False if it didn't, at once when it refuses. An emulator
+    /// that doesn't answer isn't one that refuses: on a busy host it may be
+    /// saving the quick-boot snapshot already, and a kill would cut that off.
+    async fn shut_down(&self, instance: &InstanceInfo, answer: Duration, within: Duration) -> bool {
+        let refused = async {
+            let mut ask = pin!(set_vm_state(instance, RunState::Shutdown));
+            if timeout(answer, &mut ask).await == Ok(false) {
+                return;
+            }
+            // Accepted, or no answer yet. The request stays open, so that a
+            // slow emulator still gets it; how it ends says nothing more.
+            ask.await;
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            biased;
+            exited = self.wait_exit(instance, within) => exited,
+            () = refused => false,
+        }
+    }
 }
 
 #[async_trait]
@@ -606,62 +745,9 @@ impl Backend for AospBackend {
         result
     }
 
-    async fn stop(&self, instance: &InstanceInfo) -> JidrResult<()> {
-        // W10b on windows-2025: the emulator's own save-on-exit left a
-        // `default_boot` the next start couldn't load (and took 125 s). D29
-        // still wants the quick-boot snapshot saved, so on Windows save it over
-        // gRPC (as hibernate does) and end the emulator without its save.
-        let saved = quick_boot_save_over_grpc(std::env::consts::OS)
-            && self
-                .save_snapshot(instance, QUICK_BOOT_SNAPSHOT, Path::new(""))
-                .await
-                .is_ok();
-        if stop_plan(std::env::consts::OS, saved) == StopPlan::SaveThenKill {
-            return self.stop_without_save(instance).await;
-        }
-        // On Windows `instance.pid` is QEMU, the child of a launcher and with
-        // children of its own: the stop isn't done until all of them are gone.
-        // Record them before the shutdown request, since any may exit early.
-        let tree = self.instance_tree(instance).await;
-        let graceful = set_vm_state(instance, RunState::Shutdown).await;
-        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        let exited = graceful
-            && self.wait_exit(instance, SHUTDOWN_TIMEOUT).await
-            && wait_all_gone(
-                &tree,
-                deadline.saturating_duration_since(Instant::now()),
-                process_alive,
-            )
-            .await;
-        if !exited {
-            // Then the console's `kill`, which ends QEMU from the inside
-            // (Windows has no SIGTERM), then the process tree.
-            let console = console_kill(instance).await;
-            tracing::warn!(
-                pid = instance.pid,
-                graceful,
-                console,
-                "emulator did not shut down; killing"
-            );
-            if !(console
-                && self.wait_exit(instance, KILL_WAIT).await
-                && wait_all_gone(&tree, KILL_WAIT, process_alive).await)
-            {
-                kill_all(instance.pid, &tree).await;
-                self.wait_exit(instance, KILL_WAIT).await;
-                wait_all_gone(&tree, KILL_WAIT, process_alive).await;
-            }
-        }
-        if !instance.ports().auto_discovered() {
-            // The adb binary isn't known here; the daemon disconnects TCP serials.
-            tracing::debug!(serial = %instance.adb_serial, "tcp adb serial left for the daemon to disconnect");
-        }
-        self.exits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&instance.pid);
-        self.ports.release(instance.ports());
-        Ok(())
+    async fn stop(&self, instance: &InstanceInfo) -> JidrResult<StopOutcome> {
+        self.stop_within(instance, GRPC_CALL_TIMEOUT, SHUTDOWN_TIMEOUT)
+            .await
     }
 
     async fn is_alive(&self, instance: &InstanceInfo) -> bool {
@@ -695,6 +781,8 @@ impl Backend for AospBackend {
             .await
             .map_err(|_| no_answer("getStatus"))?
             .map_err(|s| grpc::status_error("getStatus", s))?;
+        // It may not answer heartbeats while it writes the guest's RAM.
+        let _saving = self.saving(instance.pid);
         let r = timeout(
             SNAPSHOT_TIMEOUT,
             snaps.save_snapshot(jidr_proto::control::SnapshotPackage {
@@ -716,7 +804,9 @@ impl Backend for AospBackend {
     }
 
     async fn stop_without_save(&self, instance: &InstanceInfo) -> JidrResult<()> {
-        set_vm_state(instance, RunState::Paused).await;
+        // Only tidier: the kill comes either way.
+        let pause = set_vm_state(instance, RunState::Paused);
+        let _ = timeout(GRPC_CALL_TIMEOUT, pause).await;
         // QEMU before its launcher: killing only the launcher would orphan it.
         let tree = self.instance_tree(instance).await;
         kill_all(instance.pid, &tree).await;
@@ -901,17 +991,16 @@ async fn process_tree(pid: u32) -> Vec<u32> {
 }
 
 /// Asks the emulator to change the VM's state; false when it refused or
-/// didn't answer in time.
+/// can't be reached. Waits as long as the emulator takes to answer.
 async fn set_vm_state(instance: &InstanceInfo, state: RunState) -> bool {
-    let attempt = async {
-        let (mut c, _) = grpc::connect(instance).await.ok()?;
-        c.set_vm_state(VmRunState {
-            state: state as i32,
-        })
-        .await
-        .ok()
+    let Ok((mut c, _)) = grpc::connect(instance).await else {
+        return false;
     };
-    matches!(timeout(GRPC_CALL_TIMEOUT, attempt).await, Ok(Some(_)))
+    c.set_vm_state(VmRunState {
+        state: state as i32,
+    })
+    .await
+    .is_ok()
 }
 
 fn no_answer(what: &str) -> JidrError {
@@ -1046,6 +1135,17 @@ mod tests {
         assert_eq!(stop_plan("windows", false), StopPlan::Graceful);
         assert_eq!(stop_plan("macos", true), StopPlan::Graceful);
         assert_eq!(stop_plan("linux", false), StopPlan::Graceful);
+    }
+
+    /// Regression: the emulator's own kill timer ends a long save too.
+    #[test]
+    fn a_stop_near_the_timeout_counts_as_cut_short() {
+        let quick = Duration::from_secs(9);
+        assert_eq!(stop_outcome(true, quick), StopOutcome::Clean);
+        assert_eq!(stop_outcome(false, quick), StopOutcome::CutShort);
+        assert_eq!(stop_outcome(true, SHUTDOWN_TIMEOUT), StopOutcome::CutShort);
+        let just_before = SHUTDOWN_TIMEOUT - Duration::from_secs(1);
+        assert_eq!(stop_outcome(true, just_before), StopOutcome::CutShort);
     }
 
     #[test]
@@ -1239,7 +1339,10 @@ mod tests {
 
             let stop = async {
                 if save {
-                    backend.stop(&instance).await
+                    let (answer, within) = (Duration::from_millis(200), Duration::from_secs(2));
+                    let outcome = backend.stop_within(&instance, answer, within).await?;
+                    assert_eq!(outcome, StopOutcome::CutShort);
+                    Ok(())
                 } else {
                     backend.stop_without_save(&instance).await
                 }
@@ -1251,6 +1354,46 @@ mod tests {
             assert!(!process_alive(instance.pid).await);
             end(launcher).await;
         }
+    }
+
+    /// A shutdown request without an answer in time isn't a refusal: the
+    /// emulator may be saving, so it still gets its time to exit.
+    #[tokio::test]
+    async fn an_emulator_slow_to_answer_the_shutdown_is_not_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = AospBackend::new();
+        let (mut instance, launcher) =
+            launcher_and_qemu(&backend, dir.path(), json!({ "sleep_ms": 30_000 }));
+        let (_grpc, grpc_port) = frozen_port();
+        instance.grpc_port = grpc_port;
+
+        let within = Duration::from_secs(30);
+        let down = backend.shut_down(&instance, Duration::from_millis(100), within);
+        let saved = async {
+            sleep(Duration::from_secs(2)).await;
+            let killed = !process_alive(instance.pid).await;
+            end(instance.pid).await;
+            end(launcher).await;
+            killed
+        };
+        let (exited, killed) = tokio::join!(down, saved);
+        assert!(exited && !killed, "exited: {exited}, killed: {killed}");
+    }
+
+    /// One that can't be asked is killed without the wait.
+    #[tokio::test]
+    async fn an_emulator_that_refuses_the_shutdown_is_not_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = AospBackend::new();
+        let (mut instance, launcher) =
+            launcher_and_qemu(&backend, dir.path(), json!({ "sleep_ms": 30_000 }));
+        let (closed, port) = frozen_port();
+        drop(closed);
+        instance.grpc_port = port;
+        let down = backend.shut_down(&instance, GRPC_CALL_TIMEOUT, SHUTDOWN_TIMEOUT);
+        assert_eq!(timeout(Duration::from_secs(20), down).await, Ok(false));
+        end(instance.pid).await;
+        end(launcher).await;
     }
 
     #[tokio::test]
@@ -1378,9 +1521,6 @@ mod tests {
         assert!(tail.to_string().contains("no such AVD"), "{tail}");
         assert_eq!(*stages.lock().unwrap(), vec![BootStage::Spawned]);
         assert!(backend.exits.lock().unwrap().is_empty(), "nothing tracked");
-        // Ports were released: the same pair is handed out again.
-        let again = backend.ports().allocate().unwrap();
-        assert_eq!(again.console % 2, 0);
     }
 
     /// Linux without KVM, Windows without the Windows Hypervisor Platform

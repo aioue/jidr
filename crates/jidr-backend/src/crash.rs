@@ -40,7 +40,7 @@ impl AospBackend {
     /// Resolves when the instance crashes. The daemon aborts this future
     /// before stopping a device on purpose.
     pub async fn crash_watch(&self, info: &InstanceInfo, log_dir: &Path) -> CrashReport {
-        let (kind, exit_code) = self.watch(info).await;
+        let (kind, exit_code) = self.watch(info, HEARTBEAT_EVERY).await;
         let reason = match kind {
             CrashKind::Exited => exit_reason(exit_code, cfg!(windows)),
             CrashKind::Unresponsive => format!(
@@ -62,25 +62,30 @@ impl AospBackend {
         }
     }
 
-    async fn watch(&self, info: &InstanceInfo) -> (CrashKind, Option<i32>) {
+    /// A heartbeat missed while a snapshot is being saved doesn't count: the
+    /// emulator may not answer until the guest's RAM is written, and ending
+    /// it then would lose the save.
+    async fn watch(&self, info: &InstanceInfo, every: Duration) -> (CrashKind, Option<i32>) {
         let mut failures = 0;
         let mut controller = None;
         loop {
-            if let Some(code) = self.exited_within(info, HEARTBEAT_EVERY).await {
+            if let Some(code) = self.exited_within(info, every).await {
                 return (CrashKind::Exited, code);
             }
-            // Heartbeat.
             if controller.is_none() {
                 controller = grpc::connect(info).await.ok().map(|(c, _)| c);
             }
             let ok = match controller.as_mut() {
-                Some(c) => timeout(HEARTBEAT_EVERY, c.get_status(()))
+                Some(c) => timeout(every, c.get_status(()))
                     .await
                     .is_ok_and(|r| r.is_ok()),
                 None => false,
             };
             if ok {
                 failures = 0;
+            } else if self.is_saving(info.pid) {
+                failures = 0;
+                controller = None;
             } else {
                 failures += 1;
                 controller = None;
@@ -154,5 +159,37 @@ mod tests {
         for windows in [true, false] {
             assert!(exit_reason(None, windows).starts_with("emulator was killed"));
         }
+    }
+
+    /// An emulator that writes a snapshot may not answer heartbeats. It
+    /// counts as hung only once the save is over.
+    #[tokio::test]
+    async fn heartbeats_missed_during_a_save_do_not_count() {
+        // Accepts connections and never answers, as a frozen emulator does.
+        let grpc = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let backend = AospBackend::new();
+        let info = InstanceInfo {
+            avd: "dev1".into(),
+            // Some process that is alive: this one.
+            pid: std::process::id(),
+            console_port: 1,
+            adb_port: 2,
+            grpc_port: grpc.local_addr().unwrap().port(),
+            adb_serial: "127.0.0.1:2".into(),
+            grpc_token: "tok".into(),
+            started_at: Utc::now(),
+            log_path: None,
+        };
+        let every = Duration::from_millis(50);
+        let mut watch = std::pin::pin!(backend.watch(&info, every));
+
+        let save = backend.saving(info.pid);
+        let other = backend.saving(info.pid);
+        drop(other);
+        let early = timeout(Duration::from_secs(2), &mut watch).await;
+        assert!(early.is_err(), "reported during the save: {early:?}");
+        drop(save);
+        let after = timeout(Duration::from_secs(30), &mut watch).await.unwrap();
+        assert_eq!(after, (CrashKind::Unresponsive, None));
     }
 }

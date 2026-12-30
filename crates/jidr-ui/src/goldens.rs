@@ -2,9 +2,10 @@
 //! PRODUCT.md §7 fixtures. Rendered by `examples/snapshot.rs`.
 
 use jidr_core::RootMode;
-use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::i18n::{self, Lang};
+use crate::launcher::models;
 use crate::{
     AppWindow, ConnState, DetectRow, JobTone, JobVm, PlanRow, RootChoice, SettingsWindow,
     SetupWindow, Theme, device_form, fixtures, model, offscreen, palette, settings,
@@ -99,10 +100,6 @@ pub fn locale_cases() -> Vec<(Lang, Case)> {
         .collect()
 }
 
-fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
-    ModelRc::new(VecModel::from(v))
-}
-
 fn app(v: Variant) -> Result<AppWindow, String> {
     let app = AppWindow::new().map_err(|e| e.to_string())?;
     apply(&app, v);
@@ -126,13 +123,13 @@ fn create_sheet(
     let profiles = fixtures::profiles();
     let images = fixtures::system_images();
     let jobs = vec![fixtures::download_job()];
-    app.set_profiles(model(device_form::profile_options(&profiles)));
-    app.set_images(model(device_form::image_rows(&images, &jobs)));
+    app.set_profiles(models(device_form::profile_options(&profiles)));
+    app.set_images(models(device_form::image_rows(&images, &jobs)));
     let mut form = device_form::new_form(&profiles, &images, &[], RootChoice::Shell);
     if edit {
         let hib = device_form::HibernateChoices::device(30, None);
         form = device_form::edit_form(&fixtures::device_infos()[1], &profiles, &hib);
-        app.set_hibernate_options(model(hib.options));
+        app.set_hibernate_options(models(hib.options));
     } else if play_store {
         form.name = "Play Store test 2".into();
         form.image = images
@@ -153,7 +150,7 @@ fn setup(v: Variant, step: i32) -> Result<SharedPixelBuffer<Rgba8Pixel>, String>
     let w = SetupWindow::new().map_err(|e| e.to_string())?;
     apply(&w, v);
     w.set_step(step);
-    w.set_detect(model(vec![
+    w.set_detect(models(vec![
         DetectRow {
             path: "~/Library/Android/sdk".into(),
             state: "Not found".into(),
@@ -170,7 +167,7 @@ fn setup(v: Variant, step: i32) -> Result<SharedPixelBuffer<Rgba8Pixel>, String>
             found: false,
         },
     ]));
-    w.set_plan(model(vec![
+    w.set_plan(models(vec![
         PlanRow {
             label: "Android Emulator".into(),
             size: "0.3 GB".into(),
@@ -198,7 +195,7 @@ fn setup(v: Variant, step: i32) -> Result<SharedPixelBuffer<Rgba8Pixel>, String>
         eta: eta.into(),
         cancellable: false,
     };
-    w.set_downloads(model(vec![
+    w.set_downloads(models(vec![
         row(
             "Android Emulator",
             JobTone::Done,
@@ -229,7 +226,7 @@ fn setup(v: Variant, step: i32) -> Result<SharedPixelBuffer<Rgba8Pixel>, String>
     let mut form = device_form::new_form(&profiles, &images, &[], RootChoice::Shell);
     form.name = "Pixel-ish 6.1".into();
     w.set_form(form);
-    w.set_profiles(model(device_form::profile_options(&profiles)));
+    w.set_profiles(models(device_form::profile_options(&profiles)));
     w.set_image_label("Android 15 · API 35 · Google APIs".into());
     w.set_image_status("Installed · 2.0 GB".into());
     shot(&w, 760, 580)
@@ -244,15 +241,15 @@ fn settings_window(v: Variant, tab: i32) -> Result<SettingsWindow, String> {
     apply(&w, v);
     w.set_tab(tab);
     w.set_version("0.1.0".into());
-    w.set_tile_options(model(settings::tile_options()));
+    w.set_tile_options(models(settings::tile_options()));
     w.set_sdk_path("~/Library/Application Support/Jidr/sdk".into());
     w.set_sdk_note("License accepted Oct 13, 14:01".into());
     let infos = fixtures::device_infos();
-    w.set_device_usage(model(settings::device_usage(
+    w.set_device_usage(models(settings::device_usage(
         &infos,
         &[(uuid::Uuid::from_u128(1), 3)],
     )));
-    w.set_image_usage(model(settings::image_usage(
+    w.set_image_usage(models(settings::image_usage(
         &fixtures::system_images(),
         &infos,
     )));
@@ -284,9 +281,9 @@ fn launcher_with(
     let app = app(v)?;
     let vms = fixtures::vms(infos);
     let sel = vms.iter().position(|d| d.name == selected).unwrap_or(0);
-    app.set_tabs(model(vec![model::tab_vm(&vms[0])]));
-    app.set_devices(model(vms));
-    app.set_jobs(model(fixtures::jobs()));
+    app.set_tabs(models(vec![model::tab_vm(&vms[0])]));
+    app.set_devices(models(vms));
+    app.set_jobs(models(fixtures::jobs()));
     app.set_selected(sel as i32);
     set_budget(&app, infos, 32);
     Ok(app)
@@ -296,7 +293,7 @@ fn launcher_with(
 pub(crate) fn device_tab(v: Variant, device: usize) -> Result<AppWindow, String> {
     let app = populated(v)?;
     let devices = fixtures::devices();
-    app.set_tabs(model(vec![
+    app.set_tabs(models(vec![
         model::tab_vm(&devices[0]),
         model::tab_vm(&devices[2]),
         model::tab_vm(&devices[1]),
@@ -312,7 +309,7 @@ pub(crate) fn device_tab(v: Variant, device: usize) -> Result<AppWindow, String>
     app.set_log_errors(1);
     app.set_log_last_error(crate::player::logcat::short(&lines[3]).into());
     app.set_log_summary("5 of 12,408 lines · 1 error".into());
-    app.set_log_lines(model(lines));
+    app.set_log_lines(models(lines));
     let mut w = crate::widgets::default_vm();
     w.battery_level = 64;
     w.wifi = true;
@@ -329,7 +326,7 @@ pub(crate) fn device_tab(v: Variant, device: usize) -> Result<AppWindow, String>
 fn with_phones(v: Variant, selected: i32) -> Result<AppWindow, String> {
     let app = populated(v)?;
     let phones: Vec<_> = fixtures::phones().iter().map(model::phone_vm).collect();
-    app.set_phones(model(phones));
+    app.set_phones(models(phones));
     app.set_selected_phone(selected);
     app.set_selected(-1);
     Ok(app)
@@ -356,11 +353,11 @@ pub fn populated(v: Variant) -> Result<AppWindow, String> {
     let app = app(v)?;
     let devices = fixtures::devices();
     let tabs = vec![model::tab_vm(&devices[0])];
-    app.set_devices(model(devices));
-    app.set_jobs(model(fixtures::jobs()));
-    app.set_tabs(model(tabs));
+    app.set_devices(models(devices));
+    app.set_jobs(models(fixtures::jobs()));
+    app.set_tabs(models(tabs));
     app.set_selected(0);
-    app.set_snapshots(model(fixtures::snapshots(RootMode::Magisk)));
+    app.set_snapshots(models(fixtures::snapshots(RootMode::Magisk)));
     Ok(app)
 }
 
@@ -408,11 +405,7 @@ pub fn cases() -> Vec<Case> {
                     log: None,
                 };
                 infos[0].device.root.health = jidr_core::RootHealth::Failed;
-                let devices: Vec<_> = infos
-                    .iter()
-                    .map(|i| model::device_vm(i, &fixtures::clock()))
-                    .collect();
-                app.set_devices(model(devices));
+                app.set_devices(models(fixtures::vms(&infos)));
                 app.set_selected(0);
                 app.set_toast("Root failed: patch step timed out. The device is unchanged.".into());
                 shot(&app, 1440, 900)
@@ -435,7 +428,7 @@ pub fn cases() -> Vec<Case> {
             render: |v| {
                 let app = populated(v)?;
                 let items = palette::items(&fixtures::devices(), true);
-                app.set_palette_items(model(items));
+                app.set_palette_items(models(items));
                 app.set_palette_open(true);
                 shot(&app, 1440, 900)
             },
@@ -446,7 +439,7 @@ pub fn cases() -> Vec<Case> {
                 let app = populated(v)?;
                 let items = palette::filter(&palette::items(&fixtures::devices(), true), "tab");
                 app.set_palette_query("tab".into());
-                app.set_palette_items(model(items));
+                app.set_palette_items(models(items));
                 app.set_palette_open(true);
                 shot(&app, 1440, 900)
             },
@@ -464,7 +457,7 @@ pub fn cases() -> Vec<Case> {
             name: "snapshots-refusal",
             render: |v| {
                 let app = populated(v)?;
-                app.set_snapshots(model(fixtures::snapshots(RootMode::None)));
+                app.set_snapshots(models(fixtures::snapshots(RootMode::None)));
                 app.set_snapshots_open(true);
                 app.set_snap_banner_warning(true);
                 app.set_snap_banner("Pixel-ish 6.1 is Not rooted now. Snapshots taken with Full root can't be restored until Full root is set up again.".into());
@@ -700,7 +693,7 @@ pub fn cases() -> Vec<Case> {
             name: "settings-hosts",
             render: |v| {
                 let w = settings_window(v, settings::hosts::TAB)?;
-                w.set_hosts(model(fixtures::host_rows()));
+                w.set_hosts(models(fixtures::host_rows()));
                 shot(&w, 820, 700)
             },
         },
@@ -720,7 +713,7 @@ pub fn cases() -> Vec<Case> {
             name: "launcher-hibernated",
             render: |v| {
                 let app = launcher_with(v, &fixtures::hibernated_infos(), "Tablet 11")?;
-                app.set_snapshots(model(Vec::new()));
+                app.set_snapshots(models(Vec::new()));
                 shot(&app, 1440, 900)
             },
         },
@@ -728,7 +721,7 @@ pub fn cases() -> Vec<Case> {
             name: "launcher-pool",
             render: |v| {
                 let app = launcher_with(v, &fixtures::pool_infos(), "Shop base 1")?;
-                app.set_snapshots(model(Vec::new()));
+                app.set_snapshots(models(Vec::new()));
                 shot(&app, 1440, 900)
             },
         },
@@ -748,8 +741,8 @@ pub fn cases() -> Vec<Case> {
                 let app = populated(v)?;
                 let profiles = fixtures::profiles();
                 let images = fixtures::system_images();
-                app.set_profiles(model(device_form::profile_options(&profiles)));
-                app.set_images(model(device_form::image_rows(&images, &[])));
+                app.set_profiles(models(device_form::profile_options(&profiles)));
+                app.set_images(models(device_form::image_rows(&images, &[])));
                 let mut form = device_form::new_form(&profiles, &images, &[], RootChoice::Shell);
                 form.name = "Agent scratch".into();
                 device_form::apply_lean(&mut form, &profiles)?;
@@ -764,7 +757,7 @@ pub fn cases() -> Vec<Case> {
             name: "phones-empty",
             render: |v| {
                 let app = populated(v)?;
-                app.set_phones(model(Vec::new()));
+                app.set_phones(models(Vec::new()));
                 shot(&app, 1440, 900)
             },
         },
@@ -796,6 +789,6 @@ pub fn cases() -> Vec<Case> {
             },
         },
     ];
-    cases.extend(crate::root::golden_cases());
+    cases.extend(crate::root::goldens::cases());
     cases
 }

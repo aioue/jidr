@@ -251,6 +251,10 @@ pub trait DaemonContext: Send + Sync {
     /// Connection details of a running device (`not_found` if stopped).
     async fn connect_info(&self, device: Uuid) -> JidrResult<ConnectInfo>;
 
+    /// Saves the running device's memory and disk as snapshot `id`. The
+    /// device doesn't count as hung meanwhile.
+    async fn save_snapshot(&self, device: Uuid, id: &str) -> JidrResult<()>;
+
     /// Applies `f` to the stored device and saves it.
     async fn update_device(&self, device: Uuid, f: DeviceUpdate) -> JidrResult<Device>;
 

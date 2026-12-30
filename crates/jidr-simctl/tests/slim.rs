@@ -88,8 +88,7 @@ async fn slims_reads_back_and_unslims() {
     let before = simctl.disabled_services(UDID).await.unwrap();
     assert!(before.is_empty(), "settles, then reads: {before:?}");
 
-    let (off, on) = slim::changes(&before, true);
-    let mut off = off;
+    let (mut off, on) = slim::changes(&before, true);
     off.push("com.apple.flaky");
     let seen = AtomicUsize::new(0);
     simctl
