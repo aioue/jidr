@@ -64,28 +64,27 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// The named W3C keys the emulator turns into a key code (AOSP
 /// `KeyEventSender.cpp`, `kNonPrintableCodeMap`). It drops any other name
-/// without an error.
+/// without an error. `Cancel`, `Clear`, `Fn`, `FnLock`, `Hyper`, `Props` and
+/// `Super` are in its table too, but with key code 0, which does nothing.
 #[rustfmt::skip]
 const W3C_KEYS: &[&str] = &[
     "Again", "Alt", "AppSwitch", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowUp",
     "AudioBassBoostToggle", "AudioVolumeDown", "AudioVolumeMute", "AudioVolumeUp", "Backspace",
     "BrightnessDown", "BrightnessUp", "BrowserBack", "BrowserFavorites", "BrowserForward",
-    "BrowserHome", "BrowserRefresh", "BrowserSearch", "BrowserStop", "Cancel", "CapsLock",
-    "ChannelDown", "ChannelUp", "Clear", "Close", "ClosedCaptionToggle", "ContextMenu", "Control",
-    "Convert", "Copy", "Cut", "Delete", "Eject", "End", "Enter", "Escape", "Exit", "F1", "F10",
-    "F11", "F12", "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F2", "F20", "F21", "F22",
-    "F23", "F24", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "Find", "Fn", "FnLock", "GoBack",
-    "GoHome", "Guide", "HangulMode", "HanjaMode", "Help", "Hiragana", "Home", "Hyper", "Info",
-    "Insert", "KanaMode", "Katakana", "LaunchApplication1", "LaunchApplication2",
-    "LaunchAssistant", "LaunchCalendar", "LaunchContacts", "LaunchMail", "LaunchMediaPlayer",
-    "LaunchMusicPlayer", "LaunchPhone", "LaunchScreenSaver", "LaunchSpreadsheet",
-    "LaunchWebBrowser", "LogOff", "MailForward", "MailReply", "MailSend", "MediaFastForward",
-    "MediaLast", "MediaPlay", "MediaPlayPause", "MediaRecord", "MediaRewind", "MediaStop",
-    "MediaTrackNext", "MediaTrackPrevious", "Meta", "New", "NonConvert", "NumLock", "Open",
-    "PageDown", "PageUp", "Paste", "Pause", "Power", "Print", "PrintScreen", "Props", "Redo",
-    "Save", "ScrollLock", "Select", "Settings", "Shift", "SpeechInputToggle", "SpellCheck",
-    "Standby", "Super", "Tab", "Undo", "WakeUp", "ZenkakuHankaku", "ZoomIn", "ZoomOut",
-    "ZoomToggle",
+    "BrowserHome", "BrowserRefresh", "BrowserSearch", "BrowserStop", "CapsLock", "ChannelDown",
+    "ChannelUp", "Close", "ClosedCaptionToggle", "ContextMenu", "Control", "Convert", "Copy", "Cut",
+    "Delete", "Eject", "End", "Enter", "Escape", "Exit", "F1", "F10", "F11", "F12", "F13", "F14",
+    "F15", "F16", "F17", "F18", "F19", "F2", "F20", "F21", "F22", "F23", "F24", "F3", "F4", "F5",
+    "F6", "F7", "F8", "F9", "Find", "GoBack", "GoHome", "Guide", "HangulMode", "HanjaMode", "Help",
+    "Hiragana", "Home", "Info", "Insert", "KanaMode", "Katakana", "LaunchApplication1",
+    "LaunchApplication2", "LaunchAssistant", "LaunchCalendar", "LaunchContacts", "LaunchMail",
+    "LaunchMediaPlayer", "LaunchMusicPlayer", "LaunchPhone", "LaunchScreenSaver",
+    "LaunchSpreadsheet", "LaunchWebBrowser", "LogOff", "MailForward", "MailReply", "MailSend",
+    "MediaFastForward", "MediaLast", "MediaPlay", "MediaPlayPause", "MediaRecord", "MediaRewind",
+    "MediaStop", "MediaTrackNext", "MediaTrackPrevious", "Meta", "New", "NonConvert", "NumLock",
+    "Open", "PageDown", "PageUp", "Paste", "Pause", "Power", "Print", "PrintScreen", "Redo", "Save",
+    "ScrollLock", "Select", "Settings", "Shift", "SpeechInputToggle", "SpellCheck", "Standby",
+    "Tab", "Undo", "WakeUp", "ZenkakuHankaku", "ZoomIn", "ZoomOut", "ZoomToggle",
 ];
 
 /// Our key names → W3C `KeyboardEvent.key` values the emulator accepts.
@@ -287,8 +286,9 @@ mod tests {
         ] {
             assert_eq!(key_name(k).unwrap(), k);
         }
-        // The emulator drops names it doesn't know without saying so.
-        for bad in ["nosuch", "escape", "KEYCODE1", "ab"] {
+        // The emulator drops names it doesn't know, or has no key code for,
+        // without saying so.
+        for bad in ["nosuch", "escape", "KEYCODE1", "ab", "Fn", "Clear"] {
             let e = key_name(bad).unwrap_err();
             assert!(e.message.contains("W3C key name"), "{}", e.message);
         }
