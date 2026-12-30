@@ -7,49 +7,83 @@ use common::Env;
 
 const LOG_LINES: usize = 20_000;
 
-/// `jidr logcat -f` on a device that logs `line 1` to `line 20000` at once,
-/// left until the pipe is full and it waits for its reader.
-fn follow_a_long_log(e: &Env) -> std::process::Child {
-    e.ok(&["device", "create", "P", "--image", "35"]);
-    e.ok(&["device", "start", "P"]);
-    jidr_testkit::install_fake_fn(&e.studio().join("platform-tools"), "adb", |call, reply| {
-        if call.arg(0) == "logcat" {
-            let text: String = (1..=LOG_LINES).map(|n| format!("line {n}\n")).collect();
-            reply.out(text);
-            reply.wait(std::time::Duration::from_secs(30));
-        }
-        0
-    })
-    .unwrap();
-    let child = e.spawn(&["logcat", "P", "-f"]);
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    child
+/// A running `jidr logcat -f` on a device that logs `line 1` to `line 20000`
+/// at once. It has printed the first line, and then nobody read until the pipe
+/// was full. Killed when dropped, and after a minute, so no read hangs.
+struct LongLog {
+    child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+    _done: std::sync::mpsc::Sender<()>,
 }
 
-/// Reads the lines `child` prints until the last one or the end, checking that
-/// none is missing; returns how many came.
-fn read_log(child: &mut std::process::Child) -> usize {
-    use std::io::BufRead;
-    let mut seen = 0;
-    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
-        seen += 1;
-        assert_eq!(line.unwrap(), format!("line {seen}"));
-        if seen == LOG_LINES {
-            break;
-        }
+impl LongLog {
+    fn follow(e: &Env) -> Self {
+        e.ok(&["device", "create", "P", "--image", "35"]);
+        e.ok(&["device", "start", "P"]);
+        jidr_testkit::install_fake_fn(&e.studio().join("platform-tools"), "adb", |call, reply| {
+            if call.arg(0) == "logcat" {
+                let text: String = (1..=LOG_LINES).map(|n| format!("line {n}\n")).collect();
+                reply.out(text);
+                reply.wait(std::time::Duration::from_secs(60));
+            }
+            0
+        })
+        .unwrap();
+        let mut child = e.spawn(&["logcat", "P", "-f"]);
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+        let (_done, dropped) = std::sync::mpsc::channel::<()>();
+        let late = child.clone();
+        std::thread::spawn(move || {
+            let minute = std::time::Duration::from_secs(60);
+            if dropped.recv_timeout(minute) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let _ = late.lock().unwrap().kill();
+            }
+        });
+        let mut log = Self {
+            child,
+            stdout,
+            _done,
+        };
+        // A printed line says that Ctrl-C is handled from here on.
+        assert_eq!(log.line().as_deref(), Some("line 1"));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        log
     }
-    seen
+
+    fn line(&mut self) -> Option<String> {
+        use std::io::BufRead;
+        let mut line = String::new();
+        let n = self.stdout.read_line(&mut line).unwrap();
+        (n > 0).then(|| line.trim_end().to_string())
+    }
+
+    /// Reads on until the last line or the end, checking that none is missing;
+    /// the number of the last one.
+    fn read(&mut self) -> usize {
+        let mut seen = 1;
+        while seen < LOG_LINES {
+            let Some(line) = self.line() else { break };
+            seen += 1;
+            assert_eq!(line, format!("line {seen}"));
+        }
+        seen
+    }
+}
+
+impl Drop for LongLog {
+    fn drop(&mut self) {
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 /// Regression: `logcat -f` dropped lines while its reader was slow.
 #[test]
 fn logcat_follow_loses_no_line_to_a_slow_reader() {
     let e = Env::new();
-    let mut child = follow_a_long_log(&e);
-    let seen = read_log(&mut child);
-    let _ = child.kill();
-    let _ = child.wait();
-    assert_eq!(seen, LOG_LINES);
+    assert_eq!(LongLog::follow(&e).read(), LOG_LINES);
 }
 
 /// Regression: a Ctrl-C was missed while lines were waiting to be printed.
@@ -57,18 +91,18 @@ fn logcat_follow_loses_no_line_to_a_slow_reader() {
 #[test]
 fn ctrl_c_ends_logcat_follow_with_lines_still_waiting() {
     let e = Env::new();
-    let mut child = follow_a_long_log(&e);
+    let mut log = LongLog::follow(&e);
+    let pid = log.child.lock().unwrap().id().to_string();
     let int = std::process::Command::new("kill")
-        .args(["-s", "INT", &child.id().to_string()])
+        .args(["-s", "INT", &pid])
         .status()
         .unwrap();
     assert!(int.success());
     // Nothing reads yet, so the signal is there before the next line is.
     std::thread::sleep(std::time::Duration::from_millis(500));
-    let seen = read_log(&mut child);
-    let _ = child.kill();
-    let status = child.wait().unwrap();
-    assert!(seen > 0 && seen < LOG_LINES, "{seen} lines after Ctrl-C");
+    let seen = log.read();
+    assert!(seen < LOG_LINES, "it printed every line after Ctrl-C");
+    let status = log.child.lock().unwrap().wait().unwrap();
     assert!(status.success(), "{status}");
 }
 
