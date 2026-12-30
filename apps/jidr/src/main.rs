@@ -463,10 +463,10 @@ async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
     let mut rx = c.queued_events("logcat");
     let mut reconnects = c.subscribe_reconnects();
     let device = params["device"].as_str().unwrap_or_default().to_string();
-    // From the last line on: the ones before it are printed already.
+    // From the device's last line on, not the whole buffer once more.
     let mut again = params.clone();
     again["lines"] = json!(1);
-    let id = tokio::select! {
+    let mut id = tokio::select! {
         biased;
         _ = ctrl_c.as_mut() => return Ok(()),
         r = c.call("logcat.follow", params) => r?["following"].clone(),
@@ -505,11 +505,24 @@ async fn follow_logcat(c: &Client, out: Out, params: Value) -> JidrResult<()> {
                     r = c.call("logcat.follow", again.clone()) => r,
                 };
                 match followed {
-                    Ok(_) => output::note(format!(
-                        "Reconnected; what {device} logged in the meantime may be missing."
-                    )),
+                    Ok(v) => {
+                        // Another device may have the name by now.
+                        id = v["following"].clone();
+                        output::note(format!(
+                            "Reconnected; what {device} logged in the meantime may be missing."
+                        ));
+                    }
                     // Gone again: the next reconnect asks once more.
                     Err(e) if jidr_client::is_lost(&e) => {}
+                    // The same call was fine before, but for `lines`, which
+                    // Jidr 0.12 doesn't know.
+                    Err(mut e) if e.code == ErrorCode::Usage => {
+                        e.message = format!(
+                            "the log of {device} ended with the connection, and the server can't go on from the last line (upgrade jidr there): {}",
+                            e.message
+                        );
+                        return Err(e);
+                    }
                     Err(e) => return Err(e),
                 }
             }
