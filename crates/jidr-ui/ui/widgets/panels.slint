@@ -5,13 +5,19 @@
 import { Theme } from "../theme.slint";
 import { Platform } from "../platform.slint";
 import { Icons } from "../icons.slint";
-import { T, Role, Tone, Icon, Button, ButtonKind, Pill, Toggle, Segmented, TextField, Hint, Scroll, Checkbox } from "../components/base.slint";
+import { T, Role, Tone, Icon, Button, ButtonKind, Pill, Hint, Scroll } from "../components/base.slint";
 import { WidgetsVm } from "../types.slint";
+import { LinkedCheckbox, LinkedField, LinkedSegmented, LinkedToggle, PanelDevice } from "linked.slint";
 import { RootDevTools } from "../../src/root/root.slint";
 
 /// Slider (`.slider`) 0–100 with a linked value field.
 export component Slider inherits Rectangle {
-    in-out property <float> value;
+    in property <float> value;
+    /// Where the thumb is: `value`, until it is dragged.
+    property <float> at: value;
+    property <int> switches: PanelDevice.switches;
+    changed value => { root.at = root.value; }
+    changed switches => { root.at = root.value; }
     in property <float> maximum: 100;
     callback released(float);
     height: 30px;
@@ -24,12 +30,12 @@ export component Slider inherits Rectangle {
         background: Theme.surface-sunken;
         Rectangle {
             x: Theme.rtl ? parent.width - self.width : 0px;
-            width: parent.width * clamp(root.value / root.maximum, 0, 1);
+            width: parent.width * clamp(root.at / root.maximum, 0, 1);
             border-radius: 2px;
             background: Theme.accent-fill;
         }
         Rectangle {
-            property <length> pos: parent.width * clamp(root.value / root.maximum, 0, 1);
+            property <length> pos: parent.width * clamp(root.at / root.maximum, 0, 1);
             x: (Theme.rtl ? parent.width - pos : pos) - 8px;
             width: 16px;
             height: 16px;
@@ -46,29 +52,29 @@ export component Slider inherits Rectangle {
             moved => {
                 if (self.pressed) {
                     let f = clamp((Theme.rtl ? parent.width - self.mouse-x : self.mouse-x) / parent.width, 0, 1);
-                    root.value = round(f * root.maximum);
+                    root.at = round(f * root.maximum);
                 }
             }
             pointer-event(ev) => {
                 if (ev.kind == PointerEventKind.down) {
                     let f = clamp((Theme.rtl ? parent.width - self.mouse-x : self.mouse-x) / parent.width, 0, 1);
-                    root.value = round(f * root.maximum);
+                    root.at = round(f * root.maximum);
                 }
                 if (ev.kind == PointerEventKind.up) {
-                    root.released(root.value);
+                    root.released(root.at);
                 }
             }
         }
     }
-    TextField {
+    LinkedField {
         x: Theme.rtl ? 0px : parent.width - 76px;
         width: 76px;
-        text: round(root.value);
+        value: round(root.at);
         unit: "%";
         mono: true;
         accepted(t) => {
-            root.value = clamp(t.to-float(), 0, root.maximum);
-            root.released(root.value);
+            root.at = clamp(t.to-float(), 0, root.maximum);
+            root.released(root.at);
         }
     }
 }
@@ -95,10 +101,10 @@ component ToggleRow inherits Rectangle {
         height: 20px;
         text: root.text;
     }
-    Toggle {
+    LinkedToggle {
         x: Theme.rtl ? 0px : parent.width - self.width;
         y: 1px;
-        checked: root.checked;
+        value: root.checked;
         toggled(v) => { root.toggled(v); }
     }
     if root.hint != "": Hint {
@@ -237,11 +243,11 @@ export component NetworkPanel inherits VerticalLayout {
     VerticalLayout {
         spacing: 8px;
         Cap { text: @tr("Mobile signal"); }
-        Segmented {
+        LinkedSegmented {
             items: ["0", "1", "2", "3", "4"];
             mono: true;
             stretch: true;
-            selected: root.vm.signal;
+            value: root.vm.signal;
             changed(i) => { root.action("phone.signal", i); }
         }
         Hint { height: 15px; text: @tr("Bars shown in Android's status bar."); }
@@ -252,16 +258,16 @@ export component NetworkPanel inherits VerticalLayout {
         Cap { text: @tr("HTTP proxy"); }
         HorizontalLayout {
             spacing: 6px;
-            TextField {
-                text: root.vm.proxy-host;
+            LinkedField {
+                value: root.vm.proxy-host;
                 placeholder: "10.0.2.2";
                 mono: true;
                 edited(t) => { root.action("network.proxy-host", t); }
                 accepted => { root.action("network.proxy.set", ""); }
             }
-            TextField {
+            LinkedField {
                 width: 72px;
-                text: root.vm.proxy-port;
+                value: root.vm.proxy-port;
                 placeholder: "8080";
                 mono: true;
                 edited(t) => { root.action("network.proxy-port", t); }
@@ -304,10 +310,10 @@ component NumberRow inherits Rectangle {
         text: root.label;
         color: Theme.text-secondary;
     }
-    TextField {
+    LinkedField {
         x: Theme.rtl ? 0px : 116px;
         width: parent.width - 116px;
-        text: root.value;
+        value: root.value;
         unit: root.unit;
         mono: true;
         accepted(t) => { root.set(t); }
@@ -325,11 +331,11 @@ export component SensorsPanel inherits VerticalLayout {
     VerticalLayout {
         spacing: 8px;
         Cap { text: @tr("Rotation"); }
-        Segmented {
+        LinkedSegmented {
             items: ["0°", "90°", "180°", "270°"];
             mono: true;
             stretch: true;
-            selected: root.vm.rotation;
+            value: root.vm.rotation;
             changed(i) => { root.action("sensor.rotate", i * 90); }
         }
         Hint { height: 15px; text: @tr("Turns the device; apps that allow rotation follow."); }
@@ -377,8 +383,8 @@ export component MorePanel inherits Rectangle {
             VerticalLayout {
                 spacing: 8px;
                 Cap { text: @tr("Phone"); }
-                TextField {
-                    text: root.vm.phone-number;
+                LinkedField {
+                    value: root.vm.phone-number;
                     placeholder: "+218 91 234 5678";
                     mono: true;
                     edited(t) => { root.action("phone.number", t); }
@@ -390,8 +396,8 @@ export component MorePanel inherits Rectangle {
                     Button { small: true; text: @tr("Answer"); clicked => { root.action("phone.call", "accept"); } }
                     Button { small: true; has-icon: true; icon: Icons.phone-off; text: @tr("End"); clicked => { root.action("phone.call", "end"); } }
                 }
-                TextField {
-                    text: root.vm.sms-text;
+                LinkedField {
+                    value: root.vm.sms-text;
                     placeholder: @tr("SMS text");
                     edited(t) => { root.action("phone.sms-text", t); }
                 }
@@ -407,8 +413,8 @@ export component MorePanel inherits Rectangle {
                 T { height: 16px; text: @tr("Android ID"); color: Theme.text-secondary; }
                 HorizontalLayout {
                     spacing: 6px;
-                    TextField {
-                        text: root.vm.android-id;
+                    LinkedField {
+                        value: root.vm.android-id;
                         placeholder: @tr("16 hex digits");
                         mono: true;
                         edited(t) => { root.action("identity.android-id", t); }
@@ -477,11 +483,11 @@ export component MorePanel inherits Rectangle {
                 ToggleRow { text: @tr("Pointer location"); checked: root.vm.pointer-location; toggled(v) => { root.action("dev.pointer_location", v ? "true" : "false"); } }
                 ToggleRow { text: @tr("Layout bounds"); checked: root.vm.layout-bounds; toggled(v) => { root.action("dev.layout_bounds", v ? "true" : "false"); } }
                 T { height: 16px; text: @tr("Animation scale"); color: Theme.text-secondary; }
-                Segmented {
+                LinkedSegmented {
                     items: ["0", "0.5", "1", "1.5", "2", "5", "10"];
                     mono: true;
                     stretch: true;
-                    selected: root.vm.animation;
+                    value: root.vm.animation;
                     changed(i) => { root.action("dev.animation", i); }
                 }
             }
@@ -489,8 +495,8 @@ export component MorePanel inherits Rectangle {
             VerticalLayout {
                 spacing: 8px;
                 Cap { text: @tr("Clipboard"); }
-                TextField {
-                    text: root.vm.clipboard;
+                LinkedField {
+                    value: root.vm.clipboard;
                     placeholder: @tr("Text for the device clipboard");
                     edited(t) => { root.action("clipboard.text", t); }
                 }
@@ -533,10 +539,10 @@ export component MorePanel inherits Rectangle {
             VerticalLayout {
                 spacing: 8px;
                 Cap { text: @tr("Back camera"); }
-                Segmented {
+                LinkedSegmented {
                     items: [@tr("Emulated"), @tr("Webcam"), @tr("Scene"), @tr("camera" => "None")];
                     stretch: true;
-                    selected: root.vm.camera-back;
+                    value: root.vm.camera-back;
                     changed(i) => { root.action("camera.back", i); }
                 }
                 Hint { height: 15px; text: @tr("Applies the next time the device starts."); }
@@ -591,10 +597,9 @@ component GpsField inherits VerticalLayout {
     callback edited(string);
     callback accepted();
     spacing: 5px;
-    changed value => { field.text = root.value; }
     T { height: 16px; text: root.label; role: Role.label; color: Theme.text-secondary; }
-    field := TextField {
-        text: root.value;
+    LinkedField {
+        value: root.value;
         unit: root.unit;
         mono: true;
         edited(t) => { root.edited(t); }
@@ -811,7 +816,7 @@ export component GpsPanel inherits VerticalLayout {
                 tooltip: !root.vm.route-active ? @tr("Play the route") : root.vm.route-paused ? @tr("Resume the route") : @tr("Pause the route");
                 clicked => { root.action("gps.route.toggle", ""); }
             }
-            Segmented {
+            LinkedSegmented {
                 x: Theme.rtl ? parent.width - 44px - self.width : 44px;
                 y: 47px;
                 width: 120px;
@@ -819,14 +824,14 @@ export component GpsPanel inherits VerticalLayout {
                 items: ["1×", "2×", "4×"];
                 mono: true;
                 stretch: true;
-                selected: root.vm.route-speed;
+                value: root.vm.route-speed;
                 changed(i) => { root.action("gps.route.speed", i); }
             }
-            Checkbox {
+            LinkedCheckbox {
                 x: Theme.rtl ? 12px : parent.width - 12px - self.width;
                 y: 53px;
                 text: @tr("Loop");
-                checked: root.vm.route-loop;
+                value: root.vm.route-loop;
                 toggled(v) => { root.action("gps.route.loop", v ? "true" : "false"); }
             }
             T {

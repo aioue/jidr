@@ -2,7 +2,7 @@
 //! PRODUCT.md §7 fixtures. Rendered by `examples/snapshot.rs`.
 
 use jidr_core::RootMode;
-use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::i18n::{self, Lang};
 use crate::launcher::models;
@@ -477,6 +477,9 @@ pub fn cases() -> Vec<Case> {
                 let app = populated(v)?;
                 app.set_snapshots_open(true);
                 app.set_save_name("Before checkout test".into());
+                let selected = app.get_selected() as usize;
+                let device = app.get_devices().row_data(selected);
+                app.set_save_device_name(device.map(|d| d.name).unwrap_or_default());
                 app.set_save_root_kind(crate::RootKind::Full);
                 app.set_save_root_tag("Taken with: Full root".into());
                 app.set_save_hint("Its other snapshots are 2.1 and 2.4 GB.".into());
