@@ -130,6 +130,16 @@ async fn lcd_size(t: &Target) -> JidrResult<(u32, u32)> {
     }
 }
 
+/// How long a screenshot waits for Android to tell how its screen is turned.
+/// The image itself doesn't need Android, so it also works when that hangs.
+const SCREEN_WITHIN: Duration = Duration::from_secs(5);
+
+/// The screen's size and rotation ([`jidr_adb::Adb::screen`]), unless Android
+/// takes longer than `within`.
+async fn shown_screen(adb: &jidr_adb::Adb, within: Duration) -> Option<((u32, u32), u8)> {
+    tokio::time::timeout(within, adb.screen()).await.ok()?.ok()
+}
+
 /// The quarter turns, counter-clockwise, from an emulator image to a screen
 /// that Android shows turned by `shown`.
 fn turn_to(shown: u8, image: &pb::ImageFormat) -> u8 {
@@ -174,7 +184,7 @@ pub async fn call(
             // may show the screen another way (an app that forces landscape on
             // an upright device): turn the image to match, so that a point in
             // it is the point input.tap taps.
-            let screen = t.adb().screen().await.ok();
+            let screen = shown_screen(&t.adb(), SCREEN_WITHIN).await;
             let turn = screen.map_or(0, |(_, shown)| turn_to(shown, &format));
             if turn != 0 && !png.is_empty() {
                 (png, w, h) = jidr_core::shot::turn_png(&png, turn)?;
@@ -511,6 +521,18 @@ pub fn fit(px: &[u8], w: u32, h: u32, size: (u32, u32)) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a hung Android held a screenshot up for minutes.
+    #[tokio::test]
+    async fn a_hung_android_does_not_hold_up_a_screenshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = json!([{ "sleep_ms": 30_000 }]);
+        let adb = jidr_testkit::install_fake(dir.path(), "adb", &rules).unwrap();
+        let asked = std::time::Instant::now();
+        let screen = shown_screen(&jidr_adb::Adb::new(adb), Duration::from_millis(300)).await;
+        assert_eq!(screen, None);
+        assert!(asked.elapsed() < Duration::from_secs(20), "it waited");
+    }
 
     #[test]
     fn a_screenshot_turns_only_when_the_screen_and_the_device_differ() {

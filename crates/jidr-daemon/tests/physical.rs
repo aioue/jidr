@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::Harness;
+use common::{Harness, next_event};
 use jidr_testkit::{Call, Reply, install_fake_fn};
 use serde_json::{Value, json};
 
@@ -89,7 +89,7 @@ fn answer(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
             }
             cmd => reply.out(format!("ran: {cmd}\n")),
         },
-        "install" => reply.out("Performing Streamed Install\nSuccess\n"),
+        "install" | "install-multiple" => reply.out("Performing Streamed Install\nSuccess\n"),
         "push" => reply.out(format!("{a1}: 1 file pushed\n")),
         "pull" => {
             let _ = std::fs::write(a2, "fake mp4\n");
@@ -119,16 +119,6 @@ fn fake_adb(h: &Harness) -> PathBuf {
 
 fn calls(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("calls.log")).unwrap_or_default()
-}
-
-/// Reads notifications until one with `topic` arrives.
-async fn next_event(c: &mut common::Conn, topic: &str) -> Value {
-    loop {
-        let v = c.read().await;
-        if v["method"] == "event" && v["params"]["topic"] == topic {
-            return v["params"]["data"].clone();
-        }
-    }
 }
 
 #[tokio::test]
@@ -257,6 +247,16 @@ async fn screenshots_input_files_logcat_shell_and_reboot_go_through_adb() {
         json!({ "device": d, "apk": apk, "replace": true }),
     )
     .await;
+    c.ok(
+        "physical.install",
+        json!({ "device": d, "apk": apk, "splits": [apk] }),
+    )
+    .await;
+    c.ok(
+        "physical.install",
+        json!({ "device": d, "apk": apk, "replace": false }),
+    )
+    .await;
     let pushed = c
         .ok("physical.push", json!({ "device": d, "local": apk }))
         .await;
@@ -291,6 +291,9 @@ async fn screenshots_input_files_logcat_shell_and_reboot_go_through_adb() {
         "-s R5CT1234ABC shell input keyevent 4",
         "-s R5CT1234ABC shell input text 'hi%sthere'",
         "-s R5CT1234ABC install -r",
+        // An omitted `replace` still replaces; only `false` refuses to.
+        "-s R5CT1234ABC install-multiple -r",
+        "-s R5CT1234ABC install -R",
         "-s R5CT1234ABC push",
         "-s R5CT1234ABC pull /sdcard/Download/jidr-test/a.txt",
         "-s R5CT1234ABC logcat -d -t 50",
@@ -463,6 +466,45 @@ async fn logcat_follow_takes_a_phone_serial() {
     h.stop().await;
 }
 
+/// Regression: `logcat -f -n N` ignored N and replayed the whole buffer.
+#[tokio::test]
+async fn logcat_follow_starts_with_the_last_lines() {
+    let h = Harness::start().await;
+    let dir = fake_adb(&h);
+    let mut c = h.client().await;
+    c.ok(
+        "logcat.follow",
+        json!({ "device": "R5CT1234ABC", "lines": 3, "filter": ["App:I", "*:S"] }),
+    )
+    .await;
+    next_event(&mut c, "logcat").await;
+    let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
+    assert!(
+        calls.contains("logcat -v threadtime -T 3 App:I *:S"),
+        "{calls}"
+    );
+    h.stop().await;
+}
+
+/// Regression: a filter such as `-f<file>` reached logcat as an option and
+/// wrote a file on the device.
+#[tokio::test]
+async fn logcat_filters_that_are_options_are_refused() {
+    let h = Harness::start().await;
+    let dir = fake_adb(&h);
+    let mut c = h.client().await;
+    for method in ["physical.logcat", "logcat.follow", "logcat.dump"] {
+        for filter in [json!(["-f/sdcard/v.txt"]), json!(["App:I", "--clear"])] {
+            let e = c
+                .err(method, json!({ "device": "R5CT1234ABC", "filter": filter }))
+                .await;
+            assert_eq!(e["data"]["code"], "usage", "{method} {filter}: {e}");
+        }
+    }
+    assert!(!calls(&dir).contains(" logcat "), "{}", calls(&dir));
+    h.stop().await;
+}
+
 #[tokio::test]
 async fn only_the_phone_shell_is_destructive() {
     let h = Harness::start().await;
@@ -485,4 +527,28 @@ async fn only_the_phone_shell_is_destructive() {
         assert_eq!(s["locksDevice"], false, "phones have no Jidr lock: {s}");
     }
     h.stop().await;
+}
+
+/// Regression: every command for one phone first read every phone's battery,
+/// so a slow one held up the others.
+#[tokio::test]
+async fn only_list_and_details_read_the_battery() {
+    let h = Harness::start().await;
+    let dir = fake_adb(&h);
+    let mut c = h.client().await;
+    let reads = || calls(&dir).matches("dumpsys battery").count();
+    c.ok(
+        "physical.tap",
+        json!({ "device": "R5CT1234ABC", "x": 1, "y": 2 }),
+    )
+    .await;
+    assert_eq!(reads(), 0, "{}", calls(&dir));
+    for (method, params) in [
+        ("physical.list", json!({})),
+        ("physical.details", json!({ "device": "R5CT1234ABC" })),
+    ] {
+        let before = reads();
+        c.ok(method, params).await;
+        assert!(reads() > before, "{method}");
+    }
 }

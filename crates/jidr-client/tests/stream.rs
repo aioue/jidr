@@ -551,7 +551,7 @@ mod remote {
 
     #[tokio::test]
     async fn a_remote_stream_runs_its_own_ssh_and_dropping_it_ends_it() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let (d, c, _ssh, log) = remote_client(tmp.path()).await;
         let listener = emulator_with_adb(&d, &c).await;
         assert_eq!(runs(&log), 1, "the client's own ssh");
@@ -574,7 +574,7 @@ mod remote {
 
     #[tokio::test]
     async fn a_remote_refusal_is_typed_and_a_broken_stream_names_the_host() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let (d, c, _ssh, _log) = remote_client(tmp.path()).await;
         c.call("device.create", json!({ "name": "S", "image": "35" }))
             .await
@@ -606,7 +606,7 @@ mod remote {
         use tokio::io::{AsyncBufReadExt, BufReader};
         use tokio::net::UnixListener;
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let socket = tmp.path().join("old.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         tokio::spawn(async move {
@@ -675,7 +675,7 @@ mod remote {
     async fn a_remote_screen_streams_frames_and_input_and_a_broken_link_names_the_host() {
         use jidr_client::stream::{ScreenEvent, TouchAction};
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let (d, c, ssh, log) = remote_client(tmp.path()).await;
         super::screen::running(&d, &c).await;
         // Only an ssh started from now on (the screen's) watches `stop`.
@@ -806,7 +806,7 @@ mod remote {
     /// `stream.open` at all: either way the client says it is too old.
     #[tokio::test]
     async fn an_older_server_refusing_a_screen_open_is_a_daemon_stale_error() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let cases = [
             (
                 "fields",
@@ -844,7 +844,7 @@ mod remote {
     /// A server with screen streams: its refusals stay what they are.
     #[tokio::test]
     async fn a_screen_refusal_from_a_current_server_stays_typed() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let refusal = json!({
             "code": -32000,
             "message": "no device named 'P'",
@@ -862,7 +862,7 @@ mod remote {
     /// 0.11.0: a refusal that isn't an older server's stays typed.
     #[tokio::test]
     async fn a_screen_not_found_from_a_server_saying_0_11_0_stays_typed() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = jidr_testkit::short_tempdir().unwrap();
         let refusal = json!({
             "code": -32000,
             "message": "no device named 'Pixl'",

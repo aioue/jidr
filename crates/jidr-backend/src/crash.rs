@@ -69,7 +69,6 @@ impl AospBackend {
             if let Some(code) = self.exited_within(info, HEARTBEAT_EVERY).await {
                 return (CrashKind::Exited, code);
             }
-            // Heartbeat.
             if controller.is_none() {
                 controller = grpc::connect(info).await.ok().map(|(c, _)| c);
             }

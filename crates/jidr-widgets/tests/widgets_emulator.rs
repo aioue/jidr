@@ -7,25 +7,6 @@ mod common;
 
 use serde_json::json;
 
-/// The display rotation (0–3) in `dumpsys window` output.
-fn rotation_in(out: &str) -> Option<u32> {
-    out.lines().find_map(|l| {
-        l.trim()
-            .strip_prefix("mRotation=")
-            .and_then(|r| r.split_whitespace().next()?.parse().ok())
-    })
-}
-
-/// `dumpsys window` plus the auto-rotate setting, for rotation waits.
-const ROTATION_STATE: &str =
-    "dumpsys window; echo accelerometer_rotation=$(settings get system accelerometer_rotation)";
-const ROTATION_LINES: &[&str] = &[
-    "mRotation=",
-    "mCurrentFocus",
-    "mFocusedApp",
-    "accelerometer_rotation",
-];
-
 /// Rotates the physical model to `angle` and waits for the window manager to
 /// report `want`. Sends the rotation once more after 10 s: a sensor sample
 /// can be missed while the HAL batches.
@@ -33,7 +14,7 @@ async fn rotate_to(env: &common::Env, angle: u32, want: u32) {
     env.call("sensor.rotate", json!({ "angle": angle })).await;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
-        if rotation_in(&env.shell("dumpsys window")) == Some(want) {
+        if common::rotation_in(&env.shell(common::WINDOW_STATE)) == Some(want) {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -41,10 +22,10 @@ async fn rotate_to(env: &common::Env, angle: u32, want: u32) {
     env.call("sensor.rotate", json!({ "angle": angle })).await;
     env.eventually_shell(
         &format!("rotation {angle}°"),
-        ROTATION_STATE,
-        ROTATION_LINES,
+        common::WINDOW_STATE,
+        common::WINDOW_LINES,
         &format!("sent sensor.rotate {angle} twice"),
-        |out| rotation_in(out) == Some(want),
+        |out| common::rotation_in(out) == Some(want),
     )
     .await;
 }
@@ -166,31 +147,7 @@ async fn widgets_core_commands() {
     // Rotation: the window manager follows the physical model. Auto-rotate
     // on, and Settings in front (the launcher is portrait-only).
     env.shell("settings put system accelerometer_rotation 1");
-    let settings_focused = |out: &str| {
-        out.lines().any(|l| {
-            (l.contains("mCurrentFocus") || l.contains("mFocusedApp"))
-                && l.contains("com.android.settings")
-        })
-    };
-    let launched = env
-        .call("app.launch", json!({ "package": "com.android.settings" }))
-        .await;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::time::Instant::now() < deadline && !settings_focused(&env.shell("dumpsys window")) {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    }
-    if !settings_focused(&env.shell("dumpsys window")) {
-        env.call("app.launch", json!({ "package": "com.android.settings" }))
-            .await;
-    }
-    env.eventually_shell(
-        "Settings focused",
-        ROTATION_STATE,
-        ROTATION_LINES,
-        &format!("app.launch com.android.settings (twice if needed) returned {launched}"),
-        settings_focused,
-    )
-    .await;
+    env.open_settings().await;
     rotate_to(&env, 90, 1).await;
     // The space input.tap uses follows the rotation.
     let screen = env.call("input.screen", json!({})).await;

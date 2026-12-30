@@ -168,8 +168,6 @@ fn languages(dir: &Path) -> Result<Vec<String>> {
     Ok(out)
 }
 
-// ---------------------------------------------------------------- extraction
-
 /// Every message, in source order (files sorted by path), merged by key.
 fn extract(root: &Path) -> Result<Vec<Msg>> {
     let mut files = Vec::new();
@@ -371,8 +369,6 @@ fn scan_rust(text: &str) -> Result<Vec<Key>> {
     }
     Ok(out)
 }
-
-// ------------------------------------------------------------------- PO files
 
 fn escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
@@ -586,8 +582,6 @@ fn parse_po(text: &str) -> Result<(String, BTreeMap<Key, Translation>)> {
     }
     Ok((header, map))
 }
-
-// ---------------------------------------------------------------------- lint
 
 /// `{}`, `{0}`, `{n}` … in order of appearance (`{{` / `}}` are escapes).
 fn placeholders(s: &str) -> Vec<String> {

@@ -40,11 +40,15 @@ fn answer(dir: &Path, call: &Call, reply: &mut Reply) -> i32 {
             }
             cmd => reply.out(format!("ran: {cmd}\n")),
         },
-        "install" => {
+        "install" | "install-multiple" => {
             let apk = call.rest().last().map(String::as_str).unwrap_or_default();
             reply.out("Performing Streamed Install\n");
             if apk.contains("bad-sig") {
                 reply.err(format!("adb: failed to install {apk}: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package signatures do not match]\n"));
+                return 1;
+            }
+            if call.rest().iter().any(|a| a.contains("needs-splits")) {
+                reply.err(format!("adb: failed to install {apk}: Failure [INSTALL_FAILED_MISSING_SPLIT: Missing split for com.example]\n"));
                 return 1;
             }
             reply.out("Success\n");
@@ -162,7 +166,84 @@ async fn install_success_and_signature_mismatch() {
     let data = err.data.unwrap();
     assert_eq!(data["reason"], "INSTALL_FAILED_UPDATE_INCOMPATIBLE");
     assert_eq!(data["signature_mismatch"], true);
+    assert_eq!(data["detail"], "Existing package signatures do not match");
+    assert!(
+        err.message.contains("signatures do not match"),
+        "{}",
+        err.message
+    );
+    // Not replacing must say so: Android replaces by default.
+    assert!(
+        calls(dir.path())
+            .iter()
+            .any(|c| c.ends_with("install -R /tmp/bad-sig.apk"))
+    );
     dev.uninstall("com.example").await.unwrap();
+}
+
+/// Android 8.1's `pm` has no `-R`: it doesn't replace unless told to.
+#[tokio::test]
+async fn not_replacing_works_on_an_android_without_the_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = install_fake_fn(dir.path(), "adb", |call, reply| {
+        let args = call.rest();
+        if args.iter().any(|a| a == "-R") {
+            reply.err("Exception occurred while executing:\njava.lang.IllegalArgumentException: Unknown option -R\n");
+            return 1;
+        }
+        if args.iter().any(|a| a.contains("installed")) {
+            reply.err("adb: failed to install /tmp/installed.apk: Failure [INSTALL_FAILED_ALREADY_EXISTS: Attempt to re-install com.example without first uninstalling.]\n");
+            return 1;
+        }
+        reply.out("Success\n");
+        0
+    })
+    .unwrap();
+    let adb = Adb::new(bin);
+    let opts = InstallOptions::default();
+    adb.install(Path::new("/tmp/new.apk"), opts).await.unwrap();
+    let err = adb
+        .install(Path::new("/tmp/installed.apk"), opts)
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["reason"], "INSTALL_FAILED_ALREADY_EXISTS");
+}
+
+#[tokio::test]
+async fn splits_install_in_one_session_after_the_base() {
+    let (dir, adb) = fake();
+    let dev = adb.device("emulator-5554");
+    let opts = InstallOptions {
+        replace: true,
+        ..Default::default()
+    };
+    let splits = ["/tmp/config.arm64_v8a.apk", "/tmp/config.en.apk"].map(PathBuf::from);
+    dev.install_with_splits(Path::new("/tmp/base.apk"), &splits, opts)
+        .await
+        .unwrap();
+    assert!(calls(dir.path()).iter().any(|c| c.ends_with(
+        "install-multiple -r /tmp/base.apk /tmp/config.arm64_v8a.apk /tmp/config.en.apk"
+    )));
+}
+
+#[tokio::test]
+async fn a_base_without_its_splits_says_what_is_missing() {
+    let (_dir, adb) = fake();
+    let err = adb
+        .device("emulator-5554")
+        .install(
+            Path::new("/tmp/needs-splits.apk"),
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Sdk);
+    assert!(
+        err.message.contains("INSTALL_FAILED_MISSING_SPLIT")
+            && err.message.contains("together with its splits"),
+        "{err}"
+    );
+    assert_eq!(err.data.unwrap()["reason"], "INSTALL_FAILED_MISSING_SPLIT");
 }
 
 #[tokio::test]
@@ -196,6 +277,26 @@ async fn logcat_dump_clear_follow() {
     assert_eq!(s.lines.recv().await.unwrap(), "I/live: a");
     assert_eq!(s.lines.recv().await.unwrap(), "I/live: b");
     s.stop().await;
+}
+
+/// Regression: the first line that wasn't UTF-8 ended the follow.
+#[tokio::test]
+async fn logcat_follow_goes_on_after_a_line_that_is_not_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = install_fake_fn(dir.path(), "adb", |_, reply| {
+        reply.out(b"I/a: one\nI/a: \xff\xfe\r\n\nI/a: last");
+        0
+    })
+    .unwrap();
+    let mut s = Adb::new(bin).logcat_follow(&[]).unwrap();
+    let mut lines = Vec::new();
+    while let Some(l) = s.lines.recv().await {
+        lines.push(l);
+    }
+    assert_eq!(
+        lines,
+        ["I/a: one", "I/a: \u{fffd}\u{fffd}", "", "I/a: last"]
+    );
 }
 
 #[tokio::test]
@@ -342,4 +443,50 @@ async fn screen_size_falls_back_to_the_input_dispatcher() {
     let turned = "      SurfaceOrientation: 1\n";
     assert_eq!(size_of("", turned).await, (2400, 1080));
     assert_eq!(size_of("", "").await, (1080, 2400));
+}
+
+/// A device that, like Android, kills a `uiautomator` started while another
+/// one runs. A dump takes `takes`.
+fn fake_slow_ui(takes: Duration) -> (tempfile::TempDir, Adb) {
+    let dir = tempfile::tempdir().unwrap();
+    let running = std::sync::Mutex::new(std::collections::HashSet::new());
+    let bin = install_fake_fn(dir.path(), "adb", move |call, reply| {
+        let serial = call.serial().unwrap_or_default().to_string();
+        if !running.lock().unwrap().insert(serial.clone()) {
+            reply.err("Killed\n");
+            return 137;
+        }
+        reply.wait(takes);
+        running.lock().unwrap().remove(&serial);
+        reply.out(TREE);
+        0
+    })
+    .unwrap();
+    (dir, Adb::new(bin))
+}
+
+#[tokio::test]
+async fn ui_dumps_of_one_device_take_turns() {
+    let (_d, adb) = fake_slow_ui(Duration::from_millis(500));
+    let adb = adb.device("emulator-5554");
+    let other = adb.clone();
+    let (a, b) = tokio::join!(
+        adb.ui_dump("/sdcard/ui.xml"),
+        other.ui_dump("/sdcard/ui.xml")
+    );
+    assert_eq!((a.unwrap().as_str(), b.unwrap().as_str()), (TREE, TREE));
+}
+
+#[tokio::test]
+async fn ui_dump_stops_waiting_for_its_turn_at_the_timeout() {
+    let (_d, adb) = fake_slow_ui(Duration::from_secs(8));
+    let first = adb.device("emulator-5556");
+    let second = first.clone().with_timeout(Duration::from_secs(1));
+    let (a, b) = tokio::join!(first.ui_dump("/sdcard/ui.xml"), async {
+        // Let the first take its turn.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        second.ui_dump("/sdcard/ui.xml").await
+    });
+    assert_eq!(a.unwrap(), TREE);
+    assert_eq!(b.unwrap_err().code, ErrorCode::Busy);
 }

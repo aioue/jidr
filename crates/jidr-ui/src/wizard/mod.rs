@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use jidr_core::{HardwareProfile, Support, SystemImage};
 use serde_json::{Value, json};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::ComponentHandle;
 
 use crate::app::Ctx;
 use crate::i18n::{tr, trn};
+use crate::launcher::models;
 use crate::licenses::{self, PendingLicense};
 use crate::model;
 use crate::{DetectRow, JobTone, JobVm, PlanRow, RootChoice, SetupWindow, Theme};
@@ -107,10 +108,6 @@ pub fn plan(needs_emulator: bool, image: Option<&SystemImage>) -> (Vec<PlanRow>,
     (rows, total)
 }
 
-fn models<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
-    ModelRc::new(VecModel::from(v))
-}
-
 /// Opens the setup window and drives it.
 pub fn open(ctx: &Rc<Ctx>) {
     let Ok(win) = SetupWindow::new() else { return };
@@ -185,23 +182,14 @@ pub fn open(ctx: &Rc<Ctx>) {
         }
     });
     let w = weak.clone();
-    win.on_decline(move || {
+    let hide = move || {
         if let Some(win) = w.upgrade() {
             let _ = win.hide();
         }
-    });
-    let w = weak.clone();
-    win.on_quit(move || {
-        if let Some(win) = w.upgrade() {
-            let _ = win.hide();
-        }
-    });
-    let w = weak.clone();
-    win.on_run_in_background(move || {
-        if let Some(win) = w.upgrade() {
-            let _ = win.hide();
-        }
-    });
+    };
+    win.on_decline(hide.clone());
+    win.on_quit(hide.clone());
+    win.on_run_in_background(hide);
 
     let c = ctx.clone();
     let st = state.clone();
@@ -321,9 +309,6 @@ fn load_licenses(ctx: &Rc<Ctx>, win: &SetupWindow, st: &St) {
 
 /// Shows `lics` on the license step; the user must read them to the end again.
 fn show_licenses(win: &SetupWindow, st: &St, lics: Vec<PendingLicense>) {
-    if lics.is_empty() {
-        return;
-    }
     win.set_license_title(licenses::title(&lics).into());
     win.set_license_text(licenses::text(&lics).into());
     win.set_license_read(false);
