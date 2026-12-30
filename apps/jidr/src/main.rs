@@ -1,5 +1,9 @@
 //! `jidr`: the Jidr CLI, daemon and MCP server.
 
+// They panic when nobody reads the output any more (`jidr … | head`): print
+// with `output::line` and `output::note`.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 mod cli;
 mod dial;
 mod doctor;
@@ -2447,6 +2451,8 @@ fn run_daemon(out: Out, server: bool) -> u8 {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        // It would `eprintln!` that stderr is closed, which panics.
+        .log_internal_errors(false)
         .try_init();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

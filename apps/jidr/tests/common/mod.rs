@@ -94,7 +94,7 @@ impl Env {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         let mut std = std::process::Command::new(c.get_program());
-        std.args(c.get_args());
+        std.args(c.get_args()).stdin(std::process::Stdio::null());
         if both {
             std.stderr(writer.try_clone().unwrap());
         } else {
@@ -107,7 +107,13 @@ impl Env {
                 None => std.env_remove(k),
             };
         }
-        std.spawn().unwrap().wait_with_output().unwrap()
+        let child = std.spawn().unwrap();
+        let (tx, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(child.wait_with_output()));
+        ended
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("{args:?} didn't end with its stdout closed"))
+            .unwrap()
     }
 
     /// Runs `jidr <args>` with `stdin` piped in (`jidr shell` reads it as a script).
