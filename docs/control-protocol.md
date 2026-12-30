@@ -963,7 +963,7 @@ Press a hardware key (back, home, volume, D-pad, media…)
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `device` | string | yes |  |
-| `key` | string | yes | `back`, `home`, `recents`, `volume_up`, `volume_down`, `mute`, `power`, `menu`, `dpad_up\|down\|left\|right\|center`, `play_pause`, `next`, `previous`, `enter`, `delete`, or any W3C key name. |
+| `key` | string | yes | `back`, `home`, `recents`, `volume_up`, `volume_down`, `mute`, `power`, `menu`, `dpad_up\|down\|left\|right\|center`, `play_pause`, `next`, `previous`, `enter`, `delete`, a letter or digit, or a W3C key name the emulator knows (`Escape`, `Tab`, `PageDown`, `F1`…). |
 
 ### `logcat.*`
 
@@ -2270,3 +2270,4 @@ The UI hierarchy as uiautomator XML
 | 0.1 (additive) | `logcat.dump`, `logcat.follow` and `physical.logcat` refuse a `filter` entry that starts with `-` with `usage`; before, logcat read it as an option. Filter specs (`Tag:I`, `*:S`) are unchanged. |
 | 0.1 (transport) | D57: an unpaired TLS connection closes after its first line that isn't a valid request (the error is still sent; before, it stayed open for the rest of its 10 s), its last answer gets 500 ms to be read, and its unpaired slot is given back after that. Paired TLS, `ssh` and local connections are unchanged. |
 | 0.1 (additive) | D53: `camera.set` with `webcam0` or `webcam1` is `usage` on a remote connection; before, a remote client could choose the server's webcam. The other sources, and a webcam chosen on the server, work as before. |
+| 0.1 (additive) | `key.press` refuses a name the emulator doesn't know as `usage` (before, any run of letters and digits answered as if pressed and did nothing): use one of its own names, a letter or digit, or a W3C key name the emulator turns into a key code. `input.text` and `physical.text` now type a literal `%s` as written instead of a space. No param or result changes. |
