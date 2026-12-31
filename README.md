@@ -109,6 +109,7 @@ They live in [skills/](skills/).
 - [Remote hosts](docs/remote.md): run devices on another Mac or Linux machine over `ssh`
 - [Root modes](docs/root.md)
 - [Control protocol](docs/control-protocol.md): the JSON-RPC protocol the app, the CLI and the MCP server share
+- [What stays the same in 1.x](docs/stability.md): what scripts and agents can rely on from 1.0
 - [Design system](docs/design/README.md)
 - [Decisions](docs/decisions/log.md) and [architecture decision records](docs/decisions/)
 - [Feature parity with Genymotion Desktop](docs/parity.md)
