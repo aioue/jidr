@@ -1,5 +1,7 @@
 # Remote hosts
 
+Remote hosts are in **beta**: they work from the CLI, the app and AI agents, but the app can't show a remote device's screen yet ([#140](https://github.com/jidr-dev/jidr/issues/140)), and the commands can still change. [What doesn't work yet](#what-doesnt-work-yet) has the full list.
+
 Jidr can run its devices on another Mac or Linux machine and drive them from this one over `ssh` (D53). This guide covers how it fits together, setting up a server, adding it on your laptop, using it from the CLI and from an AI agent, and what doesn't work yet. The full list of options is in [cli.md](cli.md#remote-hosts) and [mcp.md](mcp.md#remote-hosts); this page doesn't repeat it.
 
 ## How it works

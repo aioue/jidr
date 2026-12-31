@@ -42,7 +42,7 @@ Requirements: macOS 14 or later on Apple Silicon, x86_64 Linux with KVM and glib
 - [CLI reference](https://jidr.ly/docs/cli/) (Markdown: https://github.com/jidr-dev/jidr/blob/main/docs/cli.md)
 - [MCP tools](https://jidr.ly/docs/mcp/) (Markdown: https://github.com/jidr-dev/jidr/blob/main/docs/mcp.md)
 - [Root modes](https://jidr.ly/docs/root/) (Markdown: https://github.com/jidr-dev/jidr/blob/main/docs/root.md)
-- [Remote hosts](https://jidr.ly/docs/remote-hosts/) (Markdown: https://github.com/jidr-dev/jidr/blob/main/docs/remote.md)
+- [Remote hosts](https://jidr.ly/docs/remote-hosts/), in beta (Markdown: https://github.com/jidr-dev/jidr/blob/main/docs/remote.md)
 - [Features](https://jidr.ly/features/) and [releases](https://jidr.ly/releases/)
 - [Control protocol](https://github.com/jidr-dev/jidr/blob/main/docs/control-protocol.md)
 - [Feature parity with Genymotion Desktop](https://github.com/jidr-dev/jidr/blob/main/docs/parity.md)

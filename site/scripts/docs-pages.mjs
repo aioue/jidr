@@ -54,7 +54,8 @@ export const pages = [
   {
     slug: "remote-hosts",
     title: "Remote hosts",
-    description: "Run devices on another Mac or Linux machine and use them from this one, over ssh or TLS.",
+    menu: "Remote hosts (beta)",
+    description: "In beta. Run devices on another Mac or Linux machine and use them from this one, over ssh or TLS.",
     source: "docs/remote.md",
     except: ["Measuring a screen stream", "What gate 0a measured"],
   },
