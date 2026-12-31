@@ -216,7 +216,7 @@ Global flags: `--json`, `-q/--quiet` (no progress), `--restart-stale` (or `JIDR_
 
 ## Remote hosts
 
-A remote host is another Mac or Linux machine that runs Jidr as a server and that this machine reaches over `ssh` with your own keys (D53). The [remote hosts guide](remote.md) walks through setting one up and using it. Save it once, then run any command on it:
+Remote hosts are in **beta**. A remote host is another Mac or Linux machine that runs Jidr as a server and that this machine reaches over `ssh` with your own keys (D53). The [remote hosts guide](remote.md) walks through setting one up and using it. Save it once, then run any command on it:
 
 ```bash
 jidr remote add mini ssh://me@mini.local     # checks ssh, jidr and the protocol, then saves it
