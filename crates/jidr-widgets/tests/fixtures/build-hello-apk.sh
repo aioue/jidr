@@ -33,6 +33,12 @@ public class MainActivity extends android.app.Activity implements android.locati
             (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
         lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 0L, 0f, this);
     }
+    // Android may recreate the activity just after its start. The old one would
+    // go on logging, and the fixes of the two can be out of order.
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        ((android.location.LocationManager) getSystemService(LOCATION_SERVICE)).removeUpdates(this);
+    }
     @Override public void onLocationChanged(android.location.Location l) {
         android.util.Log.i("JidrLocProbe", String.format(java.util.Locale.US, "%.5f,%.5f", l.getLatitude(), l.getLongitude()));
     }
