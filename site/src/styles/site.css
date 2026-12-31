@@ -1,7 +1,7 @@
 /* Page-level rules the design canvas gets from its host page. Tokens only. */
 body {
   margin: 0;
-  background: var(--jidr-color-surface-base);
+  background: var(--jidr-web-page);
   color: var(--jidr-color-text-primary);
   font-family: var(--jidr-font-family-ui);
   -webkit-font-smoothing: antialiased;
@@ -258,24 +258,6 @@ body {
   margin-top: var(--jidr-space-lg);
 }
 
-.post-list {
-  max-width: 70ch;
-  margin: 0 auto;
-  padding-top: var(--jidr-space-xl);
-  padding-bottom: 96px;
-  gap: var(--jidr-space-lg);
-}
-
-.post-title {
-  margin: 0;
-  font-size: 19px;
-  line-height: 26px;
-}
-
-.post-title a {
-  color: var(--jidr-color-text-primary);
-}
-
 /* ---- The landing page (components/Landing.astro) ----
    Full-width bands: sky, soil with the roots, then light and dark by turns,
    and the sky again for the downloads. Colours are the web tokens. */
@@ -368,7 +350,7 @@ body {
 }
 
 .w-light {
-  background: var(--jidr-color-surface-raised);
+  background: var(--jidr-web-page);
   color: var(--jidr-color-text-primary);
   padding-block: 112px;
 }
@@ -396,7 +378,7 @@ body {
   text-underline-offset: 4px;
 }
 
-.w-sky .lp-nav :is(.star, .langs summary, .star span, .star em) {
+.w-sky .lp-nav :is(.star, .theme, .langs summary, .star span, .star em) {
   --bg: transparent;
   --fg: currentColor;
   background: none;
@@ -404,7 +386,7 @@ body {
   border-color: rgb(255 255 255 / 0.4);
 }
 
-.w-sky .lp-nav :is(.star, .langs summary):hover {
+.w-sky .lp-nav :is(.star, .theme, .langs summary):hover {
   background: rgb(255 255 255 / 0.14);
 }
 
@@ -1037,8 +1019,8 @@ body {
 /* iOS simulators */
 .w-ios {
   padding-block: 112px;
-  background: var(--jidr-web-tile-mint);
-  color: var(--jidr-web-ink);
+  background: var(--jidr-web-band-mint);
+  color: var(--jidr-color-text-primary);
   line-height: 1.6;
 }
 
@@ -1069,8 +1051,8 @@ body {
   aspect-ratio: 1;
   padding: 24px;
   border-radius: var(--jidr-web-tile-radius);
-  background: var(--jidr-web-ink);
-  color: var(--jidr-color-text-on-accent);
+  background: var(--jidr-color-text-primary);
+  color: var(--jidr-web-page);
   line-height: 1.35;
 }
 
@@ -1078,7 +1060,7 @@ body {
   flex: 1;
   padding: 16px;
   background: var(--jidr-color-surface-raised);
-  color: var(--jidr-web-ink);
+  color: var(--jidr-color-text-primary);
 }
 
 .w-ram b {
@@ -1094,7 +1076,7 @@ body {
 .w-ios .proof {
   font-size: 14px;
   border: 0;
-  background: rgb(255 255 255 / 0.55);
+  background: color-mix(in srgb, var(--jidr-color-surface-raised) 55%, transparent);
 }
 
 .w-ios .proof dt {
@@ -1102,11 +1084,11 @@ body {
 }
 
 /* Agents and CI */
-.w-dark {
+.w-plain {
   padding-block: 112px;
 }
 
-.w-dark .w-lead {
+.w-plain .w-lead {
   color: var(--jidr-color-text-secondary);
 }
 
@@ -1235,7 +1217,7 @@ body {
 @media (max-width: 760px) {
   .w-light,
   .w-ios,
-  .w-dark {
+  .w-plain {
     padding-block: 72px;
   }
 
@@ -1425,6 +1407,43 @@ body {
   }
 }
 
+/* ------------------------------------------------------------ theme */
+.site {
+  background: var(--jidr-web-page);
+}
+
+:root[data-theme="light"] .only-dark,
+:root[data-theme="dark"] .only-light {
+  display: none !important;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .only-dark {
+    display: none !important;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .only-light {
+    display: none !important;
+  }
+}
+
+.w-bar {
+  background: var(--jidr-web-sky-1);
+}
+
+.w-page .b-title {
+  font-size: 24px;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.b-title a {
+  color: inherit;
+  text-underline-offset: 4px;
+}
+
 /* ------------------------------------------- the pages behind the menu */
 .w-top {
   padding-bottom: 72px;
@@ -1486,12 +1505,8 @@ body {
   background: var(--jidr-web-soil);
 }
 
-.f-dark {
-  background: var(--jidr-web-ink);
-}
-
 .f-mist {
-  background: var(--jidr-web-tile-mist);
+  background: var(--jidr-web-band-mist);
 }
 
 .f-band :is(.w-lead, .f-items dd) {
@@ -1503,7 +1518,7 @@ body {
 }
 
 .f-band:is(.f-mist, .w-ios) :is(.w-lead, .f-items dd) {
-  color: var(--jidr-web-ink);
+  color: var(--jidr-color-text-primary);
 }
 
 .f-head {
@@ -1594,6 +1609,46 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+/* The comparison with Genymotion */
+.v-get {
+  --bg: var(--jidr-color-text-on-accent);
+  --fg: var(--jidr-web-sky-1);
+  border-color: transparent;
+  background: var(--jidr-color-text-on-accent);
+  color: var(--jidr-web-sky-1);
+}
+
+.v-table .v-group th {
+  padding-top: 32px;
+  font-size: 19px;
+  letter-spacing: -0.01em;
+}
+
+.v-table tbody th[scope="row"] {
+  width: 34%;
+}
+
+.v-table td {
+  width: 33%;
+  line-height: 1.5;
+}
+
+.v-table td :is(b, span) {
+  margin-inline-end: 6px;
+}
+
+.v-table .v-yes {
+  color: var(--jidr-color-positive);
+}
+
+.v-table a {
+  white-space: nowrap;
+}
+
+.v-faq {
+  grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr));
 }
 
 /* Releases */
@@ -1732,7 +1787,7 @@ body {
 }
 
 .d-side a[aria-current] {
-  background: var(--jidr-color-surface-raised);
+  background: var(--jidr-color-surface-sunken);
   color: var(--jidr-color-text-primary);
   font-weight: var(--jidr-font-weight-semibold);
 }

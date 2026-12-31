@@ -2,7 +2,7 @@
 // A blog post: Markdown pages in src/pages/blog/ name this layout in their
 // frontmatter (title, description, date). English only, like /vs/genymotion/.
 import Base from "./Base.astro";
-import Nav from "../components/Nav.astro";
+import TopBar from "../components/TopBar.astro";
 import Footer from "../components/Footer.astro";
 import Icon from "../components/Icon.astro";
 import Terminal from "../components/Terminal.astro";
@@ -33,9 +33,9 @@ const posting = {
 
 <Base title={`${title} · Jidr`} description={description}>
   <script slot="head" type="application/ld+json" set:html={JSON.stringify(posting)} />
-  <div class="site jidr-dark" dir="ltr" lang="en">
+  <div class="site" dir="ltr" lang="en">
+    <TopBar />
     <div class="wrap">
-      <Nav />
       <main id="main">
         <article class="post">
           <p class="post-meta"><a href="/blog/">Blog</a> · <time datetime={iso}>{shown}</time></p>
@@ -60,7 +60,7 @@ const posting = {
           </div>
         </aside>
       </main>
-      <Footer />
     </div>
+    <Footer />
   </div>
 </Base>

@@ -1,31 +1,29 @@
 ---
 // The blog index: every Markdown post in this folder, newest first.
 import Base from "../../layouts/Base.astro";
-import Nav from "../../components/Nav.astro";
 import Footer from "../../components/Footer.astro";
+import PageHero from "../../components/PageHero.astro";
 import { posts } from "../../posts";
 ---
 
 <Base title="Jidr blog: rooted Android emulators" description="Guides to rooting, automating and testing with Android emulators on Mac, Linux and Windows.">
-  <div class="site jidr-dark" dir="ltr" lang="en">
-    <div class="wrap">
-      <Nav />
-      <main id="main">
-        <section class="lp-hero">
-          <h1>Blog</h1>
-          <p>Guides to rooting, automating and testing with Android emulators on Mac, Linux and Windows.</p>
-        </section>
-        <section class="lp-sec post-list">
+  <div class="site w-page" dir="ltr" lang="en">
+    <PageHero title="Blog" lead="Guides to rooting, automating and testing with Android emulators on Mac, Linux and Windows." />
+    <main id="main">
+      <section class="w-light">
+        <ol class="wrap r-list">
           {posts.map((p) => (
-            <article class="feat">
-              <h2 class="post-title"><a href={p.url}>{p.title}</a></h2>
-              <p>{p.description}</p>
-              <p class="post-meta"><time datetime={p.iso}>{p.shown}</time></p>
-            </article>
+            <li>
+              <div class="r-when"><time datetime={p.iso}>{p.shown}</time></div>
+              <div class="r-what">
+                <h2 class="b-title"><a href={p.url}>{p.title}</a></h2>
+                <p>{p.description}</p>
+              </div>
+            </li>
           ))}
-        </section>
-      </main>
-      <Footer />
-    </div>
+        </ol>
+      </section>
+    </main>
+    <Footer />
   </div>
 </Base>

@@ -6,22 +6,16 @@ import PageHero from "../../components/PageHero.astro";
 import Terminal from "../../components/Terminal.astro";
 import { links } from "../../config";
 import { docs } from "../../docs";
-
-const more = [
-  ["Control protocol", links.doc("docs/control-protocol.md"), "The JSON-RPC protocol the app, the CLI and the MCP server share."],
-  ["Parity with Genymotion Desktop", links.doc("docs/parity.md"), "Every feature's status, with the test behind it."],
-  ["Discussions", `${links.repo}/discussions`, "Questions, ideas and setups."],
-];
 ---
 
 <Base title="Jidr docs" description="Install Jidr, root a device, and use the CLI, the MCP server, iOS simulators and remote hosts.">
-  <div class="site w-page jidr-dark" dir="ltr" lang="en">
+  <div class="site w-page" dir="ltr" lang="en">
     <PageHero title="Docs" lead="Install Jidr, root a device, and drive it from the command line or an agent." />
     <main id="main">
-      <section class="w-light jidr-light">
+      <section class="w-light">
         <div class="wrap w-flow">
           <h2 class="w-title">From nothing to a rooted device</h2>
-          <div class="w-start jidr-dark">
+          <div class="w-start">
             <Terminal
               title="Terminal"
               lines={[
@@ -37,20 +31,12 @@ const more = [
             {docs.map((d) => (
               <a class="doc" href={d.url}><b>{d.title}<Icon name="arrow" class="ic i14" /></b><span>{d.description}</span></a>
             ))}
+            <a class="doc" href="/vs/genymotion/"><b>Jidr vs Genymotion<Icon name="arrow" class="ic i14" /></b><span>What each one does, feature by feature.</span></a>
           </div>
-        </div>
-      </section>
-      <section class="w-light jidr-light">
-        <div class="wrap w-flow">
-          <h2 class="w-title">On GitHub</h2>
-          <div class="docs">
-            {more.map(([title, href, body]) => (
-              <a class="doc" href={href}><b>{title}<Icon name="arrow" class="ic i14" /></b><span>{body}</span></a>
-            ))}
-          </div>
+          <p>Questions and ideas go in <a class="doc-link" href={`${links.repo}/discussions`}>Discussions on GitHub</a>.</p>
         </div>
       </section>
     </main>
-    <div class="w-soil"><div class="wrap"><Footer /></div></div>
+    <Footer />
   </div>
 </Base>

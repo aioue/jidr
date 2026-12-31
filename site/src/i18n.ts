@@ -31,6 +31,7 @@ const en = {
     blog: "Blog",
     star: "Star",
     language: "Language",
+    dark: "Dark mode",
   },
   hero: {
     titleHtml: "Android on Mac, Linux and Windows.<br />Rooted in a minute.",
@@ -101,7 +102,7 @@ const en = {
     rows: ["CLI automation", "Network profiles (speed, delay)", "GPS route replay", "Quick boot", "Root toggle (Android 12+)"],
     paid: "Paid plan",
     free: "Free",
-    fine: "Plans checked 14 October 2026; see genymotion.com for current pricing. Genymotion is a trademark of its owner. Jidr is not affiliated with Genymotion.",
+    fine: "Plans checked 30 December 2026; see genymotion.com for current pricing. Genymotion is a trademark of its owner. Jidr is not affiliated with Genymotion.",
     more: "Full comparison with Genymotion Desktop →",
   },
   agents: {
@@ -206,6 +207,7 @@ const ar: Strings = {
     blog: "المدونة",
     star: "نجمة",
     language: "اللغة",
+    dark: "الوضع الداكن",
   },
   hero: {
     titleHtml: "أندرويد على ماك ولينكس وويندوز.<br />بصلاحيات الجذر في دقيقة.",
@@ -275,7 +277,7 @@ const ar: Strings = {
     rows: ["أتمتة سطر الأوامر", "ملفات الشبكة (السرعة والتأخير)", "إعادة تشغيل مسارات GPS", "الإقلاع السريع", "تبديل الجذر (أندرويد 12 فأحدث)"],
     paid: "خطة مدفوعة",
     free: "مجانًا",
-    fine: "راجعنا الخطط في 14 أكتوبر 2026؛ انظر genymotion.com للأسعار الحالية. Genymotion علامة تجارية لمالكها. جذر غير تابع لـ Genymotion.",
+    fine: "راجعنا الخطط في 30 ديسمبر 2026؛ انظر genymotion.com للأسعار الحالية. Genymotion علامة تجارية لمالكها. جذر غير تابع لـ Genymotion.",
     more: "المقارنة الكاملة مع Genymotion Desktop (بالإنجليزية) ←",
   },
   agents: {

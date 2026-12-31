@@ -23,7 +23,7 @@ Full comparison: https://jidr.ly/vs/genymotion/
 - Includes features Genymotion sells in paid plans: CLI automation, network speed and delay profiles, GPS route replay, quick boot and a root toggle.
 - Uses Google's official emulator images and the AOSP emulator, run locally on your computer.
 - Runs on macOS 14 or later on Apple Silicon, x86_64 Linux with KVM, and x86_64 Windows 11: the same desktop app, CLI and MCP server on all three. iOS simulators need a Mac.
-- Some Genymotion features are planned but not built yet, such as operator and SIM identity, IMEI changes, disk speed limits and gamepad passthrough.
+- Planned but not built yet: operator and SIM identity, and image or video files as the camera. Not planned: IMEI changes, disk speed limits and Device Link.
 
 ## Install
 

@@ -2,23 +2,20 @@
 // Served by Cloudflare Pages with status 404 for any unknown path, so search
 // engines don't index stray URLs as copies of the home page.
 import Base from "../layouts/Base.astro";
-import Nav from "../components/Nav.astro";
+import Footer from "../components/Footer.astro";
+import PageHero from "../components/PageHero.astro";
 ---
 
 <Base noindex>
-  <div class="site jidr-dark" dir="ltr" lang="en">
-    <div class="wrap">
-      <Nav />
-      <main id="main">
-        <section class="lp-hero">
-          <h1>Page not found</h1>
-          <p>There's nothing at this address.</p>
-          <div class="cta">
-            <a class="btn btn-primary btn-lg" href="/">Go to jidr.ly</a>
-            <a class="btn btn-lg" href="/ar/" lang="ar" hreflang="ar">الصفحة العربية</a>
-          </div>
-        </section>
-      </main>
-    </div>
+  <div class="site w-page" dir="ltr" lang="en">
+    <main id="main">
+      <PageHero title="Page not found" lead="There's nothing at this address.">
+        <div class="f-actions">
+          <a class="btn btn-lg v-get" href="/">Go to jidr.ly</a>
+          <a class="btn btn-lg v-get" href="/ar/" lang="ar" hreflang="ar">الصفحة العربية</a>
+        </div>
+      </PageHero>
+    </main>
+    <Footer />
   </div>
 </Base>

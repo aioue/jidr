@@ -12,7 +12,7 @@ const t = strings(Astro.currentLocale);
 const s = t.simulators;
 ---
 
-<section class="w-ios jidr-light" id="ios">
+<section class="w-ios" id="ios">
   <div class="wrap w-pair">
     <div>
       <h2 class="w-title">{s.title}</h2>
@@ -29,7 +29,7 @@ const s = t.simulators;
       <dl class="proof">
         {s.proof.map(([k, v]) => <><dt>{k}</dt><dd><bdi>{v}</bdi></dd></>)}
       </dl>
-      <div class="jidr-dark">
+      <div>
         <Terminal
           title={t.cli.terminal}
           lines={[

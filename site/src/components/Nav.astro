@@ -2,6 +2,7 @@
 import symbol from "../../public/symbol.svg?raw";
 import Icon from "./Icon.astro";
 import LanguageMenu from "./LanguageMenu.astro";
+import ThemeSwitch from "./ThemeSwitch.astro";
 import Wordmark from "./Wordmark.astro";
 import { links, stars } from "../config";
 import { strings } from "../i18n";
@@ -24,6 +25,7 @@ const mark = symbol.replace("<svg", '<svg class="mark" aria-hidden="true"');
   <nav aria-label={t.nav.label}>
     {pages.map(([href, name]) => <a href={href} aria-current={Astro.url.pathname.startsWith(href) ? "true" : undefined}>{name}</a>)}
   </nav>
+  <ThemeSwitch />
   <LanguageMenu />
   <a class="star" href={links.repo} data-track="github" data-track-label="nav-star"><span><Icon name="star" class="ic i14" />{t.nav.star}</span><em>{stars}</em></a>
 </header>

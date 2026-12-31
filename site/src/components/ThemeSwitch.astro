@@ -1,0 +1,35 @@
+---
+// Light or dark. Without a choice the page follows the system; Base.astro
+// applies a saved choice before the first paint. Hidden without JavaScript.
+import Icon from "./Icon.astro";
+import { strings } from "../i18n";
+
+const t = strings(Astro.currentLocale);
+---
+
+<button class="btn btn-icon theme" type="button" aria-label={t.nav.dark} title={t.nav.dark} hidden>
+  <Icon name="moon" class="ic i16 only-light" /><Icon name="sun" class="ic i16 only-dark" />
+</button>
+
+<script>
+  const button = document.querySelector<HTMLButtonElement>("button.theme");
+  if (button) {
+    const root = document.documentElement;
+    const system = matchMedia("(prefers-color-scheme: dark)");
+    const dark = () => (root.dataset.theme ? root.dataset.theme === "dark" : system.matches);
+    const show = () => button.setAttribute("aria-pressed", String(dark()));
+    button.addEventListener("click", () => {
+      const theme = dark() ? "light" : "dark";
+      root.dataset.theme = theme;
+      try {
+        localStorage.setItem("theme", theme);
+      } catch {
+        // Storage refused: the choice lasts for this page.
+      }
+      show();
+    });
+    system.addEventListener("change", show);
+    show();
+    button.hidden = false;
+  }
+</script>

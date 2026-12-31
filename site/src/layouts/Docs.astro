@@ -3,7 +3,7 @@
 // README.md and docs/. English only.
 import type { MarkdownHeading } from "astro";
 import Base from "./Base.astro";
-import Nav from "../components/Nav.astro";
+import TopBar from "../components/TopBar.astro";
 import Footer from "../components/Footer.astro";
 import { docs } from "../docs";
 
@@ -20,9 +20,9 @@ const next = docs[order + 1];
 ---
 
 <Base title={`${title} · Jidr docs`} description={description}>
-  <div class="site jidr-dark" dir="ltr" lang="en">
+  <div class="site" dir="ltr" lang="en">
+    <TopBar />
     <div class="wrap">
-      <Nav />
       <div class="d-docs">
         <nav class="d-side" aria-label="Docs pages">
           <ul>
@@ -55,7 +55,7 @@ const next = docs[order + 1];
           <p class="fine"><a class="doc-link" href={source}>Source of this page on GitHub</a></p>
         </main>
       </div>
-      <Footer />
     </div>
+    <Footer />
   </div>
 </Base>
