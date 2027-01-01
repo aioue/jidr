@@ -1,6 +1,6 @@
 //! A pseudo-terminal for a shell stream (D53): the daemon owns the master,
-//! the child (adb) gets the slave as stdin, stdout and stderr. Unix only, no
-//! `unsafe`: `rustix` does the ioctls.
+//! the child (adb) gets the slave as stdin, stdout and stderr. Unix only.
+//! `rustix` does the ioctls; the one `unsafe` is tokio's `AsyncFd::register`.
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -48,12 +48,12 @@ impl Pty {
         )?;
         tcsetwinsize(&master, winsize(rows, cols))?;
         rustix::io::ioctl_fionbio(&master, true)?;
-        Ok((
-            Self {
-                master: AsyncFd::new(master)?,
-            },
-            slave,
-        ))
+        // SAFETY: `master` is an `OwnedFd`: open, always the same descriptor,
+        // and closed only when dropped. The `AsyncFd` owns it, and `Pty` only
+        // lends it out by shared reference.
+        #[allow(unsafe_code)]
+        let master = unsafe { AsyncFd::register(master) }?;
+        Ok((Self { master }, slave))
     }
 
     /// Starts `cmd` with the slave as its stdin, stdout and stderr, and no
