@@ -30,6 +30,7 @@ Full comparison: https://jidr.ly/vs/genymotion/
 Requirements: macOS 14 or later on Apple Silicon, x86_64 Linux with KVM and glibc 2.35 or later, or Windows 11 on x64 with the Windows Hypervisor Platform on; and about 10 GB of free disk space for the SDK and one system image. iOS simulators need a Mac with full Xcode with an iOS runtime (iOS 18.5 or later for slim simulators).
 
 - Homebrew: `brew install --cask abdurahmanalmehdi/tap/jidr` installs Jidr.app and puts the `jidr` CLI on your PATH. Update with `brew upgrade --cask jidr`.
+- winget (Windows): `winget install Jidr.Jidr` installs the MSI. Update with `winget upgrade Jidr.Jidr`. It can be behind the latest release.
 - DMG: download `Jidr-<version>-arm64.dmg` from the latest release (https://github.com/jidr-dev/jidr/releases/latest) and drag Jidr to Applications. The CLI is at `/Applications/Jidr.app/Contents/Helpers/jidr`.
 - Linux: `Jidr-<version>-x86_64.AppImage`, `jidr_<version>_amd64.deb` or a tarball from the latest release. Steps: https://jidr.ly/docs/linux/
 - Windows: `jidr-<version>-x86_64.msi` from the latest release, a per-user installer. It isn't signed, so check its SHA-256 first. Steps: https://jidr.ly/docs/windows/
