@@ -22,6 +22,7 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use jidr_client::Client;
 use jidr_client::files::Prepared;
+use jidr_client::pick;
 use jidr_client::placement::{self, Candidate, Want};
 use jidr_core::provider::CommandSpec;
 use jidr_core::{
@@ -62,6 +63,11 @@ const FIRST_TRY_TIMEOUT_S: u64 = 5;
 /// `skipped` for a host that can't be reached in time.
 const UNREACHABLE: &str = "unreachable";
 const UI_DUMP_LIMIT: usize = 400_000;
+/// The lines `logcat_tail` returns unless asked: about 3,000 tokens.
+const LOG_LINES: u32 = 100;
+/// How long a client may reuse the tool list, which never changes while the
+/// server runs.
+const TOOLS_TTL_MS: u64 = 3_600_000;
 /// How long a TTL lease stays recorded past the `expires_at` its server gave,
 /// so a clock here that runs behind the server's doesn't forget it early
 /// (#172).
@@ -533,8 +539,12 @@ struct CommandListArgs {
     /// Only commands whose id starts with this, e.g. `device.`.
     #[serde(default)]
     prefix: Option<String>,
-    /// The host to run on: a saved host's name or `"local"` for this
-    /// machine (default: this machine, or the one `jidr mcp --host` serves).
+    /// Only commands with all these words in their id, description or params,
+    /// e.g. `install apk`.
+    #[serde(default)]
+    query: Option<String>,
+    /// A saved host's name, or `"local"` (default: this machine, or the one
+    /// `jidr mcp --host` serves).
     #[serde(default)]
     host: Option<String>,
 }
@@ -547,15 +557,20 @@ struct CommandRunArgs {
     /// Params object matching the command's schema.
     #[serde(default)]
     params: Option<Value>,
-    /// The host to run on: a saved host's name or `"local"` for this
-    /// machine. A `host/` prefix on `params.device` picks the host too
-    /// (default: this machine, or the one `jidr mcp --host` serves).
+    /// A saved host's name, or `"local"`. `host/device` in `params.device`
+    /// does the same (default: this machine, or the one `jidr mcp --host`
+    /// serves).
     #[serde(default)]
     host: Option<String>,
     /// For long-running commands: wait at most this long (default 900 s),
     /// then return the job so it can be checked with jobs_list.
     #[serde(default)]
     timeout_s: Option<u64>,
+    /// Return only these fields of the result (of each entry of a list), e.g.
+    /// `["name", "status.state"]`. Without it you get all of it, which can be
+    /// long.
+    #[serde(default)]
+    fields: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -563,9 +578,9 @@ struct CommandRunArgs {
 struct PoolGetArgs {
     /// Base name or id (`command_run base.list`).
     base: String,
-    /// The host to lease on: a saved host's name, `"local"` for this
-    /// machine, or `"any"` for the host with the base and the most free RAM
-    /// (default: this machine, or the one `jidr mcp --host` serves).
+    /// A saved host's name, `"local"`, or `"any"` for the one with the base
+    /// and the most free RAM (default: this machine, or the one `jidr mcp
+    /// --host` serves).
     #[serde(default)]
     host: Option<String>,
     /// Lease lifetime in seconds. Without it the device is yours until this
@@ -599,20 +614,18 @@ struct SimLeaseArgs {
     /// iOS version or runtime name, e.g. `26.1` (default: the newest).
     #[serde(default)]
     runtime: Option<String>,
-    /// The Mac to lease on: a saved host's name, `"local"` for this
-    /// machine, or `"any"` for the Mac with Xcode and the most free RAM
-    /// (default: this machine, or the one `jidr mcp --host` serves).
+    /// A saved Mac's name, `"local"`, or `"any"` for the one with the most
+    /// free RAM (default: this machine, or the one `jidr mcp --host`
+    /// serves).
     #[serde(default)]
     host: Option<String>,
     /// Lease lifetime in seconds. Without it the simulator is yours until
     /// this MCP session ends (plus 2 minutes).
     #[serde(default)]
     ttl_s: Option<u64>,
-    /// Slim it (default true): about 170 background services an app test
-    /// doesn't need (Siri, Spotlight, iCloud, widgets…) are off, so it uses
-    /// about 1 GB instead of 4 and more agents fit on this Mac. Needs iOS
-    /// 18.5 or later; pass false for push from APNs, StoreKit, iCloud or
-    /// Siri.
+    /// Turn off background services an app test doesn't need, for about 1 GB
+    /// of RAM instead of 4 (default true; iOS 18.5 or later). Pass false to
+    /// test push from APNs, StoreKit, iCloud or Siri.
     #[serde(default)]
     slim: Option<bool>,
 }
@@ -646,8 +659,8 @@ struct JobsListArgs {
 struct JobArgs {
     /// Job id.
     job: String,
-    /// The job's host: a saved host's name or `"local"` for this machine
-    /// (default: the host command_run started it on, else this machine).
+    /// A saved host's name, or `"local"` (default: where command_run started
+    /// it, else this machine).
     #[serde(default)]
     host: Option<String>,
 }
@@ -657,8 +670,8 @@ struct JobArgs {
 struct JobWaitArgs {
     /// Job id, from a command_run that returned `pending`.
     job: String,
-    /// The job's host: a saved host's name or `"local"` for this machine
-    /// (default: the host command_run started it on, else this machine).
+    /// A saved host's name, or `"local"` (default: where command_run started
+    /// it, else this machine).
     #[serde(default)]
     host: Option<String>,
     /// Seconds to wait for it to end (default 900); 0 only checks it.
@@ -669,8 +682,19 @@ struct JobWaitArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct DeviceArgs {
-    /// Device name or id, a USB phone's adb serial (`physical.list`), or an iOS simulator's UDID (`simulator_lease`); `host/device` for one on a saved host.
+    /// Name, id, phone serial or simulator UDID; `host/device` on a saved host.
     device: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UiDumpArgs {
+    /// Name, id, phone serial or simulator UDID; `host/device` on a saved host.
+    device: String,
+    /// Everything as the device reports it, in device pixels: uiautomator's
+    /// XML, or XCTest's tree as JSON. About ten times as long.
+    #[serde(default)]
+    full: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -686,7 +710,7 @@ enum Coords {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TapArgs {
-    /// Device name or id, a USB phone's adb serial (`physical.list`), or an iOS simulator's UDID (`simulator_lease`); `host/device` for one on a saved host.
+    /// Name, id, phone serial or simulator UDID; `host/device` on a saved host.
     device: String,
     x: f64,
     y: f64,
@@ -698,7 +722,7 @@ struct TapArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SwipeArgs {
-    /// Device name or id, a USB phone's adb serial (`physical.list`), or an iOS simulator's UDID (`simulator_lease`); `host/device` for one on a saved host.
+    /// Name, id, phone serial or simulator UDID; `host/device` on a saved host.
     device: String,
     x1: f64,
     y1: f64,
@@ -714,7 +738,7 @@ struct SwipeArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TypeArgs {
-    /// Device name or id, a USB phone's adb serial (`physical.list`), or an iOS simulator's UDID (`simulator_lease`); `host/device` for one on a saved host.
+    /// Name, id, phone serial or simulator UDID; `host/device` on a saved host.
     device: String,
     /// Text to type into the focused field (ASCII is reliable).
     text: String,
@@ -726,7 +750,7 @@ struct TypeArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct KeyArgs {
-    /// Device name or id, a USB phone's adb serial (`physical.list`), or an iOS simulator's UDID (`simulator_lease`); `host/device` for one on a saved host.
+    /// Name, id, phone serial or simulator UDID; `host/device` on a saved host.
     device: String,
     /// `GoHome`, `GoBack`, `AppSwitch`, `Enter`, `Power`, `AudioVolumeUp`,
     /// `AudioVolumeDown`, `Tab`, `Backspace`, `ArrowUp`/`Down`/`Left`/`Right`.
@@ -736,9 +760,9 @@ struct KeyArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct LogcatArgs {
-    /// Device name or id, a USB phone's adb serial (`physical.list`), or an iOS simulator's UDID (`simulator_lease`); `host/device` for one on a saved host.
+    /// Name, id, phone serial or simulator UDID; `host/device` on a saved host.
     device: String,
-    /// Number of recent lines (default 200).
+    /// Number of recent lines (default 100).
     #[serde(default)]
     lines: Option<u32>,
     /// logcat filter specs, e.g. `["ActivityManager:I", "*:S"]`.
@@ -777,14 +801,70 @@ fn schema<T: JsonSchema>() -> JsonObject {
         o.remove("$schema");
         o.remove("title");
     }
+    trim_schema(&mut v);
     match v {
         Value::Object(o) => o,
         _ => JsonObject::new(),
     }
 }
 
+/// Takes out what tells a model nothing: that an optional param may also be
+/// `null`, and Rust's integer widths.
+fn trim_schema(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            if o.get("default").is_some_and(Value::is_null) {
+                o.remove("default");
+            }
+            if o.get("format").is_some_and(Value::is_string) {
+                o.remove("format");
+            }
+            if let Some(Value::Array(types)) = o.get_mut("type") {
+                types.retain(|t| t != "null");
+                if let [only] = types.as_slice() {
+                    let only = only.clone();
+                    o.insert("type".into(), only);
+                }
+            }
+            o.values_mut().for_each(trim_schema);
+        }
+        Value::Array(a) => a.iter_mut().for_each(trim_schema),
+        _ => {}
+    }
+}
+
 fn tool<T: JsonSchema>(name: &'static str, desc: &'static str, ann: ToolAnnotations) -> Tool {
     Tool::new(name, desc, Arc::new(schema::<T>())).with_annotations(ann)
+}
+
+/// An output schema: `properties`, of which `always` are in every answer.
+/// More fields may come, so a client must not refuse those.
+fn returns(properties: Value, always: &[&str]) -> Arc<JsonObject> {
+    let mut o = JsonObject::new();
+    o.insert("type".into(), json!("object"));
+    o.insert("properties".into(), properties);
+    if !always.is_empty() {
+        o.insert("required".into(), json!(always));
+    }
+    Arc::new(o)
+}
+
+/// What `pool_get` and `simulator_lease` return: `more` of their own, the
+/// lease, and where the device is ([`placed`]), or the job when it is still
+/// starting.
+fn returns_lease(more: Value) -> Arc<JsonObject> {
+    let mut properties = json!({
+        "device_ref": { "type": "string", "description": "Pass this as `device` to the other tools." },
+        "host": { "type": ["string", "null"], "description": "null: this machine." },
+        "lease": { "type": "object" },
+        "placed": { "type": "object" },
+        "pending": { "type": "boolean" },
+        "job": {},
+    });
+    if let (Value::Object(p), Value::Object(more)) = (&mut properties, more) {
+        p.extend(more);
+    }
+    returns(properties, &[])
 }
 
 fn read_only() -> ToolAnnotations {
@@ -826,7 +906,6 @@ async fn is_jidr_device(client: &Client, selector: &str) -> JidrResult<bool> {
         .any(|d| Some(d.id) == id || d.name.eq_ignore_ascii_case(selector)))
 }
 
-/// A Jidr error as a tool result the agent can read and act on.
 /// A `physical.*` refusal for a phone that exists but isn't ready
 /// (unauthorized, offline…): its message says what to do.
 fn phone_not_ready(e: &JidrError) -> bool {
@@ -848,12 +927,16 @@ fn looks_like_udid(s: &str) -> bool {
             .all(|(p, n)| p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// A Jidr error as a tool result the agent can read and act on. Its `data`
+/// (what uses the RAM, which command to run) is in the text too: several
+/// clients, Claude Code among them, show the model only the text of an error.
 fn tool_error(e: &JidrError) -> CallToolResult {
-    let mut r = CallToolResult::error(vec![ContentBlock::text(format!(
-        "{}: {}",
-        e.code, e.message
-    ))]);
-    r.structured_content = Some(json!({ "code": e.code, "message": e.message, "data": e.data }));
+    let mut text = format!("{}: {}", e.code, e.message);
+    if let Some(data) = e.data.as_ref().filter(|d| !d.is_null()) {
+        text.push_str(&format!("\ndata: {data}"));
+    }
+    let mut r = CallToolResult::error(vec![ContentBlock::text(text)]);
+    r.structured_content = Some(error_json(e));
     r
 }
 
@@ -900,6 +983,9 @@ fn placed(mut v: Value, host: Option<&str>, name: &str) -> Value {
         None => n.to_owned(),
     });
     if let Some(o) = v.as_object_mut() {
+        // How a player reaches the emulator's own gRPC, token included: no
+        // tool needs it, so it stays out of the conversation.
+        o.remove("connect");
         o.insert("host".into(), json!(host));
         if let Some(r) = device_ref {
             o.insert("device_ref".into(), json!(r));
@@ -997,15 +1083,42 @@ fn error_json(e: &JidrError) -> Value {
     json!({ "code": e.code, "message": e.message, "data": e.data })
 }
 
-fn ok_json(v: Value) -> CallToolResult {
-    let text = serde_json::to_string_pretty(&v).unwrap_or_default();
-    let mut r = CallToolResult::success(vec![ContentBlock::text(text)]);
-    r.structured_content = Some(if v.is_object() {
-        v
-    } else {
-        json!({ "result": v })
-    });
+/// The answer of a tool without an output schema: compact JSON, once. Sent
+/// as `structuredContent` too, clients that give the model both would pay
+/// for it twice.
+fn reply(v: &Value) -> CallToolResult {
+    CallToolResult::success(vec![ContentBlock::text(v.to_string())])
+}
+
+/// The answer of a tool with an output schema ([`returns`]), as the MCP
+/// specification wants it: structured, and the same as text for clients that
+/// read only that.
+fn structured(v: Value) -> CallToolResult {
+    let mut r = reply(&v);
+    r.structured_content = Some(v);
     r
+}
+
+/// `v` cut to `fields`, when some were asked for. A job still running comes
+/// whole.
+fn only(v: Value, fields: &[String]) -> Value {
+    if fields.is_empty() || v["pending"] == true {
+        return v;
+    }
+    pick::fields(&v, fields)
+}
+
+/// Cut to [`UI_DUMP_LIMIT`] bytes, saying so.
+fn cut(mut text: String) -> String {
+    if text.len() > UI_DUMP_LIMIT {
+        let end = (0..=UI_DUMP_LIMIT)
+            .rev()
+            .find(|i| text.is_char_boundary(*i))
+            .unwrap_or(0);
+        text.truncate(end);
+        text.push_str("\n<!-- truncated -->");
+    }
+    text
 }
 
 impl JidrMcp {
@@ -1306,6 +1419,7 @@ impl JidrMcp {
             params: Some(params),
             host: None,
             timeout_s: None,
+            fields: Vec::new(),
         };
         async {
             self.command_run(&self.on(host.as_deref()).await?, run)
@@ -1536,12 +1650,12 @@ impl JidrMcp {
         vec![
             tool::<CommandListArgs>(
                 "command_list",
-                "List every Jidr command (devices, SDK, images, root, sensors, snapshots…) with its params schema and flags. Use with command_run.",
+                "Find a Jidr command for command_run: devices, apps, files, images, root, sensors, network, snapshots… With `query` or `prefix` matching 10 or fewer, each comes with its params (`?`: optional); otherwise one line each. [job]: takes a while, [destructive]: see command_run.",
                 read_only(),
             ),
             tool::<CommandRunArgs>(
                 "command_run",
-                "Run any Jidr command by id, e.g. {\"command\":\"device.start\",\"params\":{\"device\":\"Phone\"}}. Long-running commands are waited for. On a saved host: `host`, or `host/device` in params.device. Destructive commands only work on devices you created (agent-owned) unless the server allows them.",
+                "Run any Jidr command by id, e.g. {\"command\":\"device.start\",\"params\":{\"device\":\"Phone\"}}. command_list shows a command's params. Long-running commands are waited for. On a saved host: `host`, or `host/device` in params.device. Destructive commands only work on devices you created (agent-owned) unless the server allows them.",
                 ToolAnnotations::new()
                     .read_only(false)
                     .destructive(true)
@@ -1552,12 +1666,37 @@ impl JidrMcp {
                 "hosts_list",
                 "This machine and every saved host this server serves: whether each was connected before this call, its OS, arch, Jidr version and RAM budget (budget_mb, used_mb, free_mb). A host that doesn't answer in 10 s has `error` instead. Device names on a saved host are `host/device`.",
                 read_only(),
-            ),
+            )
+            .with_raw_output_schema(returns(
+                json!({ "hosts": { "type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "host": { "type": ["string", "null"], "description": "null: this machine." },
+                        "local": { "type": "boolean" },
+                        "connected": { "type": "boolean" },
+                        "os": { "type": "string" },
+                        "arch": { "type": "string" },
+                        "version": { "type": "string" },
+                        "budget": { "type": "object", "properties": {
+                            "budget_mb": { "type": "integer" },
+                            "used_mb": { "type": "integer" },
+                            "free_mb": { "type": "integer" },
+                        } },
+                        "error": { "type": "object" },
+                    },
+                    "required": ["host", "local", "connected"],
+                } } }),
+                &["hosts"],
+            )),
             tool::<PoolGetArgs>(
                 "pool_get",
                 "Get your own throwaway Android device: a fresh clone of a base, booted in seconds, on this machine, on the saved host `host`, or with host \"any\" on the host that has the base and the most free RAM (`placed` says where and why). Returns its serial, its `host` and its `device_ref`: pass device_ref as `device` to the other tools. Use that device, never the user's (e.g. not emulator-5554). Call pool_release when done.",
                 interacts(),
-            ),
+            )
+            .with_raw_output_schema(returns_lease(json!({
+                "serial": { "type": "string", "description": "For adb, Flutter or Gradle." },
+                "device": { "type": "object" },
+            }))),
             tool::<PoolReleaseArgs>(
                 "pool_release",
                 "Give back a device from pool_get: it is stopped and deleted.",
@@ -1566,12 +1705,18 @@ impl JidrMcp {
                     .destructive(true)
                     .idempotent(true)
                     .open_world(false),
-            ),
+            )
+            .with_raw_output_schema(returns(json!({ "released": { "type": "string" } }), &["released"])),
             tool::<SimLeaseArgs>(
                 "simulator_lease",
-                "Get your own fresh iOS simulator (needs Xcode on this Mac, on the saved Mac `host`, or with host \"any\" on the Mac with the most free RAM): created, booted and slimmed for you (about 1 GB of RAM; `slim: false` for a stock one), with input ready (a few minutes; longer the first time or on a busy Mac). Returns its UDID, its `host` and its `device_ref`; pass device_ref as `device` to screenshot/tap/swipe/type_text/press_key/ui_dump, never another simulator's. It's deleted when this session ends; call simulator_release when done. Other simulator.* commands (install, launch, open_url, location, appearance, privacy…) go through command_run.",
+                "Get your own fresh iOS simulator (needs Xcode on this Mac, on the saved Mac `host`, or with host \"any\" on the Mac with the most free RAM): created and booted for you, with input ready (a few minutes; longer the first time or on a busy Mac). Returns its UDID, its `host` and its `device_ref`; pass device_ref as `device` to screenshot/tap/swipe/type_text/press_key/ui_dump, never another simulator's. It's deleted when this session ends; call simulator_release when done. Other simulator.* commands (install, launch, open_url, location, appearance, privacy…) go through command_run.",
                 interacts(),
-            ),
+            )
+            .with_raw_output_schema(returns_lease(json!({
+                "udid": { "type": "string" },
+                "simulator": { "type": "object" },
+                "input": {},
+            }))),
             tool::<SimReleaseArgs>(
                 "simulator_release",
                 "Give back a simulator from simulator_lease: it is shut down and deleted.",
@@ -1580,7 +1725,8 @@ impl JidrMcp {
                     .destructive(true)
                     .idempotent(true)
                     .open_world(false),
-            ),
+            )
+            .with_raw_output_schema(returns(json!({ "released": { "type": "string" } }), &["released"])),
             tool::<JobsListArgs>(
                 "jobs_list",
                 "Long-running operations (boots, installs) and their progress, each with its host: on this machine and every saved host already connected, or only `host`.",
@@ -1601,25 +1747,43 @@ impl JidrMcp {
                 "PNG of a running device's screen, fitted in 1024×1024. tap/swipe take coordinates in this image by default.",
                 read_only(),
             ),
-            tool::<TapArgs>("tap", "Tap a point on a running device.", interacts()),
+            tool::<TapArgs>("tap", "Tap a point on a running device.", interacts())
+            .with_raw_output_schema(returns(
+                json!({ "tapped": { "type": "object", "properties": {
+                    "x": { "type": "integer" }, "y": { "type": "integer" },
+                }, "description": "In device pixels." } }),
+                &["tapped"],
+            )),
             tool::<SwipeArgs>(
                 "swipe",
                 "Swipe/drag between two points (scroll, open the app drawer, …).",
                 interacts(),
-            ),
+            )
+            .with_raw_output_schema(returns(
+                json!({ "swiped": { "type": "object", "properties": {
+                    "from": { "type": "array", "items": { "type": "integer" } },
+                    "to": { "type": "array", "items": { "type": "integer" } },
+                }, "description": "In device pixels." } }),
+                &["swiped"],
+            )),
             tool::<TypeArgs>(
                 "type_text",
                 "Type text into the focused field of a running device.",
                 interacts(),
-            ),
+            )
+            .with_raw_output_schema(returns(
+                json!({ "typed": { "type": "integer", "description": "Characters." } }),
+                &["typed"],
+            )),
             tool::<KeyArgs>(
                 "press_key",
                 "Press a device key: GoHome, GoBack, AppSwitch, Enter, Power, volume…",
                 interacts(),
-            ),
-            tool::<DeviceArgs>(
+            )
+            .with_raw_output_schema(returns(json!({ "pressed": { "type": "string" } }), &["pressed"])),
+            tool::<UiDumpArgs>(
                 "ui_dump",
-                "The on-screen UI hierarchy (uiautomator XML: text, resource-id, bounds) of a running device. Use bounds to find where to tap.",
+                "What is on a running device's screen, one line per element that has a text or can be used: type, text, #id, state and its center, in the coordinates tap takes. Use it to find what to tap. Take a screenshot to see how the screen looks, or when an app draws its own (games, maps).",
                 read_only(),
             ),
             tool::<LogcatArgs>(
@@ -1817,10 +1981,19 @@ impl JidrMcp {
         }
         let specs = Self::specs(client).await?;
         let spec = specs.iter().find(|s| s.id == args.command).ok_or_else(|| {
-            JidrError::usage(format!(
-                "unknown command {}; see command_list",
-                args.command
-            ))
+            let close = pick::similar(&specs, &args.command);
+            let mean = if close.is_empty() {
+                String::new()
+            } else {
+                format!("did you mean {}? ", close.join(", "))
+            };
+            let family = args.command.split('.').next().unwrap_or_default();
+            let find = if specs.iter().any(|s| s.id.split('.').next() == Some(family)) {
+                format!("command_list {{prefix: \"{family}.\"}} lists the {family} commands")
+            } else {
+                "command_list {query} finds one by words".into()
+            };
+            JidrError::usage(format!("unknown command {}; {mean}{find}", args.command))
         })?;
         let mut params = args.params.unwrap_or_else(|| json!({}));
         // Devices an agent creates are its own (D5), unless it says otherwise.
@@ -1856,8 +2029,12 @@ impl JidrMcp {
                 Ok(v)
             }
             Ok(Ran::Lost(e)) => Err(e),
-            Err(e) => {
+            Err(mut e) => {
                 prepared.discard(client).await;
+                // Say what it takes, so the next call can be right.
+                if e.code == ErrorCode::Usage && e.message.starts_with("invalid params") {
+                    e.message = format!("{}\n{}", e.message, pick::describe(spec));
+                }
                 Err(e)
             }
         }
@@ -1926,23 +2103,27 @@ impl JidrMcp {
                 let specs = async { Self::specs(&self.on(host.as_deref()).await?.client).await }
                     .await
                     .map_err(|e| from_host(host.as_deref(), e))?;
-                let specs: Vec<CommandSpec> = specs
-                    .into_iter()
-                    .filter(|s| a.prefix.as_deref().is_none_or(|p| s.id.starts_with(p)))
-                    .collect();
-                Ok(ok_json(json!({ "commands": specs })))
+                let found: Vec<&CommandSpec> =
+                    pick::search(&specs, a.query.as_deref().unwrap_or_default())
+                        .into_iter()
+                        .filter(|s| a.prefix.as_deref().is_none_or(|p| s.id.starts_with(p)))
+                        .collect();
+                Ok(CallToolResult::success(vec![ContentBlock::text(
+                    pick::list(&found, &specs, "`prefix` or `query`"),
+                )]))
             }
             "command_run" => {
                 let mut a: CommandRunArgs = parse(args)?;
                 let host = self.run_host(&mut a)?;
+                let fields = std::mem::take(&mut a.fields);
                 let v = async { self.command_run(&self.on(host.as_deref()).await?, a).await }
                     .await
                     .map_err(|e| from_host(host.as_deref(), e))?;
-                Ok(ok_json(v))
+                Ok(reply(&only(v, &fields)))
             }
             "hosts_list" => {
                 let _: jidr_core::provider::NoParams = parse(args)?;
-                Ok(ok_json(self.hosts_list().await?))
+                Ok(structured(self.hosts_list().await?))
             }
             "pool_get" => {
                 let a: PoolGetArgs = parse(args)?;
@@ -1960,6 +2141,7 @@ impl JidrMcp {
                         params: Some(params),
                         host: None,
                         timeout_s: timeout_s.map(|t| t + 300),
+                        fields: Vec::new(),
                     }
                 };
                 let v = if hosts::is_any(a.host.as_deref()) {
@@ -1972,11 +2154,11 @@ impl JidrMcp {
                     self.lease_on(host, run(a.timeout_s), "/device/name", &mut false)
                         .await?
                 };
-                Ok(ok_json(v))
+                Ok(structured(v))
             }
             "pool_release" => {
                 let a: PoolReleaseArgs = parse(args)?;
-                Ok(ok_json(
+                Ok(structured(
                     self.release("pool.release", a.lease, a.device).await?,
                 ))
             }
@@ -1994,6 +2176,7 @@ impl JidrMcp {
                     })),
                     host: None,
                     timeout_s: Some(900),
+                    fields: Vec::new(),
                 };
                 let v = if hosts::is_any(a.host.as_deref()) {
                     self.place(Want::Simulator { slim }, None, run, "/udid")
@@ -2002,16 +2185,16 @@ impl JidrMcp {
                     let host = self.targets.host_param(a.host.as_deref())?;
                     self.lease_on(host, run(None), "/udid", &mut false).await?
                 };
-                Ok(ok_json(v))
+                Ok(structured(v))
             }
             "simulator_release" => {
                 let a: SimReleaseArgs = parse(args)?;
-                Ok(ok_json(
+                Ok(structured(
                     self.release("simulator.release", a.lease, a.device).await?,
                 ))
             }
-            "jobs_list" => Ok(ok_json(self.jobs_list(parse(args)?).await?)),
-            "jobs_wait" => Ok(ok_json(self.jobs_wait(parse(args)?).await?)),
+            "jobs_list" => Ok(reply(&self.jobs_list(parse(args)?).await?)),
+            "jobs_wait" => Ok(reply(&self.jobs_wait(parse(args)?).await?)),
             "jobs_cancel" => {
                 let a: JobArgs = parse(args)?;
                 // `host`, else where command_run left the job, else home.
@@ -2028,7 +2211,7 @@ impl JidrMcp {
                 }
                 .await
                 .map_err(|e| from_host(host.as_deref(), e))?;
-                Ok(ok_json(v))
+                Ok(reply(&v))
             }
             other => Err(JidrError::usage(format!("unknown tool {other}"))),
         }
@@ -2057,21 +2240,19 @@ impl JidrMcp {
                     screen.1,
                     device::shot_scale(screen.0, screen.1)
                 );
-                let mut r = CallToolResult::success(vec![
+                // No structuredContent: a client that prefers it would drop the
+                // note, which says what the coordinates mean.
+                Ok(CallToolResult::success(vec![
                     ContentBlock::image(b64, "image/png"),
                     ContentBlock::text(note),
-                ]);
-                r.structured_content = Some(
-                    json!({ "width": w, "height": h, "screen": { "width": screen.0, "height": screen.1 } }),
-                );
-                Ok(r)
+                ]))
             }
             "tap" => {
                 let a: TapArgs = parse(args)?;
                 let io = Self::io(on, &a.device).await?;
                 let [(x, y)] = Self::points(&io, [(a.x, a.y)], a.coords).await?;
                 io.tap(x, y).await?;
-                Ok(ok_json(json!({ "tapped": { "x": x, "y": y } })))
+                Ok(structured(json!({ "tapped": { "x": x, "y": y } })))
             }
             "swipe" => {
                 let a: SwipeArgs = parse(args)?;
@@ -2080,7 +2261,7 @@ impl JidrMcp {
                 let [from, to] = Self::points(&io, ends, a.coords).await?;
                 io.swipe(from, to, a.duration_ms.unwrap_or(300).clamp(10, 10_000))
                     .await?;
-                Ok(ok_json(
+                Ok(structured(
                     json!({ "swiped": { "from": [from.0, from.1], "to": [to.0, to.1] } }),
                 ))
             }
@@ -2091,29 +2272,27 @@ impl JidrMcp {
                 if a.enter {
                     io.press_key("Enter").await?;
                 }
-                Ok(ok_json(json!({ "typed": a.text.chars().count() })))
+                Ok(structured(json!({ "typed": a.text.chars().count() })))
             }
             "press_key" => {
                 let a: KeyArgs = parse(args)?;
                 Self::io(on, &a.device).await?.press_key(&a.key).await?;
-                Ok(ok_json(json!({ "pressed": a.key })))
+                Ok(structured(json!({ "pressed": a.key })))
             }
             "ui_dump" => {
-                let a: DeviceArgs = parse(args)?;
-                let mut xml = Self::io(on, &a.device).await?.ui_dump().await?;
-                if xml.len() > UI_DUMP_LIMIT {
-                    let cut = (0..=UI_DUMP_LIMIT)
-                        .rev()
-                        .find(|i| xml.is_char_boundary(*i))
-                        .unwrap_or(0);
-                    xml.truncate(cut);
-                    xml.push_str("\n<!-- truncated -->");
-                }
-                Ok(CallToolResult::success(vec![ContentBlock::text(xml)]))
+                let a: UiDumpArgs = parse(args)?;
+                let io = Self::io(on, &a.device).await?;
+                let text = if a.full {
+                    io.ui_dump().await?
+                } else {
+                    io.ui_outline().await?
+                };
+                Ok(CallToolResult::success(vec![ContentBlock::text(cut(text))]))
             }
             "logcat_tail" => {
                 let a: LogcatArgs = parse(args)?;
-                let params = json!({ "device": a.device, "lines": a.lines.unwrap_or(200), "filter": a.filter });
+                let lines = a.lines.unwrap_or(LOG_LINES);
+                let params = json!({ "device": a.device, "lines": lines, "filter": a.filter });
                 let v = match client.call("logcat.dump", params.clone()).await {
                     Err(e)
                         if e.code == ErrorCode::NotFound
@@ -2126,7 +2305,7 @@ impl JidrMcp {
                             Err(_) => client
                                 .call(
                                     "simulator.log",
-                                    json!({ "device": a.device, "lines": a.lines.unwrap_or(200), "seconds": 300 }),
+                                    json!({ "device": a.device, "lines": lines, "seconds": 300 }),
                                 )
                                 .await
                                 .map_err(|se| if sim_not_booted(&se) { se } else { e })?,
@@ -2157,29 +2336,31 @@ impl JidrMcp {
                         )),
                     );
                 }
-                Ok(ok_json(v))
+                Ok(reply(&v))
             }
             "proxy_clear" => {
                 let a: DeviceArgs = parse(args)?;
-                Ok(ok_json(
-                    client
+                Ok(reply(
+                    &client
                         .call("network.proxy.clear", json!({ "device": a.device }))
                         .await?,
                 ))
             }
             "ca_cert_install" => {
                 let a: CaCertArgs = parse(args)?;
-                Ok(ok_json(
-                    self.command_run(
-                        on,
-                        CommandRunArgs {
-                            command: "root.cacert.install".into(),
-                            params: Some(json!({ "device": a.device, "path": a.path })),
-                            host: None,
-                            timeout_s: None,
-                        },
-                    )
-                    .await?,
+                Ok(reply(
+                    &self
+                        .command_run(
+                            on,
+                            CommandRunArgs {
+                                command: "root.cacert.install".into(),
+                                params: Some(json!({ "device": a.device, "path": a.path })),
+                                host: None,
+                                timeout_s: None,
+                                fields: Vec::new(),
+                            },
+                        )
+                        .await?,
                 ))
             }
             other => Err(JidrError::usage(format!("unknown tool {other}"))),
@@ -2192,21 +2373,21 @@ impl ServerHandler for JidrMcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("jidr", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Jidr runs Android emulators (optionally rooted) and reaches USB phones (command_run physical.list). For a device of your own, call pool_get \
-                 {base} (command_run base.list shows the bases): it returns a throwaway device and its serial in \
-                 seconds; use that serial, never the user's devices, and call pool_release when done. For a device \
-                 that must persist, use command_run device.create {name, image: \"35\", profile: \"agent-lean\"} / \
-                 device.start. Then screenshot → tap/swipe/type_text → ui_dump to find elements. If a start fails \
-                 with resource_exhausted the machine is full: wait, release or hibernate devices you own \
-                 (device.hibernate). screenshot, tap, swipe, type_text, press_key, ui_dump and logcat_tail also take a USB phone's serial; \
-                 other physical.* commands go through command_run. For an iOS simulator (macOS with Xcode), call \
-                 simulator_lease: it returns a fresh, booted simulator's UDID that is yours alone; pass that UDID as \
-                 device to screenshot/tap/swipe/type_text/press_key/ui_dump, install builds with command_run \
-                 simulator.install {device, app}, simulator.launch, simulator.open_url, and call simulator_release \
-                 when done. Never drive simulators you didn't lease. hosts_list shows the saved hosts this server also \
-                 reaches: name a device there as host/device, give pool_get or simulator_lease host \"any\" to lease on \
-                 the host with the most free room, and pass the device_ref they return as device to the other tools. \
-                 command_list shows every command. Devices you create are yours to delete.",
+                "Jidr runs Android emulators (optionally rooted) and iOS simulators, and reaches USB phones.\n\
+                 A device of your own: pool_get {base} (command_run base.list shows the bases) gives a throwaway \
+                 Android device in seconds, simulator_lease an iOS simulator (macOS with Xcode). Pass the device_ref \
+                 they return as device to the other tools, never a device of the user's, and call pool_release or \
+                 simulator_release when done. For a device that must persist: command_run device.create {name, \
+                 image: \"35\", profile: \"agent-lean\"}, then device.start. Devices you create are yours to delete.\n\
+                 Driving it: ui_dump lists what is on screen and where to tap it; screenshot shows it. Then \
+                 tap/swipe/type_text/press_key, and ui_dump again. They also take the serial of a USB phone the user \
+                 named (command_run physical.list).\n\
+                 Everything else (install, launch, files, root, location, network, snapshots, physical.*, \
+                 simulator.*) is command_run: command_list {query: \"install apk\"} finds the command and its \
+                 params, and fields keeps the answer short.\n\
+                 resource_exhausted means the machine is full: wait, or release or hibernate (device.hibernate) a \
+                 device you own. hosts_list shows the other machines this server reaches: name a device there \
+                 host/device, or give pool_get or simulator_lease host \"any\" for the one with the most free RAM.",
             )
     }
 
@@ -2215,7 +2396,9 @@ impl ServerHandler for JidrMcp {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, McpError>> + Send + '_ {
-        std::future::ready(Ok(ListToolsResult::with_all_items(Self::tools())))
+        std::future::ready(Ok(
+            ListToolsResult::with_all_items(Self::tools()).with_ttl_ms(TOOLS_TTL_MS)
+        ))
     }
 
     async fn call_tool(
@@ -2409,7 +2592,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let v = r.structured_content.unwrap();
+        let v: Value = match &r.content[..] {
+            [ContentBlock::Text(t)] => serde_json::from_str(&t.text).unwrap(),
+            other => panic!("{other:?}"),
+        };
         assert_eq!(v["pending"], true, "{v}");
         let job = v["job"]["id"].as_str().unwrap().to_owned();
         assert_eq!(mcp.job_host(&job), Some(None), "this machine's");
@@ -2484,12 +2670,14 @@ mod tests {
 
     #[test]
     fn lease_results_say_where_the_device_is() {
-        let got = json!({ "lease": {}, "device": { "name": "Base-1" }, "serial": "emulator-5554" });
+        let got = json!({ "lease": {}, "device": { "name": "Base-1" }, "serial": "emulator-5554",
+            "connect": { "grpc_port": 8554 } });
         let v = placed(got.clone(), Some("mini"), "/device/name");
         assert_eq!(
             (&v["host"], &v["device_ref"]),
             (&json!("mini"), &json!("mini/Base-1"))
         );
+        assert!(v.get("connect").is_none(), "{v}");
         let v = placed(got, None, "/device/name");
         assert_eq!(
             (&v["host"], &v["device_ref"]),

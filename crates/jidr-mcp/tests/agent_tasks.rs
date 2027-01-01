@@ -164,7 +164,9 @@ async fn poll_ui(
 ) -> Result<String, String> {
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
-        let r = mcp.call("ui_dump", json!({ "device": dev })).await;
+        let r = mcp
+            .call("ui_dump", json!({ "device": dev, "full": true }))
+            .await;
         let xml = common::text(&r);
         if r.is_error != Some(true) && pred(&xml) {
             return Ok(xml);
@@ -208,7 +210,10 @@ async fn open_drawer(
     for from in [0.85, 0.6, 0.85, 0.6, 0.85, 0.6] {
         mcp.ok("swipe", json!({ "device": dev, "x1": w / 2.0, "y1": h * from, "x2": w / 2.0, "y2": h * 0.15, "duration_ms": 400 })).await;
         tokio::time::sleep(Duration::from_secs(2)).await;
-        drawer = common::text(&mcp.call("ui_dump", json!({ "device": dev })).await);
+        drawer = common::text(
+            &mcp.call("ui_dump", json!({ "device": dev, "full": true }))
+                .await,
+        );
         if find(&drawer, label).is_some() {
             break;
         }
@@ -243,7 +248,10 @@ async fn open_drawer(
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        drawer = common::text(&mcp.call("ui_dump", json!({ "device": dev })).await);
+        drawer = common::text(
+            &mcp.call("ui_dump", json!({ "device": dev, "full": true }))
+                .await,
+        );
         dismiss_anr(mcp, dev, &drawer).await;
     }
     drawer
@@ -325,11 +333,14 @@ async fn five_agent_tasks() {
             _ => None,
         })
         .expect("an image");
-    let sc = shot.structured_content.clone().unwrap();
-    assert!(
-        sc["width"].as_u64().unwrap() <= 1024 && sc["height"].as_u64().unwrap() <= 1024,
-        "{sc}"
-    );
+    let note = common::text(&shot);
+    // `Screenshot 576×1024 of a …`
+    let mut size = note
+        .split([' ', '×'])
+        .skip(1)
+        .map_while(|n| n.parse::<f64>().ok());
+    let size = (size.next().unwrap(), size.next().unwrap());
+    assert!(size.0 <= 1024.0 && size.1 <= 1024.0, "{note}");
     assert!(png.len() > 1000);
     println!(
         "task 1 (create, boot, screenshot): {:.1} s",
@@ -346,10 +357,6 @@ async fn five_agent_tasks() {
     // tap the icon, check that Settings came up, and try again if it didn't
     // (API 33 CI: one tap left Settings unopened for 30 s).
     let t = Instant::now();
-    let size = (
-        sc["width"].as_f64().unwrap(),
-        sc["height"].as_f64().unwrap(),
-    );
     let mut settings = None;
     for attempt in 1..=3 {
         let drawer = open_drawer(&mcp, &adb, dev, size, "Settings").await;
@@ -413,7 +420,10 @@ async fn five_agent_tasks() {
             mcp.ok("type_text", json!({ "device": dev, "text": "clock" }))
                 .await;
             for _ in 0..10 {
-                let xml = common::text(&mcp.call("ui_dump", json!({ "device": dev })).await);
+                let xml = common::text(
+                    &mcp.call("ui_dump", json!({ "device": dev, "full": true }))
+                        .await,
+                );
                 last = xml.clone();
                 // The field now holds the typed text (lowercase, unlike the "Clock" app label).
                 if xml.contains("text=\"clock\"") {

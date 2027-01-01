@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine;
-use jidr_client::Client;
+use jidr_client::{Client, outline};
 use jidr_core::{JidrError, JidrResult};
 use serde_json::{Value, json};
 
@@ -161,6 +161,20 @@ impl DeviceIo {
             .as_str()
             .map(str::to_string)
             .ok_or_else(|| JidrError::unexpected("the daemon returned no UI hierarchy"))
+    }
+
+    /// What is on the screen in a few lines ([`outline`]), its points in
+    /// screenshot space, which is what `tap` takes.
+    pub async fn ui_outline(&self) -> JidrResult<String> {
+        let scale = |(w, h)| shot_scale(w, h);
+        if self.kind == Kind::Simulator {
+            let tree = self.call(Op::Ui, json!({})).await?;
+            return Ok(outline::ios(&tree, scale(self.screen_size().await?)));
+        }
+        let xml = self.ui_dump().await?;
+        let scale = scale(self.screen_size().await?);
+        // Not XML: as it came, so what went wrong shows.
+        Ok(outline::android(&xml, scale).unwrap_or(xml))
     }
 }
 

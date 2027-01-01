@@ -24,6 +24,7 @@ base64.workspace = true
 zip.workspace = true
 notify.workspace = true
 futures.workspace = true
+roxmltree.workspace = true
 
 [dev-dependencies]
 jidr-daemon = { workspace = true, features = ["testing"] }

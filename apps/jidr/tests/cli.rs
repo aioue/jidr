@@ -313,6 +313,43 @@ fn busy_and_timeout() {
     );
 }
 
+/// What an agent reads is short: `jidr commands` is a line each until few
+/// enough are left to show their params, and `--fields` cuts a result.
+#[test]
+fn answers_can_be_short() {
+    let e = Env::new();
+    let text = |args: &[&str]| {
+        let out = e.jidr(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let all = text(&["commands"]);
+    assert!(all.contains("\ndevice.start: "), "{all}");
+    assert!(!all.contains("\n  "), "no params yet: {all}");
+    let start = text(&["commands", "device.start"]);
+    assert!(
+        start.starts_with("device.start: ") && start.contains("\n  device string"),
+        "{start}"
+    );
+    let found = e.ok(&["commands", "install", "apk"]);
+    let ids: Vec<&str> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"file.install") && ids.len() < 10, "{ids:?}");
+
+    e.ok(&["device", "create", "Phone", "--image", "35"]);
+    // No `--json`: `--fields` turns it on.
+    assert_eq!(
+        text(&["device", "list", "--fields", "name,status.state,nope"]),
+        "{\"jidr_json\":1,\"ok\":true,\"result\":[{\"name\":\"Phone\",\"status\":{\"state\":\"stopped\"},\"nope\":null}]}\n"
+    );
+    let out = e.jidr(&["device", "list", "--nope", "--fields=name"]);
+    assert!(out.stdout.starts_with(b"{\"jidr_json\""), "{out:?}");
+}
+
 #[test]
 fn discovery_commands() {
     let e = Env::new();

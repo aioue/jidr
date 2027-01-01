@@ -29,6 +29,8 @@ use uuid::Uuid;
 
 pub mod files;
 pub mod hosts;
+pub mod outline;
+pub mod pick;
 pub mod placement;
 pub mod probe;
 pub mod resolve;

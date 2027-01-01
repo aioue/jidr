@@ -534,10 +534,10 @@ impl Session {
             Ok(cli) => cli,
             Err(e) => return self.clap_error(&e, crate::wants_json(&argv)),
         };
-        let out = Out {
-            json: cli.json,
-            quiet: cli.quiet,
-        };
+        let mut out = Out::of(&cli);
+        if out.fields.is_empty() {
+            out.fields = self.out.fields;
+        }
         let mut cmd = cli.cmd;
         match &mut cmd {
             Cmd::Shell { .. }
@@ -624,7 +624,12 @@ impl Session {
             return Ok(Flow::Next);
         }
         if json {
-            return Err(Out { json, quiet: false }.err(&crate::usage_error(e)));
+            return Err(Out {
+                json,
+                quiet: false,
+                fields: &[],
+            }
+            .err(&crate::usage_error(e)));
         }
         let _ = e.print();
         Err(ErrorCode::Usage.exit_code())

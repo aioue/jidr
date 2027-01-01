@@ -9,7 +9,7 @@ use common::Mcp;
 use jidr_daemon::testing::TestDaemon;
 use jidr_mcp::McpOptions;
 use rmcp::model::ContentBlock;
-use serde_json::json;
+use serde_json::{Value, json};
 
 async fn setup(opts: McpOptions) -> (tempfile::TempDir, TestDaemon, jidr_client::Client, Mcp) {
     let tmp = tempfile::tempdir().unwrap();
@@ -81,15 +81,17 @@ async fn tools_are_listed_with_annotations() {
 #[tokio::test]
 async fn generic_commands_and_jobs() {
     let (_t, d, _h, mcp) = setup(McpOptions::default()).await;
-    let list = mcp.ok("command_list", json!({ "prefix": "device." })).await;
-    let cmds = list["commands"].as_array().unwrap();
+    let list = mcp
+        .call("command_list", json!({ "prefix": "device." }))
+        .await;
+    let list = common::text(&list);
+    let (head, cmds) = list.split_once('\n').unwrap();
+    assert!(head.contains("`prefix` or `query`"), "{head}");
+    assert!(cmds.lines().all(|c| c.starts_with("device.")), "{cmds}");
     assert!(
-        cmds.iter()
-            .all(|c| c["id"].as_str().unwrap().starts_with("device."))
-    );
-    assert!(
-        cmds.iter()
-            .any(|c| c["id"] == "device.start" && c["longRunning"] == true)
+        cmds.lines()
+            .any(|c| c.starts_with("device.start: ") && c.contains("[job")),
+        "{cmds}"
     );
 
     let created = mcp
@@ -170,6 +172,143 @@ async fn generic_commands_and_jobs() {
     let e = mcp.err("ca_cert_install", json!({ "device": "Bot" })).await;
     assert_eq!(e["code"], "usage", "missing path");
     d.stop().await;
+}
+
+/// The whole list is for finding a command; its params come with the few that
+/// match. The list with every schema was 159 kB, some 40,000 tokens.
+#[tokio::test]
+async fn command_list_starts_short() {
+    let (_t, d, _h, mcp) = setup(McpOptions::default()).await;
+    let list = async |args: Value| common::text(&mcp.call("command_list", args).await);
+
+    let all = list(json!({})).await;
+    assert!(all.lines().count() > 100, "{all}");
+    assert!(all.len() < 25_000, "{} bytes", all.len());
+    assert!(!all.contains("\n  "), "no params yet: {all}");
+
+    let start = list(json!({ "prefix": "device.start" })).await;
+    assert!(start.starts_with("device.start: "), "{start}");
+    assert!(start.contains("\n  device string"), "{start}");
+    assert!(
+        start.contains("\n  cold_boot? boolean = false: "),
+        "{start}"
+    );
+
+    let install = list(json!({ "query": "INSTALL apk" })).await;
+    assert!(install.contains("file.install: "), "{install}");
+    assert!(install.contains("(a file it reads)"), "{install}");
+    let none = list(json!({ "query": "frobnicate" })).await;
+    assert!(
+        none.starts_with("No command matches") && none.contains("device"),
+        "{none}"
+    );
+    d.stop().await;
+}
+
+/// `command_run` answers with the fields asked for, and its errors with what
+/// the next call needs.
+#[tokio::test]
+async fn command_run_says_what_is_needed_and_no_more() {
+    let (_t, d, _h, mcp) = setup(McpOptions::default()).await;
+    let run = |args: Value| mcp.call("command_run", args);
+    for name in ["A", "B"] {
+        run(json!({ "command": "device.create", "params": { "name": name, "image": "35" } })).await;
+    }
+    let r = run(json!({ "command": "device.list", "fields": ["name", "status.state"] })).await;
+    assert_eq!(
+        common::text(&r),
+        r#"[{"name":"A","status":{"state":"stopped"}},{"name":"B","status":{"state":"stopped"}}]"#
+    );
+    assert_eq!(r.structured_content, None, "once, not twice");
+
+    let e = common::text(&run(json!({ "command": "device.boot" })).await);
+    assert!(
+        e.contains("did you mean ") && e.contains(r#"{prefix: "device."}"#),
+        "{e}"
+    );
+    let e = run(json!({ "command": "device.start", "params": { "devise": "A" } })).await;
+    let e = common::text(&e);
+    assert!(
+        e.contains("unknown field `devise`") && e.contains("\n  device string"),
+        "{e}"
+    );
+    // The policy's `data` is in the text, which is all some clients show.
+    let e =
+        run(json!({ "command": "physical.shell", "params": { "device": "x", "command": "ls" } }))
+            .await;
+    let e = common::text(&e);
+    assert!(e.contains(r#"data: {"policy":"D5""#), "{e}");
+    d.stop().await;
+}
+
+/// A tool with an output schema keeps to it, and the other way round: only
+/// those send structured content. Clients refuse an answer that doesn't fit.
+#[tokio::test]
+async fn structured_answers_match_their_schemas() {
+    let (_t, d, human, mcp) = setup(McpOptions::default()).await;
+    phone_adb(&d.studio.join("platform-tools"), phone_screen_png());
+    human
+        .call("device.create", json!({ "name": "Seed", "image": "35" }))
+        .await
+        .unwrap();
+    let phone = "R5CT1234ABC";
+    let tools = mcp.tools().await;
+    for (name, args) in [
+        ("hosts_list", json!({})),
+        ("jobs_list", json!({})),
+        ("command_run", json!({ "command": "device.list" })),
+        ("command_list", json!({})),
+        ("screenshot", json!({ "device": phone })),
+        ("tap", json!({ "device": phone, "x": 1, "y": 2 })),
+        (
+            "swipe",
+            json!({ "device": phone, "x1": 1, "y1": 2, "x2": 3, "y2": 4 }),
+        ),
+        ("type_text", json!({ "device": phone, "text": "hi" })),
+        ("press_key", json!({ "device": phone, "key": "GoHome" })),
+    ] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let r = mcp.call(name, args).await;
+        assert_ne!(r.is_error, Some(true), "{name}: {}", common::text(&r));
+        assert_eq!(
+            r.structured_content.is_some(),
+            tool.output_schema.is_some(),
+            "{name}"
+        );
+        if let (Some(v), Some(schema)) = (&r.structured_content, &tool.output_schema) {
+            fits(v, &json!(schema), name);
+        }
+    }
+    d.stop().await;
+}
+
+/// Checks `v` against the parts of JSON Schema the output schemas use.
+fn fits(v: &Value, schema: &Value, at: &str) {
+    let is = |t: &Value| match t.as_str().unwrap() {
+        "object" => v.is_object(),
+        "array" => v.is_array(),
+        "string" => v.is_string(),
+        "boolean" => v.is_boolean(),
+        "integer" => v.is_u64() || v.is_i64(),
+        "null" => v.is_null(),
+        other => panic!("{at}: unknown type {other}"),
+    };
+    match &schema["type"] {
+        Value::Null => {}
+        Value::Array(types) => assert!(types.iter().any(is), "{at}: {v}"),
+        one => assert!(is(one), "{at}: {v} isn't {one}"),
+    }
+    for name in schema["required"].as_array().into_iter().flatten() {
+        assert!(v.get(name.as_str().unwrap()).is_some(), "{at}.{name}: {v}");
+    }
+    for (name, s) in schema["properties"].as_object().into_iter().flatten() {
+        if let Some(v) = v.get(name) {
+            fits(v, s, &format!("{at}.{name}"));
+        }
+    }
+    for item in v.as_array().into_iter().flatten() {
+        fits(item, &schema["items"], at);
+    }
 }
 
 #[tokio::test]
@@ -541,10 +680,14 @@ async fn screenshot_returns_an_image_through_the_daemon() {
         .decode(png)
         .unwrap();
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-    let sc = shot.structured_content.clone().unwrap();
-    assert_eq!(
-        sc,
-        json!({ "width": 461, "height": 1024, "screen": { "width": 1080, "height": 2400 } })
+    // Regression: with structured content beside it, Claude Code shows the
+    // model the image and that, and drops the text that explains coordinates.
+    assert_eq!(shot.structured_content, None);
+    let note = common::text(&shot);
+    assert!(
+        note.contains("461×1024 of a 1080×2400 screen")
+            && note.contains("this image's coordinates"),
+        "{note}"
     );
     d.stop().await;
 }
@@ -745,14 +888,9 @@ mod remote_hosts {
         .unwrap();
         let mcp = remote_mcp(tmp.path(), &d).await;
 
-        let list = mcp.ok("command_list", json!({ "prefix": "file." })).await;
-        let ids: Vec<&str> = list["commands"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|c| c["id"].as_str())
-            .collect();
-        assert!(ids.contains(&"file.install"), "{ids:?}");
+        let list = mcp.call("command_list", json!({ "prefix": "file." })).await;
+        let list = common::text(&list);
+        assert!(list.contains("file.install: "), "{list}");
 
         let shot = mcp
             .call("screenshot", json!({ "device": "R5CT1234ABC" }))

@@ -18,6 +18,10 @@ pub struct Cli {
     /// Machine-readable output: {"jidr_json": 1, "ok": …, "result"|"error": …}.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Only these fields of the result, as JSON: `name,status.state` (of each
+    /// entry of a list). Turns on --json.
+    #[arg(long, global = true, value_name = "FIELDS", value_delimiter = ',')]
+    pub fields: Vec<String>,
     /// Only print results and errors (no progress).
     #[arg(long, short, global = true)]
     pub quiet: bool,
@@ -297,8 +301,13 @@ pub enum Cmd {
         #[arg(long)]
         allow_destructive: bool,
     },
-    /// List every protocol command (the same list the GUI and MCP see).
-    Commands,
+    /// Find a protocol command (the same list the GUI and MCP see). With
+    /// words that 10 or fewer match, shows their params too:
+    /// `jidr commands install apk`, `jidr commands device.start`.
+    Commands {
+        /// Only commands with all these words in their id, description or params.
+        words: Vec<String>,
+    },
     /// Call any protocol command directly: `jidr call device.list` or
     /// `jidr call device.start '{"device":"Phone"}'`.
     Call {
@@ -739,8 +748,14 @@ pub enum PhoneCmd {
     Text { phone: String, text: String },
     /// The screen size in pixels, rotation applied.
     Screen { phone: String },
-    /// The UI hierarchy as uiautomator XML.
-    Tree { phone: String },
+    /// What is on the screen: one line per element that has a text or can be
+    /// used, with its center for `tap`.
+    Tree {
+        phone: String,
+        /// Everything, as uiautomator's XML (about ten times as long).
+        #[arg(long)]
+        full: bool,
+    },
 }
 
 /// `jidr sim …`: every command takes the simulator's UDID (or its name,
@@ -1026,8 +1041,14 @@ pub enum SimCmd {
     Key { sim: String, key: String },
     /// Rotate: portrait, landscape_left, landscape_right, portrait_upside_down.
     Rotate { sim: String, orientation: String },
-    /// The UI element tree of the app in front (frames in screenshot pixels).
-    Tree { sim: String },
+    /// What the app in front shows: one line per element that has a text or
+    /// can be used, with its center for `tap`.
+    Tree {
+        sim: String,
+        /// Every element, with its frame in screenshot pixels.
+        #[arg(long)]
+        full: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1547,10 +1568,14 @@ pub enum InputCmd {
         /// Device name or id.
         device: String,
     },
-    /// The UI hierarchy as uiautomator XML.
+    /// What is on the screen: one line per element that has a text or can be
+    /// used, with its center for `tap`.
     Tree {
         /// Device name or id.
         device: String,
+        /// Everything, as uiautomator's XML (about ten times as long).
+        #[arg(long)]
+        full: bool,
     },
 }
 
@@ -1763,7 +1788,7 @@ impl Cmd {
                 | InputCmd::Text { device, .. }
                 | InputCmd::Key { device, .. }
                 | InputCmd::Screen { device }
-                | InputCmd::Tree { device } => Some(device),
+                | InputCmd::Tree { device, .. } => Some(device),
             },
             Cmd::Gamepad { cmd } => match cmd {
                 GamepadCmd::Connect { device, .. } | GamepadCmd::Disconnect { device } => {
@@ -1791,7 +1816,7 @@ impl Cmd {
             | Cmd::Uninstall { .. }
             | Cmd::Jobs { .. }
             | Cmd::Mcp { .. }
-            | Cmd::Commands
+            | Cmd::Commands { .. }
             | Cmd::Call { .. }
             | Cmd::Shell { .. }
             | Cmd::Completions { .. } => None,
@@ -1852,7 +1877,7 @@ impl Cmd {
             | Cmd::Uninstall { .. }
             | Cmd::Jobs { .. }
             | Cmd::Mcp { .. }
-            | Cmd::Commands
+            | Cmd::Commands { .. }
             | Cmd::Call { .. }
             | Cmd::Shell { .. }
             | Cmd::Completions { .. } => &mut [],
@@ -1877,7 +1902,7 @@ impl PhoneCmd {
             | PhoneCmd::Key { phone, .. }
             | PhoneCmd::Text { phone, .. }
             | PhoneCmd::Screen { phone }
-            | PhoneCmd::Tree { phone } => Some(phone),
+            | PhoneCmd::Tree { phone, .. } => Some(phone),
             PhoneCmd::List => None,
         }
     }
@@ -1922,7 +1947,7 @@ impl SimCmd {
             | SimCmd::Text { sim, .. }
             | SimCmd::Key { sim, .. }
             | SimCmd::Rotate { sim, .. }
-            | SimCmd::Tree { sim } => Some(sim),
+            | SimCmd::Tree { sim, .. } => Some(sim),
             SimCmd::List
             | SimCmd::Runtimes
             | SimCmd::DeviceTypes
