@@ -94,13 +94,13 @@ claude mcp add jidr -- jidr mcp
 
 On Linux it's the same command, with `jidr` on your `PATH`. For Claude Desktop on a Mac, open `jidr-mcp-<version>-darwin-arm64.mcpb` from the [latest release](https://github.com/jidr-dev/jidr/releases/latest). Jidr is also in the [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.jidr-dev/jidr`. [docs/mcp.md](docs/mcp.md) lists the tools.
 
-Agent skills teach Claude Code, Cursor, Codex and other agents to create and drive Jidr devices with the CLI (`jidr`), to test an app on them (`jidr-app-testing`), to get devices and iOS simulators of their own without crowding the machine (`jidr-agent-devices`) and to root them, install Magisk modules and intercept HTTPS (`jidr-root`). `jidr` carries them for its own version: `jidr skill get` prints the basics, and this tells the agents on your machine to read them there:
+Agent skills teach Claude Code, Cursor, Codex and other agents to create and drive Jidr devices with the CLI (`jidr`), to test an app on them (`jidr-app-testing`), to get devices and iOS simulators of their own without crowding the machine (`jidr-agent-devices`) and to root them, install Magisk modules and intercept HTTPS (`jidr-root`). `jidr` carries them for its own version: `jidr skill get` prints the basics and names the others. This adds one short skill that tells the agents on your machine to read them there:
 
 ```bash
 jidr skill install
 ```
 
-They live in [skills/](skills/), and the open [skills](https://skills.sh) CLI installs full copies: `npx skills add jidr-dev/jidr`.
+They live in [skills/](skills/), and the open [skills](https://skills.sh) CLI installs full copies of all four: `npx skills add jidr-dev/jidr`.
 
 ## Documentation
 

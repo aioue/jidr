@@ -528,9 +528,9 @@ pub enum SkillCmd {
         /// One of its further files, such as references/ios.md.
         file: Option<String>,
     },
-    /// Add each skill to ~/.agents/skills (Codex, Cursor and others) and, if
-    /// Claude Code is used here, its own skills folder: a short file that
-    /// sends the agent to `jidr skill get`. Leaves other skills alone.
+    /// Add one short skill to ~/.agents/skills (Codex, Cursor and others) and,
+    /// if Claude Code is used here, its own skills folder. It sends the agent
+    /// to `jidr skill get`. Leaves other skills alone.
     Install,
     /// Remove what `skill install` added.
     Remove,

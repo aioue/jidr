@@ -170,9 +170,9 @@ fn skills_come_from_the_binary() {
     let (code, v) = e.json_with_home(&["skill", "install"], &home);
     assert_eq!(code, 0, "{v}");
     let stub = home.join(".claude/skills/jidr/SKILL.md");
-    assert!(stub.is_file() && home.join(".agents/skills/jidr-root/SKILL.md").is_file());
+    assert!(stub.is_file() && home.join(".agents/skills/jidr/SKILL.md").is_file());
     let (code, v) = e.json_with_home(&["uninstall", "--yes"], &home);
     assert_eq!(code, 0, "{v}");
-    assert_eq!(v["result"]["skills"].as_array().unwrap().len(), 8, "{v}");
+    assert_eq!(v["result"]["skills"].as_array().unwrap().len(), 2, "{v}");
     assert!(!stub.exists());
 }

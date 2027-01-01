@@ -5,7 +5,8 @@
 //! use the skill. Every `jidr …` command in a fenced shell block must parse
 //! against the real CLI, and every `jidr call <method>` must name a command in
 //! the protocol reference, so a renamed subcommand, flag or method fails CI.
-//! So must those in its `references/`.
+//! So must those in its `references/`, and in the `SKILL.md` that
+//! `jidr skill install` writes.
 
 use std::collections::BTreeSet;
 
@@ -66,6 +67,14 @@ pub fn run() -> Result<()> {
         }
         checked += 1;
     }
+    let stub = "apps/jidr/src/skill_stub.md";
+    let text =
+        std::fs::read_to_string(root.join(stub)).with_context(|| format!("reading {stub}"))?;
+    problems.extend(
+        check_skill("jidr", &text, &methods)
+            .into_iter()
+            .map(|p| format!("{stub}: {p}")),
+    );
     if checked == 0 {
         bail!("no skills found in {}", dir.display());
     }

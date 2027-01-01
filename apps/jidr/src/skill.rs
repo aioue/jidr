@@ -1,9 +1,10 @@
 //! `jidr skill` (D43): the agent skills, from the binary itself.
 //!
 //! `skills/` is compiled in, so `jidr skill get` always describes the commands
-//! this `jidr` has. `jidr skill install` gives agents a stub per skill that
-//! says when to use it and to run `jidr skill get`: an agent reads the rest
-//! only when it needs it, and an upgrade can't leave an old copy behind.
+//! this `jidr` has. `jidr skill install` gives agents one stub that says when
+//! to use Jidr and to run `jidr skill get jidr`, which names the others. Agents
+//! load every installed skill's description in every session, so one short one
+//! costs them less than four, and an upgrade can't leave an old copy behind.
 
 use std::path::{Path, PathBuf};
 
@@ -35,8 +36,15 @@ const SKILLS: &[Skill] = &[
     skill!("jidr-root": "SKILL.md"),
 ];
 
-/// Marks a stub as Jidr's, so an install or removal never touches a skill
-/// someone else put there, such as a copy from `npx skills add`.
+/// The installed `SKILL.md`. Not in `skills/`, whose files are the guides.
+const STUB: &str = include_str!("skill_stub.md");
+
+/// Its folder, and the name agents know it by.
+const STUB_NAME: &str = "jidr";
+
+/// Ends the installed stub and marks it as Jidr's, so an install or removal
+/// never touches a skill someone else put there, such as a copy from
+/// `npx skills add`.
 const MARK: &str = "<!-- Written by `jidr skill install`. -->";
 
 fn find(name: &str) -> JidrResult<&'static Skill> {
@@ -66,16 +74,6 @@ impl Skill {
             .find_map(|l| l.strip_prefix("description:"))
             .map(|d| d.trim().trim_matches('"').replace("\\\"", "\""))
             .unwrap_or_default()
-    }
-
-    /// The installed `SKILL.md`: the same frontmatter, which is what an agent
-    /// decides by, and where the rest is.
-    fn stub(&self) -> String {
-        let (front, _) = split(self.text());
-        let name = self.name;
-        format!(
-            "---\n{front}\n---\n\n{MARK}\n\nRun `jidr skill get {name}` and follow what it prints. It comes with the installed `jidr`, so it matches its commands.\n\nIf `jidr` isn't on the `PATH`, ask the user to install Jidr (https://jidr.ly) or, on a Mac, use `/Applications/Jidr.app/Contents/Helpers/jidr`.\n"
-        )
     }
 }
 
@@ -157,39 +155,35 @@ fn is_ours(dir: &Path) -> bool {
         && std::fs::read_to_string(dir.join("SKILL.md")).is_ok_and(|t| t.contains(MARK))
 }
 
-/// `jidr skill install`: a stub of every skill in each of `folders`.
+/// `jidr skill install`: the stub in each of `folders`.
 pub fn install(folders: &[PathBuf]) -> JidrResult<Installed> {
     let mut out = Installed::default();
     for folder in folders {
-        for s in SKILLS {
-            let dir = folder.join(s.name);
-            if (dir.exists() || dir.is_symlink()) && !is_ours(&dir) {
-                out.skipped.push(dir);
-                continue;
-            }
-            let write = || {
-                std::fs::create_dir_all(&dir)?;
-                std::fs::write(dir.join("SKILL.md"), s.stub())
-            };
-            write().ctx(ErrorCode::Unexpected, format!("writing {}", dir.display()))?;
-            out.installed.push(dir);
+        let dir = folder.join(STUB_NAME);
+        if (dir.exists() || dir.is_symlink()) && !is_ours(&dir) {
+            out.skipped.push(dir);
+            continue;
         }
+        let write = || {
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join("SKILL.md"), format!("{STUB}\n{MARK}\n"))
+        };
+        write().ctx(ErrorCode::Unexpected, format!("writing {}", dir.display()))?;
+        out.installed.push(dir);
     }
     Ok(out)
 }
 
-/// `jidr skill remove` and `jidr uninstall`: deletes the stubs, and nothing
+/// `jidr skill remove` and `jidr uninstall`: deletes the stub, and nothing
 /// else. Returns the folders removed.
 pub fn remove(folders: &[PathBuf]) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     for folder in folders {
-        for s in SKILLS {
-            let dir = folder.join(s.name);
-            // The file, then its folder if that leaves it empty.
-            if is_ours(&dir) && std::fs::remove_file(dir.join("SKILL.md")).is_ok() {
-                let _ = std::fs::remove_dir(&dir);
-                removed.push(dir);
-            }
+        let dir = folder.join(STUB_NAME);
+        // The file, then its folder if that leaves it empty.
+        if is_ours(&dir) && std::fs::remove_file(dir.join("SKILL.md")).is_ok() {
+            let _ = std::fs::remove_dir(&dir);
+            removed.push(dir);
         }
     }
     removed
@@ -269,42 +263,67 @@ mod tests {
         assert!(get("jidr-root", Some("nope.md")).is_err());
     }
 
+    /// Only `jidr` is installed, so its guide must lead to every other one.
     #[test]
-    fn stubs_are_installed_updated_and_removed() {
+    fn the_basics_name_every_other_skill() {
+        let basics = get(STUB_NAME, None).unwrap();
+        for s in SKILLS.iter().filter(|s| s.name != STUB_NAME) {
+            assert!(
+                basics.contains(&format!("`jidr skill get {}`", s.name)),
+                "{} is never mentioned",
+                s.name
+            );
+        }
+    }
+
+    #[test]
+    fn the_stub_is_installed_updated_and_removed() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
         assert_eq!(folders(home, None), [home.join(".agents/skills")]);
         std::fs::create_dir(home.join(".claude")).unwrap();
         let folders = folders(home, None);
         assert_eq!(folders[1], home.join(".claude/skills"));
+        let dirs = [folders[0].join("jidr"), folders[1].join("jidr")];
 
-        // A copy from `npx skills add`, and a link to one.
-        let own = folders[0].join("jidr-root");
+        let first = install(&folders).unwrap();
+        assert_eq!(first.installed, dirs);
+        assert_eq!(first.skipped, Vec::<PathBuf>::new());
+        let stub = std::fs::read_to_string(dirs[1].join("SKILL.md")).unwrap();
+        assert!(stub.starts_with("---\nname: jidr\ndescription: "), "{stub}");
+        assert!(stub.contains("\njidr skill get jidr\n"), "{stub}");
+        // The part that every session of every agent pays for.
+        let (front, _) = split(&stub);
+        assert!(front.len() < 500, "{} bytes", front.len());
+        assert_eq!(install(&folders).unwrap(), first, "again: an update");
+        assert_eq!(remove(&folders), dirs);
+        assert!(!dirs[0].exists() && !dirs[1].exists());
+        assert_eq!(remove(&folders), Vec::<PathBuf>::new());
+    }
+
+    /// A copy from `npx skills add`, and a link to one.
+    #[test]
+    fn a_skill_from_elsewhere_is_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = [tmp.path().join("agents"), tmp.path().join("claude")];
+        let own = folders[0].join("jidr");
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("SKILL.md"), "mine").unwrap();
+        let mut skipped = vec![own.clone()];
         #[cfg(unix)]
         {
             std::fs::create_dir_all(&folders[1]).unwrap();
-            std::os::unix::fs::symlink(&own, folders[1].join("jidr-root")).unwrap();
+            let link = folders[1].join("jidr");
+            std::os::unix::fs::symlink(&own, &link).unwrap();
+            skipped.push(link);
         }
-
-        let first = install(&folders).unwrap();
-        assert!(first.skipped.contains(&own), "{first:?}");
-        #[cfg(unix)]
-        assert_eq!((first.installed.len(), first.skipped.len()), (6, 2));
-        let stub = std::fs::read_to_string(folders[1].join("jidr/SKILL.md")).unwrap();
-        assert!(stub.starts_with("---\nname: jidr\ndescription: "), "{stub}");
-        assert!(stub.contains("`jidr skill get jidr`"), "{stub}");
-        assert!(stub.len() < 1800, "{} bytes", stub.len());
-        assert_eq!(install(&folders).unwrap(), first, "again: an update");
-
-        let removed = remove(&folders);
-        assert_eq!(removed, first.installed);
-        assert!(!folders[1].join("jidr").exists());
+        assert_eq!(install(&folders).unwrap().skipped, skipped);
+        for dir in &skipped {
+            assert!(!remove(&folders).contains(dir));
+        }
         assert_eq!(
             std::fs::read_to_string(own.join("SKILL.md")).unwrap(),
             "mine"
         );
-        assert_eq!(remove(&folders), Vec::<PathBuf>::new());
     }
 }
