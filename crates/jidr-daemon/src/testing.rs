@@ -239,10 +239,16 @@ impl TestDaemon {
             .await
         });
         for _ in 0..500 {
-            if paths.endpoint().exists() {
+            if task.is_finished() || paths.endpoint().exists() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if task.is_finished() {
+            return Err(match task.await {
+                Ok(Err(e)) => e,
+                _ => jidr_core::JidrError::unexpected("the test daemon stopped at once"),
+            });
         }
         Ok(Self {
             root: root.to_path_buf(),
@@ -261,6 +267,16 @@ impl TestDaemon {
         }
         if let Some(t) = self.task.take() {
             let _ = t.await;
+        }
+        // Its connections close once their requests have answered. On Windows
+        // each one is an instance of the pipe, and while one is left the next
+        // daemon on this root can't create the pipe. A real daemon's end with
+        // its process.
+        for _ in 0..500 {
+            if !self.paths.endpoint().exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 }
