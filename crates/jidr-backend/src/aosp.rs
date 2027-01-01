@@ -38,6 +38,9 @@ const GRPC_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one "has it booted" call may take: cancel and the boot timeout
 /// are only checked between calls.
 const BOOT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a booted device may take to finish its first-boot setup. Images
+/// that never say they did are used as they are after that.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long writing a snapshot may take once the emulator has answered:
 /// generous, as it writes all of guest RAM to a possibly slow disk.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -595,6 +598,10 @@ impl AospBackend {
                 break;
             }
             sleep(Duration::from_secs(1)).await;
+        }
+        let setup_time = SETUP_TIMEOUT.min(opts.boot_timeout.saturating_sub(started.elapsed()));
+        if !wait_set_up(&adb, setup_time, || check("setting up")).await? {
+            tracing::warn!(avd = %spec.avd, "Android didn't report its setup as finished");
         }
         progress(BootStage::Booted);
         tracing::info!(avd = %spec.avd, pid, secs = started.elapsed().as_secs_f32(), "booted");
@@ -1162,12 +1169,97 @@ pub fn log_tail(path: &Path, n: usize) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Is the first-boot setup done, and the home app the user's launcher?
+const SETUP_STATE: &str = "settings get global device_provisioned; \
+    cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME";
+
+/// Reads [`SETUP_STATE`]'s output. Until the user is unlocked the home app is
+/// `FallbackHome`, then the emulator images' own setup activity
+/// (`com.android.sdksetup`, `com.google.android.googlesdksetup`), which
+/// disables itself when it is done.
+fn is_set_up(state: &str) -> bool {
+    state.lines().next().map(str::trim) == Some("1")
+        && !["/.FallbackHome", "sdksetup/"]
+            .iter()
+            .any(|home| state.contains(home))
+}
+
+/// Waits until Android has finished its first-boot setup, for at most
+/// `within`; `false` when it didn't. It goes on after `sys.boot_completed`,
+/// and an app started before it ends loses the front to the launcher (API 35)
+/// or gets it back when Home is pressed (API 33).
+async fn wait_set_up(
+    adb: &Adb,
+    within: Duration,
+    check: impl Fn() -> JidrResult<()>,
+) -> JidrResult<bool> {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        check()?;
+        let state = adb.shell_status(SETUP_STATE).await;
+        if state.is_ok_and(|(_, out)| is_set_up(&out)) {
+            return Ok(true);
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jidr_testkit::install_fake;
+    use jidr_testkit::{install_fake, install_fake_fn};
     use serde_json::json;
     use std::path::PathBuf;
+
+    const PRIORITY: &str = "priority=0 preferredOrder=0 match=0x108000 isDefault=true\n";
+    const LAUNCHER: &str = "com.google.android.apps.nexuslauncher/.NexusLauncherActivity\n";
+
+    #[test]
+    fn setup_is_done_when_the_home_app_is_a_launcher() {
+        let state = |set: &str, home: &str| is_set_up(&format!("{set}\n{PRIORITY}{home}"));
+        assert!(state("1", LAUNCHER));
+        assert!(!state("0", LAUNCHER));
+        assert!(!state("null", LAUNCHER));
+        for home in [
+            "com.android.settings/.FallbackHome\n",
+            "com.google.android.sdksetup/.DefaultActivity\n",
+            "com.google.android.googlesdksetup/.DefaultActivity\n",
+        ] {
+            assert!(!state("1", home), "{home}");
+        }
+        assert!(!is_set_up(""));
+    }
+
+    /// An adb whose device is still setting up for the first `busy` reads.
+    fn adb_set_up_after(busy: usize) -> (tempfile::TempDir, Adb) {
+        let dir = tempfile::tempdir().unwrap();
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let bin = install_fake_fn(dir.path(), "adb", move |call, reply| {
+            assert_eq!(call.arg(1), SETUP_STATE);
+            let read = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            reply.out(if read < busy { "0\n" } else { "1\n" });
+            reply.out(LAUNCHER);
+            0
+        })
+        .unwrap();
+        (dir, Adb::new(bin))
+    }
+
+    /// Regression (API 33 and 35 CI): `device.start` returned while the setup
+    /// went on, and the app started next didn't keep, or didn't leave, the front.
+    #[tokio::test]
+    async fn a_boot_waits_for_androids_setup() {
+        let long = Duration::from_secs(20);
+        let (_d, adb) = adb_set_up_after(2);
+        assert!(wait_set_up(&adb, long, || Ok(())).await.unwrap());
+
+        let (_d, adb) = adb_set_up_after(usize::MAX);
+        let short = Duration::from_millis(100);
+        assert!(!wait_set_up(&adb, short, || Ok(())).await.unwrap());
+        let stopped = || Err(JidrError::sdk("emulator exited"));
+        assert!(wait_set_up(&adb, long, stopped).await.is_err());
+    }
 
     #[test]
     fn stop_saves_quick_boot_over_grpc_only_on_windows() {
