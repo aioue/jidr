@@ -92,6 +92,28 @@ fn signal_level(registry: &str) -> Option<u32> {
         .max()
 }
 
+/// Sets the weakest signal and waits for telephony to report it. On API 33 and
+/// later the emulator's modem changes the signal itself every 10 s and turns a
+/// weak one back into a strong one, sometimes before telephony has reported
+/// it, so it is set again every 4 s. (API 30's radio reads the signal every
+/// 20 s, and there it stays as set.)
+async fn weaken_signal(env: &common::Env) {
+    let registry = || env.shell("dumpsys telephony.registry");
+    for _ in 0..8 {
+        env.call("phone.gsm", json!({ "signal": 0 })).await;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while std::time::Instant::now() < until {
+            if signal_level(&registry()).is_some_and(|l| l <= 1) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+    let registry = registry();
+    let seen = registry.lines().find(|l| l.contains("mSignalStrength="));
+    panic!("telephony never reported a weak signal: {seen:?}");
+}
+
 #[test]
 fn signal_level_reads_any_radio() {
     // API 30 x86_64 after `gsm signal-profile 0` (CI run 38592875474): LTE is primary.
@@ -242,11 +264,7 @@ async fn widgets_core_commands() {
     .await;
 
     // Mobile signal bars (R3): more bars, stronger reported signal.
-    env.call("phone.gsm", json!({ "signal": 0 })).await;
-    env.eventually_shell("weak signal", registry, &["mSignalStrength"], "", |out| {
-        signal_level(out).is_some_and(|l| l <= 1)
-    })
-    .await;
+    weaken_signal(&env).await;
     env.call("phone.gsm", json!({ "signal": 4 })).await;
     env.eventually_shell("strong signal", registry, &["mSignalStrength"], "", |out| {
         signal_level(out).is_some_and(|l| l >= 3)

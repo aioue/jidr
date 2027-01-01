@@ -336,6 +336,7 @@ async fn timeouts_and_missing_binary() {
 }
 
 const NULL_ROOT: &str = "ERROR: null root node returned by UiTestAutomationBridge.\n";
+const NOT_IDLE: &str = "ERROR: could not get idle state.\n";
 const TREE: &str = "<?xml version='1.0'?><hierarchy rotation=\"0\"/>";
 
 /// A device whose first `failures` UI dumps print `error`, and how many dumps
@@ -372,12 +373,25 @@ async fn ui_dump_waits_for_an_accessibility_root() {
     assert_eq!(dumps.load(Ordering::SeqCst), 3);
 }
 
+/// Regression (API 37 CI): the launcher animated for over 10 s after Home.
+#[tokio::test]
+async fn ui_dump_waits_for_a_still_screen() {
+    let (_d, adb, dumps) = fake_ui(2, NOT_IDLE);
+    assert_eq!(adb.ui_dump("/sdcard/ui.xml").await.unwrap(), TREE);
+    assert_eq!(dumps.load(Ordering::SeqCst), 3);
+
+    let (_d, adb, dumps) = fake_ui(usize::MAX, NOT_IDLE);
+    let err = adb.ui_dump("/sdcard/ui.xml").await.unwrap_err();
+    assert!(err.message.contains("could not get idle state"), "{err}");
+    assert_eq!(dumps.load(Ordering::SeqCst), 3);
+}
+
 #[tokio::test]
 async fn ui_dump_returns_other_errors_at_once() {
-    let (_d, adb, dumps) = fake_ui(1, "ERROR: could not get idle state.\n");
+    let (_d, adb, dumps) = fake_ui(1, "Killed\n");
     let err = adb.ui_dump("/sdcard/ui.xml").await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Sdk);
-    assert!(err.message.contains("could not get idle state"), "{err}");
+    assert!(err.message.contains("Killed"), "{err}");
     assert_eq!(dumps.load(Ordering::SeqCst), 1);
 }
 

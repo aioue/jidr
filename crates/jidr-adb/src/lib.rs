@@ -21,10 +21,16 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// `uiautomator dump`'s error while no window has an accessibility root yet,
 /// for example just after a switch to the launcher.
 const NULL_ROOT: &str = "null root node returned by UiTestAutomationBridge";
+/// `uiautomator dump`'s error when the screen wasn't still for 1 s within the
+/// 10 s it waits, for example while the launcher animates after Home.
+const NOT_IDLE: &str = "could not get idle state";
 /// How often [`Adb::ui_dump`] tries again after [`NULL_ROOT`].
 const NULL_ROOT_RETRIES: usize = 4;
+/// The same after [`NOT_IDLE`]: fewer, as each of those takes over 10 s and a
+/// screen that never stops (a video) fails them all.
+const NOT_IDLE_RETRIES: usize = 2;
 /// The pause before each of those retries.
-const NULL_ROOT_PAUSE: Duration = Duration::from_millis(500);
+const DUMP_RETRY_PAUSE: Duration = Duration::from_millis(500);
 
 /// How much of a followed `adb logcat`'s stderr is kept, in bytes.
 const STDERR_KEPT: u64 = 4096;
@@ -280,10 +286,11 @@ impl Adb {
     }
 
     /// The UI hierarchy as uiautomator XML, dumped to `file` on the device
-    /// and read back. While no window has an accessibility root yet it tries
-    /// again a few times, all within this adb's timeout; any other failure is
-    /// returned at once. Dumps of one device take turns: one that waits longer
-    /// than the timeout for its turn is `busy`.
+    /// and read back. While no window has an accessibility root yet, or the
+    /// screen keeps changing, it tries again a few times, all within this
+    /// adb's timeout; any other failure is returned at once. Dumps of one
+    /// device take turns: one that waits longer than the timeout for its turn
+    /// is `busy`.
     pub async fn ui_dump(&self, file: &str) -> JidrResult<String> {
         let lock = UI_DUMPS
             .lock()
@@ -300,15 +307,15 @@ impl Adb {
                 ))
             })?;
         let start = tokio::time::Instant::now();
-        let null_root = match self.ui_dump_once(file).await {
-            Err(e) if is_null_root(&e) => e,
+        let first = match self.ui_dump_once(file).await {
+            Err(e) if dump_retries(&e) > 0 => e,
             result => return result,
         };
         let retries = async {
-            for _ in 0..NULL_ROOT_RETRIES {
-                tokio::time::sleep(NULL_ROOT_PAUSE).await;
+            for _ in 0..dump_retries(&first) {
+                tokio::time::sleep(DUMP_RETRY_PAUSE).await;
                 match self.ui_dump_once(file).await {
-                    Err(e) if is_null_root(&e) => {}
+                    Err(e) if dump_retries(&e) > 0 => {}
                     result => return Some(result),
                 }
             }
@@ -316,7 +323,7 @@ impl Adb {
         };
         match tokio::time::timeout_at(start + self.timeout, retries).await {
             Ok(Some(result)) => result,
-            Ok(None) | Err(_) => Err(null_root),
+            Ok(None) | Err(_) => Err(first),
         }
     }
 
@@ -761,8 +768,15 @@ pub fn window_rotation(dumpsys: &str) -> Option<u8> {
     })
 }
 
-fn is_null_root(e: &JidrError) -> bool {
-    e.message.contains(NULL_ROOT)
+/// How often a UI dump that failed with `e` is worth another try.
+fn dump_retries(e: &JidrError) -> usize {
+    if e.message.contains(NULL_ROOT) {
+        NULL_ROOT_RETRIES
+    } else if e.message.contains(NOT_IDLE) {
+        NOT_IDLE_RETRIES
+    } else {
+        0
+    }
 }
 
 /// The XML in `uiautomator dump … && cat …` output, without the
