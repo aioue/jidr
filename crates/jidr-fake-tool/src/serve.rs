@@ -6,15 +6,31 @@
 //!   `u32` length, then the payload. `o` is stdout, `e` is stderr and `x`
 //!   is the exit code (a big-endian `i32`), the last frame.
 
-use std::io::{BufReader, Read, Write};
-use std::net::TcpStream;
+use std::io::{self, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
 
 use serde_json::{Value, json};
+
+/// Connects to `addr`, on this machine. A busy Windows CI runner sometimes
+/// loses the first packets, and the OS then gives up after 21 s. So each try is
+/// short, and there are several.
+fn connect(addr: &str) -> io::Result<TcpStream> {
+    let addr: SocketAddr = addr.parse().map_err(io::Error::other)?;
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut && tries < 10 => {}
+            other => return other,
+        }
+    }
+}
 
 /// Proxies one call to `addr` and returns its exit code. A handler that
 /// goes away without an exit code exits 1.
 pub fn call(addr: &str, args: &[String]) -> Result<i32, String> {
-    let mut stream = TcpStream::connect(addr).map_err(|e| format!("connecting to {addr}: {e}"))?;
+    let mut stream = connect(addr).map_err(|e| format!("connecting to {addr}: {e}"))?;
     let env: serde_json::Map<String, Value> = std::env::vars()
         .map(|(k, v)| (k, Value::String(v)))
         .collect();
