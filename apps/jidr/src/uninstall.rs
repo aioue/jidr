@@ -243,6 +243,8 @@ pub struct Report {
     /// data.
     pub left_simulators: Vec<String>,
     pub mcp: Vec<McpCleanup>,
+    /// The skills `jidr skill --out` wrote to the user's own folders.
+    pub skills: Vec<PathBuf>,
     pub removed: Vec<PathBuf>,
     pub kept: Vec<PathBuf>,
     pub purged: bool,

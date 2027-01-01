@@ -72,8 +72,13 @@ fn small_png() -> Vec<u8> {
 }
 
 /// The screen width `screenshot` reports for `device`.
-async fn width(mcp: &Mcp, device: &str) -> Value {
-    mcp.ok("screenshot", json!({ "device": device })).await["screen"]["width"].clone()
+async fn width(mcp: &Mcp, device: &str) -> u32 {
+    let r = mcp.call("screenshot", json!({ "device": device })).await;
+    // "Screenshot 461×1024 of a 1080×2400 screen …"
+    let note = text(&r);
+    note.split_once(" of a ")
+        .and_then(|(_, screen)| screen.split_once('×')?.0.parse().ok())
+        .unwrap_or_else(|| panic!("{device}: {note}"))
 }
 
 /// The text `logcat_tail` returns for `device`.
@@ -449,8 +454,7 @@ async fn a_connect_outlives_a_caller_that_stopped_waiting() {
 
 /// The names in a `device.list` answer.
 fn device_names(list: &Value) -> Vec<String> {
-    list["result"]
-        .as_array()
+    list.as_array()
         .unwrap()
         .iter()
         .filter_map(|d| d["name"].as_str().map(str::to_owned))
@@ -546,19 +550,13 @@ async fn host_params_route_command_run_and_command_list() {
     }
 
     let listed = mcp
-        .ok(
+        .call(
             "command_list",
-            json!({ "host": "mini", "prefix": "device." }),
+            json!({ "host": "mini", "prefix": "device.details" }),
         )
         .await;
-    let ids: Vec<&str> = listed["commands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|c| c["id"].as_str())
-        .collect();
-    assert!(ids.contains(&"device.details"), "{ids:?}");
-    assert!(ids.iter().all(|id| id.starts_with("device.")), "{ids:?}");
+    let listed = text(&listed);
+    assert!(listed.starts_with("device.details: "), "{listed}");
     let e = mcp.err("command_list", json!({ "host": "any" })).await;
     assert_eq!(e["code"], "usage", "{e}");
 

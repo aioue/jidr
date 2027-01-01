@@ -1,5 +1,7 @@
 //! `cargo xtask <task>`: build automation for the Jidr workspace.
 
+#[cfg(test)]
+mod ci_matrix;
 mod fingerprint_dex;
 mod helper;
 mod i18n;
@@ -18,7 +20,8 @@ const USAGE: &str = "\
 usage: cargo xtask <task>
 
 tasks:
-  ci              fmt --check, clippy -D warnings, nextest, license-check, skills-check, i18n --check
+  ci [lint|test]  lint: fmt --check, clippy -D warnings; test: nextest, license-check, skills-check,
+                  i18n --check (default: both)
   license-check   fail if an Apache-2.0 crate links Slint or the GPL GUI crates (D18)
   skills-check    check skills/*/SKILL.md frontmatter and their `jidr` commands (D43)
   i18n            extract the app's strings and update its translation catalogs (--check: verify only)
@@ -31,7 +34,7 @@ tasks:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("ci") => ci(),
+        Some("ci") => ci(&args[1..]),
         Some("license-check") => license_check::run(),
         Some("skills-check") => skills::run(),
         Some("i18n") => i18n::run(&args[1..]),
@@ -107,7 +110,23 @@ fn fake_tool() -> Result<PathBuf> {
         .join(format!("jidr-fake-tool{}", std::env::consts::EXE_SUFFIX)))
 }
 
-fn ci() -> Result<()> {
+/// The full gate. CI runs its two halves as two jobs: they share almost no
+/// compiled code, so one after the other only makes everyone wait.
+fn ci(args: &[String]) -> Result<()> {
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {
+            ci_lint()?;
+            ci_test()?;
+        }
+        ["lint"] => ci_lint()?,
+        ["test"] => ci_test()?,
+        _ => bail!("usage: cargo xtask ci [lint|test]"),
+    }
+    println!("xtask: ci ok");
+    Ok(())
+}
+
+fn ci_lint() -> Result<()> {
     let cargo = cargo();
     run(&cargo, &["fmt", "--all", "--check"])?;
     run(
@@ -122,7 +141,11 @@ fn ci() -> Result<()> {
             "-D",
             "warnings",
         ],
-    )?;
+    )
+}
+
+fn ci_test() -> Result<()> {
+    let cargo = cargo();
     let fake_tool = fake_tool()?;
     run_with_env(
         &cargo,
@@ -137,9 +160,7 @@ fn ci() -> Result<()> {
     )?;
     license_check::run()?;
     skills::run()?;
-    i18n::run(&["--check".into()])?;
-    println!("xtask: ci ok");
-    Ok(())
+    i18n::run(&["--check".into()])
 }
 
 /// Release gate on an Apple Silicon Mac: every emulator test on arm64 images, then the
@@ -164,7 +185,10 @@ fn e2e_mac() -> Result<()> {
             "emulator",
             "--no-tests=pass",
         ],
-        &[(FAKE_TOOL_ENV, &fake_tool)],
+        &[
+            (FAKE_TOOL_ENV, &fake_tool),
+            ("JIDR_TEST_LONG_RECORDING", Path::new("1")),
+        ],
     )?;
     for script in [
         "scripts/e2e-cli.sh",

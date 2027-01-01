@@ -606,9 +606,12 @@ pub async fn run(c: &Client, out: Out, cmd: SimCmd) -> JidrResult<()> {
             .await?;
             out.ok(&v, |v| s(v, "orientation"));
         }
-        SimCmd::Tree { sim: d } => {
+        SimCmd::Tree { sim: d, full } => {
             let v = exec(c, out, "simulator.ui_tree", json!({ "device": d })).await?;
             out.ok(&v, |v| {
+                if !full {
+                    return jidr_client::outline::ios(v, 1.0);
+                }
                 let rows = v["elements"]
                     .as_array()
                     .into_iter()

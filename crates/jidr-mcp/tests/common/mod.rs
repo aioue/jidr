@@ -59,11 +59,12 @@ impl Mcp {
         r
     }
 
-    /// A successful call's structured content.
+    /// A successful call's answer: structured where the tool has an output
+    /// schema, else its text, which is JSON.
     pub async fn ok(&self, name: &str, args: Value) -> Value {
         let r = self.call(name, args.clone()).await;
         assert_ne!(r.is_error, Some(true), "{name} {args} failed: {}", text(&r));
-        r.structured_content.clone().unwrap_or(Value::Null)
+        answer(&r)
     }
 
     /// A failed call's structured error `{code, message, data}`.
@@ -94,6 +95,19 @@ impl Mcp {
                 v[v.len() - 1]
             );
         }
+    }
+}
+
+/// What a successful call answered: its structured content, or its text as
+/// JSON (a tool sends only one of them, or the same twice).
+pub fn answer(r: &CallToolResult) -> Value {
+    let text = serde_json::from_str(&text(r)).unwrap_or(Value::Null);
+    match &r.structured_content {
+        Some(v) => {
+            assert_eq!(*v, text, "both say the same");
+            v.clone()
+        }
+        None => text,
     }
 }
 

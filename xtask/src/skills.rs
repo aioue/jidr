@@ -5,6 +5,8 @@
 //! use the skill. Every `jidr …` command in a fenced shell block must parse
 //! against the real CLI, and every `jidr call <method>` must name a command in
 //! the protocol reference, so a renamed subcommand, flag or method fails CI.
+//! So must those in its `references/`, and in the `SKILL.md` that
+//! `jidr skill --out` writes.
 
 use std::collections::BTreeSet;
 
@@ -56,8 +58,23 @@ pub fn run() -> Result<()> {
                 .into_iter()
                 .map(|p| format!("skills/{folder}/SKILL.md: {p}")),
         );
+        for (file, text) in references(&entry.path())? {
+            problems.extend(
+                check_commands(&text, &methods)
+                    .into_iter()
+                    .map(|p| format!("skills/{folder}/references/{file}: {p}")),
+            );
+        }
         checked += 1;
     }
+    let stub = "apps/jidr/src/skill_stub.md";
+    let text =
+        std::fs::read_to_string(root.join(stub)).with_context(|| format!("reading {stub}"))?;
+    problems.extend(
+        check_skill("jidr", &text, &methods)
+            .into_iter()
+            .map(|p| format!("{stub}: {p}")),
+    );
     if checked == 0 {
         bail!("no skills found in {}", dir.display());
     }
@@ -98,12 +115,35 @@ pub fn check_skill(folder: &str, text: &str, methods: &BTreeSet<String>) -> Vec<
             }
         }
     }
-    for (line, cmd) in jidr_commands(text) {
-        if let Err(e) = check_command(&cmd, methods) {
-            problems.push(format!("line {line}: `{}`: {e}", cmd.join(" ")));
+    problems.extend(check_commands(text, methods));
+    problems
+}
+
+/// The `jidr` commands in `text` that don't exist, with their line numbers.
+fn check_commands(text: &str, methods: &BTreeSet<String>) -> Vec<String> {
+    jidr_commands(text)
+        .into_iter()
+        .filter_map(|(line, cmd)| {
+            let e = check_command(&cmd, methods).err()?;
+            Some(format!("line {line}: `{}`: {e}", cmd.join(" ")))
+        })
+        .collect()
+}
+
+/// The files of a skill's `references/`, which an agent reads only when it
+/// needs them, by name.
+fn references(skill: &std::path::Path) -> Result<Vec<(String, String)>> {
+    let dir = skill.join("references");
+    let mut files = Vec::new();
+    if dir.is_dir() {
+        for f in std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+            let f = f?;
+            let name = f.file_name().to_string_lossy().into_owned();
+            files.push((name, std::fs::read_to_string(f.path())?));
         }
     }
-    problems
+    files.sort();
+    Ok(files)
 }
 
 #[derive(Debug, Default)]

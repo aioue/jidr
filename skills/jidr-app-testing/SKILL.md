@@ -40,7 +40,7 @@ With the Jidr MCP tools (when connected):
 | Step | Tool |
 |---|---|
 | Look | `screenshot {device}`: the image, fitted in 1024×1024 |
-| Find | `ui_dump {device}`: uiautomator XML with `text`, `resource-id` and `bounds` |
+| Find | `ui_dump {device}`: one line per element with its text, `#id`, state and the point to tap |
 | Tap / swipe | `tap {device, x, y}`, `swipe {device, x1, y1, x2, y2}`: coordinates in the screenshot image (or `coords: "device"` for device pixels) |
 | Type | `type_text {device, text, enter?}` into the focused field |
 | Keys | `press_key {device, key}`: `GoBack`, `GoHome`, `Enter`… |
@@ -50,7 +50,7 @@ With the CLI (screen pixels; the screenshot is full size, so its coordinates mat
 
 ```bash
 jidr --json screenshot Phone                                # read result.path to see it
-jidr input tree Phone                                       # UI tree
+jidr input tree Phone                                       # what is on screen, with the x,y to tap
 jidr input tap Phone 540 1200
 jidr input swipe Phone 540 1600 540 600 --ms 300
 jidr input text Phone 'hello world'
@@ -60,7 +60,7 @@ jidr logcat Phone -n 200 --filter flutter:V
 
 Tips:
 
-- In the UI tree, `bounds="[x1,y1][x2,y2]"`: tap the centre. Prefer finding elements by `text` or `resource-id` over guessing from the picture.
+- Each line of the UI tree ends with the element's centre and state: `*Button "Sign in" #submit 360,540 disabled` (`*`: can be tapped). Tap those points rather than guessing from the picture. `--full` (MCP: `full: true`) prints the whole XML, rarely worth its length.
 - `ui_dump` takes several seconds. Use screenshots to follow progress and the tree only to find what to tap.
 - If the app crashed or the screen didn't change, read the log before trying again: `jidr logcat Phone -n 200` (look for `FATAL EXCEPTION` or `AndroidRuntime`).
 - A rotation check: `jidr call sensor.rotate '{"device":"Phone","angle":90}'`, screenshot, then back to `0`.
@@ -80,7 +80,7 @@ jidr sim install 0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30 build/Build/Products/Debug
 jidr sim launch 0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30 com.example.myapp
 ```
 
-The loop is the same: `screenshot`, `ui_dump` (with MCP; `jidr sim tree` with the CLI) to find elements by `label` or `identifier`, then `tap`, `swipe` and `type_text`. Frames in the tree are screenshot pixels: tap the centre. There's no Back key on iOS: tap the app's own back button, or `press_key GoHome`. `type_text` types any text. Grant permissions up front instead of tapping the prompt with `command_run simulator.privacy {device, action: "grant", service: "photos", bundle}`, open deep links with `simulator.open_url`, and read the log with `logcat_tail` (`jidr sim log`). Release the simulator when done (`simulator_release`, or `jidr sim release`).
+The loop is the same: `screenshot`, `ui_dump` (with MCP; `jidr sim tree` with the CLI) to find what to tap, then `tap`, `swipe` and `type_text`. There's no Back key on iOS: tap the app's own back button, or `press_key GoHome`. `type_text` types any text. Grant permissions up front instead of tapping the prompt with `command_run simulator.privacy {device, action: "grant", service: "photos", bundle}`, open deep links with `simulator.open_url`, and read the log with `logcat_tail` (`jidr sim log`). Release the simulator when done (`simulator_release`, or `jidr sim release`).
 
 ## 3. Clean up
 

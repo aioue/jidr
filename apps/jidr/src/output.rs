@@ -5,6 +5,7 @@ use std::io::{IsTerminal, Write};
 use jidr_core::{JidrError, Job, display_path};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// Version of the `--json` envelope. Bump on breaking changes (docs/cli.md).
 pub const JSON_VERSION: u32 = 1;
@@ -66,9 +67,30 @@ pub fn completions(shell: clap_complete::Shell) {
 pub struct Out {
     pub json: bool,
     pub quiet: bool,
+    /// `--fields`: what a JSON result keeps (empty: all of it).
+    pub fields: &'static [String],
 }
 
+/// The last progress message written where nobody rewrites lines: a job
+/// reports many percentages for one message, and a script or an agent that
+/// reads stderr needs it once.
+static LAST_PROGRESS: Mutex<String> = Mutex::new(String::new());
+
 impl Out {
+    /// What `cli` asks for. The field names are leaked so that `Out` stays
+    /// `Copy`: one command line has few.
+    pub fn of(cli: &crate::cli::Cli) -> Self {
+        Self {
+            json: cli.json || !cli.fields.is_empty(),
+            quiet: cli.quiet,
+            fields: if cli.fields.is_empty() {
+                &[]
+            } else {
+                cli.fields.clone().leak()
+            },
+        }
+    }
+
     /// Prints a successful result.
     pub fn ok(&self, result: &Value, human: impl FnOnce(&Value) -> String) {
         let text = self.result(result, human);
@@ -80,6 +102,13 @@ impl Out {
     /// What [`ok`](Self::ok) prints.
     fn result(&self, result: &Value, human: impl FnOnce(&Value) -> String) -> String {
         if self.json {
+            let only;
+            let result = if self.fields.is_empty() {
+                result
+            } else {
+                only = jidr_client::pick::fields(result, self.fields);
+                &only
+            };
             json!({ "jidr_json": JSON_VERSION, "ok": true, "result": result }).to_string()
         } else {
             human(result)
@@ -115,7 +144,15 @@ impl Out {
             .progress
             .map(|p| format!("{:>3.0}%", p * 100.0))
             .unwrap_or_else(|| "  …".into());
-        self.progress_text(&format!("[{pct}] {} {}", job.kind, job.message));
+        let message = format!("{} {}", job.kind, job.message);
+        if !std::io::stderr().is_terminal() {
+            let mut last = LAST_PROGRESS.lock().unwrap_or_else(PoisonError::into_inner);
+            if *last == message {
+                return;
+            }
+            last.clone_from(&message);
+        }
+        self.progress_text(&format!("[{pct}] {message}"));
     }
 
     /// Ends a progress line.
@@ -485,25 +522,13 @@ pub fn jobs(v: &Value) -> String {
     table(&["JOB", "KIND", "STATE", "PROGRESS", "MESSAGE"], rows)
 }
 
-pub fn commands(v: &Value) -> String {
-    let rows = v
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .map(|c| {
-                    let mut flags = Vec::new();
-                    if c["longRunning"] == true {
-                        flags.push("job");
-                    }
-                    if c["destructive"] == true {
-                        flags.push("destructive");
-                    }
-                    vec![s(c, "id"), flags.join(","), s(c, "label")]
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    table(&["COMMAND", "FLAGS", "DESCRIPTION"], rows)
+/// `ui.dump` / `physical.ui_dump`: the outline, or with `full` the XML.
+pub fn ui_tree(v: &Value, full: bool) -> String {
+    let xml = v["xml"].as_str().unwrap_or_default();
+    if full {
+        return xml.to_owned();
+    }
+    jidr_client::outline::android(xml, 1.0).unwrap_or_else(|| xml.to_owned())
 }
 
 /// Any `root.cacert.*` result: install, list/verify or remove.
@@ -898,10 +923,12 @@ mod tests {
         let human = Out {
             json: false,
             quiet: false,
+            fields: &[],
         };
         let as_json = Out {
             json: true,
             quiet: false,
+            fields: &[],
         };
         for (local, shown) in [
             (r"\\?\C:\me\site", r"C:\me\site"),

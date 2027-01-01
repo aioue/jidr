@@ -14,6 +14,7 @@ mod remote;
 mod server;
 mod shell;
 mod sim;
+mod skill;
 mod term;
 mod uninstall;
 
@@ -30,7 +31,8 @@ use cli::{
     ProfileCmd, ProxyCmd, RemoteCmd, RootCmd, SdkCmd, Selection, ServerCmd, SettingsCmd,
     SnapshotCmd, SyncCmd,
 };
-use jidr_client::{Client, SpawnOptions};
+use jidr_client::{Client, SpawnOptions, pick};
+use jidr_core::provider::CommandSpec;
 use jidr_core::{ErrorCode, JidrError, JidrPaths, JidrResult, Job, JobState, display_path};
 use output::Out;
 use serde_json::{Map, Value, json};
@@ -45,15 +47,13 @@ fn main() -> ExitCode {
             let out = Out {
                 json: true,
                 quiet: false,
+                fields: &[],
             };
             return ExitCode::from(out.err(&usage_error(&e)));
         }
         Err(e) => e.exit(),
     };
-    let out = Out {
-        json: cli.json,
-        quiet: cli.quiet,
-    };
+    let out = Out::of(&cli);
     // `daemon run` never reaches `run()`, which routes everything else.
     if let Err(e) = remote::local_only(&cli.cmd, cli.host.as_deref()) {
         return ExitCode::from(out.err(&e));
@@ -90,12 +90,15 @@ fn main() -> ExitCode {
     })
 }
 
-/// Whether `--json` is among a command line's arguments, for a line clap
+/// Whether `--json` (or `--fields`, which turns it on) is among a command line's arguments, for a line clap
 /// refused. What follows `--` belongs to the command, not to `jidr`.
 pub(crate) fn wants_json<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> bool {
     args.into_iter()
         .take_while(|a| a.as_ref() != "--")
-        .any(|a| a.as_ref() == "--json")
+        .any(|a| {
+            let a = a.as_ref().to_string_lossy();
+            a == "--json" || a == "--fields" || a.starts_with("--fields=")
+        })
 }
 
 /// clap's refusal of a command line, as a usage error.
@@ -291,9 +294,9 @@ async fn input(c: &Client, out: Out, cmd: InputCmd) -> JidrResult<()> {
             let v = exec(c, out, "input.screen", json!({ "device": device })).await?;
             out.ok(&v, output::screen_size);
         }
-        InputCmd::Tree { device } => {
+        InputCmd::Tree { device, full } => {
             let v = exec(c, out, "ui.dump", json!({ "device": device })).await?;
-            out.ok(&v, |v| v["xml"].as_str().unwrap_or_default().to_string());
+            out.ok(&v, |v| output::ui_tree(v, full));
         }
     }
     Ok(())
@@ -1054,6 +1057,21 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
         out.ok(&v, |_| doctor::text(&report));
         return Ok(true);
     }
+    if let Cmd::Skill { guide, out: folder } = cmd {
+        if let Some(folder) = folder {
+            let file = skill::write(folder)?;
+            out.ok(&json!({ "written": file }), |_| {
+                format!("Wrote {}", file.display())
+            });
+        } else {
+            let text = skill::text(*guide);
+            out.ok(
+                &json!({ "guide": guide.map(skill::name), "text": text }),
+                |_| text.to_owned(),
+            );
+        }
+        return Ok(true);
+    }
     if let Cmd::Uninstall { purge, yes } = cmd {
         let what = if *purge {
             "Remove Jidr's daemon, MCP entries, caches, logs AND all Jidr devices, the iOS simulators it created and its private SDK"
@@ -1066,6 +1084,8 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
         let server_service = remove_server_service(&home)?;
         let mut report = uninstall::run(paths, &home, *purge).await?;
         report.server_service = server_service;
+        let claude = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty());
+        report.skills = skill::remove(&skill::user_folders(&home, claude.map(PathBuf::from)));
         let v = serde_json::to_value(&report).unwrap_or(Value::Null);
         out.ok(&v, |_| {
             let mut lines = Vec::new();
@@ -1084,7 +1104,7 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
             for m in &report.mcp {
                 lines.push(format!("Removed MCP entries {:?} from {} (backup: {}).", m.removed, m.file.display(), m.backup.display()));
             }
-            for p in &report.removed {
+            for p in report.skills.iter().chain(&report.removed) {
                 lines.push(format!("Deleted {}.", p.display()));
             }
             for p in &report.kept {
@@ -1497,6 +1517,7 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
         Cmd::Completions { .. }
         | Cmd::Remote { .. }
         | Cmd::Doctor
+        | Cmd::Skill { .. }
         | Cmd::Uninstall { .. }
         | Cmd::Server {
             cmd: ServerCmd::Install | ServerCmd::Uninstall,
@@ -2168,9 +2189,10 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
             let v = c.call("host.budget", json!({})).await?;
             out.ok(&v, output::budget);
         }
-        Cmd::Commands => {
-            let v = c.call("commands.list", json!({})).await?;
-            out.ok(&v, output::commands);
+        Cmd::Commands { words } => {
+            let specs: Vec<CommandSpec> = c.call_as("commands.list", json!({})).await?;
+            let found = pick::search(&specs, &words.join(" "));
+            out.ok(&json!(found), |_| pick::list(&found, &specs, "words"));
         }
         Cmd::Call { method, .. } if method == "stream.open" => {
             return Err(JidrError::usage(

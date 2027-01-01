@@ -605,6 +605,27 @@ pub(crate) fn json<T: Serialize>(v: T) -> JidrResult<Value> {
     serde_json::to_value(v).map_err(|e| JidrError::unexpected(format!("encoding result: {e}")))
 }
 
+/// Keeps the emulator from raising a device's RAM. Emulator 37.3 gives every
+/// Android 17 phone at least 4 GB, whatever `hw.ramSize` says. `-lowram` only
+/// removes that minimum: Android isn't told it is a low-RAM device.
+const LOWRAM: &str = "-lowram";
+/// The first API level whose phones the emulator raises to [`RAISED_TO_MB`].
+const RAM_RAISED_API: u32 = 37;
+const RAISED_TO_MB: u32 = 4096;
+/// The least a profile gives a device from [`RAM_RAISED_API`] on. Android 17
+/// boots with 2 GB, but keeps killing cached apps (31 while eight apps were
+/// opened in turn; one with 3 GB).
+const MIN_PROFILE_RAM_MB: u32 = 3072;
+
+/// The emulator arguments that make it keep `ram_mb`.
+fn exact_ram_args(api: u32, ram_mb: u32) -> Vec<String> {
+    if api >= RAM_RAISED_API && ram_mb < RAISED_TO_MB {
+        vec![LOWRAM.into()]
+    } else {
+        Vec::new()
+    }
+}
+
 fn hw_changes(
     ram_mb: Option<u32>,
     cpus: Option<u32>,
@@ -719,6 +740,9 @@ impl CoreProvider {
             Some(id) => profiles::find(id)?,
             None => profiles::default_profile()?,
         };
+        if image.api >= RAM_RAISED_API {
+            profile.ram_mb = profile.ram_mb.max(MIN_PROFILE_RAM_MB);
+        }
         if let Some(v) = p.ram_mb {
             profile.ram_mb = v;
         }
@@ -757,6 +781,7 @@ impl CoreProvider {
             image: image.clone(),
             overrides: BTreeMap::new(),
         })?;
+        let image_api = image.api;
         let device = Device {
             id: Uuid::new_v4(),
             name,
@@ -771,6 +796,7 @@ impl CoreProvider {
             agent_owned: p.agent_owned.unwrap_or(false),
             created_at: chrono::Utc::now(),
             launch: LaunchPrefs {
+                extra_args: exact_ram_args(image_api, profile.ram_mb),
                 audio: (!profile.audio).then_some(false),
                 camera_back: profile.camera_back,
                 camera_front: profile.camera_front,
@@ -815,6 +841,7 @@ impl CoreProvider {
             )?;
         }
         let (name, agent_owned, auto) = (p.name, p.agent_owned, p.auto_hibernate_minutes);
+        let ram_args = exact_ram_args(d.image.api, self.state.ram_mb(&d));
         let d = self
             .state
             .update_device(
@@ -831,6 +858,9 @@ impl CoreProvider {
                     }
                     if new_ram {
                         d.footprint_mb = None;
+                        // Only now: a snapshot needs the RAM it was saved with.
+                        d.launch.extra_args.retain(|a| a != LOWRAM);
+                        d.launch.extra_args.extend(ram_args);
                     }
                 }),
             )

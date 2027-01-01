@@ -170,6 +170,7 @@ pub fn local_only(cmd: &Cmd, host: Option<&str>) -> JidrResult<()> {
     let name = match cmd {
         Cmd::Doctor => "doctor",
         Cmd::Uninstall { .. } => "uninstall",
+        Cmd::Skill { out: Some(_), .. } => "skill --out",
         Cmd::Server {
             cmd: ServerCmd::Install,
         } => "server install",

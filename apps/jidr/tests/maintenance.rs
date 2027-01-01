@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::path::Path;
+
 use common::Env;
 use serde_json::{Value, json};
 
@@ -144,4 +146,43 @@ fn uninstall_without_purge_keeps_devices() {
     assert_eq!(v["result"]["purged"], false);
     assert!(e.home.join("data/devices.json").is_file());
     assert_eq!(v["result"]["kept"][0], json!(e.home.join("data")));
+}
+
+/// D43: an agent reads the guides from `jidr` itself; `skill --out` writes a
+/// pointer to them where the agent looks, and `uninstall` takes the user's own
+/// away.
+#[test]
+fn the_skill_comes_from_the_binary() {
+    let e = Env::new();
+    let home = e.home.parent().unwrap().join("user-home");
+    let text = String::from_utf8(e.jidr(&["skill"]).stdout).unwrap();
+    assert!(text.starts_with("# Jidr\n"), "{text:.80}");
+    let ios = e.ok(&["skill", "ios"]);
+    assert_eq!(ios["guide"], "ios");
+    assert!(
+        ios["text"]
+            .as_str()
+            .unwrap()
+            .contains("jidr --json sim lease")
+    );
+    e.fail(&["skill", "nope"], 2);
+
+    let own = home.join(".claude/skills");
+    let project = home.join("project/.claude/skills");
+    for folder in [&own, &project] {
+        let dir = folder.to_str().unwrap();
+        e.fail(&["--host", "mini", "skill", "--out", dir], 2);
+        assert!(!folder.exists());
+        let v = e.ok(&["skill", "--out", dir]);
+        // As paths: on Windows the separators in the text can differ.
+        let written = Path::new(v["written"].as_str().unwrap());
+        assert_eq!(written, folder.join("jidr/SKILL.md"));
+    }
+    let (code, v) = e.json_with_home(&["uninstall", "--yes"], &home);
+    assert_eq!(code, 0, "{v}");
+    let removed = v["result"]["skills"].as_array().unwrap();
+    assert_eq!(removed.len(), 1, "{v}");
+    assert_eq!(Path::new(removed[0].as_str().unwrap()), own.join("jidr"));
+    assert!(!own.join("jidr").exists());
+    assert!(project.join("jidr/SKILL.md").is_file());
 }

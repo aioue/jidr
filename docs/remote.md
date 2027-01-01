@@ -353,7 +353,7 @@ Over the internet an upload runs at about half the raw `ssh` rate (2.1 MB/s with
 
 - **From the LaunchAgent:** with a hand-made plist, the first `dial` ran `launchctl kickstart gui/<uid>/ly.jidr.daemon` and launchd started the daemon. `sim create ... --boot` took 98 s. The first `sim tap` took 95 s because it builds the XCTest runner for this Xcode; later taps took 1 to 6 s. Taps were checked on screenshots.
 - **From a bare SSH session** (no agent; the daemon was started by `dial` itself): boot and taps worked too, while the owner was logged in at the console. With nobody logged in this is **not checked yet** (see [macOS](#macos)).
-- **Units:** `sim tap` takes pixels, the same units as the FRAME (PX) column of `sim tree`. Taps given in points land in the wrong place.
+- **Units:** `sim tap` takes pixels, the same units as the centers in `sim tree` and its frames with `--full`. Taps given in points land in the wrong place.
 
 ### End to end
 

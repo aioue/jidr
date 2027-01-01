@@ -14,19 +14,19 @@ use uuid::Uuid;
 /// What the emulator costs on top of guest RAM (measured 2026-11-02).
 pub const EMULATOR_OVERHEAD_MB: u64 = 2048;
 
-/// How often the daemon samples running devices' footprints (`top` takes
-/// seconds on a busy Mac).
+/// How often the daemon samples running devices' footprints.
 pub const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The cost model: the measured peak of the device's last run when known,
-/// otherwise `ram_mb + 2048`. A remembered peak counts for at most
-/// `ram_mb` plus twice the usual overhead (a default phone's ~7.6 GB fits;
-/// a 2 GB device once measured at 7.9 GB counts as 6). While the device
-/// runs, its live measurement still counts in full.
+/// otherwise `ram_mb + 2048`. A remembered peak counts for at least `ram_mb`,
+/// since a short run hasn't touched all of it yet, and for at most `ram_mb`
+/// plus twice the usual overhead (a 2 GB device once measured at 7.9 GB
+/// counts as 6). While the device runs, its live measurement still counts in
+/// full.
 pub fn expected_mb(ram_mb: u32, last_footprint_mb: Option<u32>) -> u64 {
     let ram = u64::from(ram_mb);
     match last_footprint_mb {
-        Some(mb) if mb > 0 => u64::from(mb).min(ram + 2 * EMULATOR_OVERHEAD_MB),
+        Some(mb) if mb > 0 => u64::from(mb).clamp(ram, ram + 2 * EMULATOR_OVERHEAD_MB),
         _ => ram + EMULATOR_OVERHEAD_MB,
     }
 }
@@ -138,6 +138,7 @@ mod tests {
         assert_eq!(expected_mb(4096, Some(7800)), 7800, "measured wins");
         assert_eq!(expected_mb(2048, Some(3900)), 3900, "and can be lower");
         assert_eq!(expected_mb(2048, Some(0)), 4096, "a zero sample is no data");
+        assert_eq!(expected_mb(4096, Some(2300)), 4096, "a short run may grow");
         assert_eq!(expected_mb(2048, Some(7912)), 6144, "a heavy run is capped");
         assert_eq!(expected_mb(4096, Some(9000)), 8192);
     }
