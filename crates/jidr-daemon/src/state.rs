@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use jidr_adb::Adb;
@@ -32,6 +32,9 @@ use jidr_core::rpc::Event;
 const STOP_SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long Android gets to shut down and power off before a cold boot.
 const ANDROID_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long a launched emulator may take to write its discovery file (0.9 s
+/// on an M-series Mac) before [`State::adopt_late`] gives up on it.
+const LATE_DISCOVERY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
@@ -70,7 +73,7 @@ pub struct State {
     providers: OnceLock<Vec<Arc<dyn CommandProvider>>>,
     events: broadcast::Sender<Event>,
     me: Weak<State>,
-    pub(crate) started_at: std::time::Instant,
+    pub(crate) started_at: Instant,
     /// Host RAM override (tests); `None` probes the host.
     host_memory: Option<HostMemory>,
     /// Footprint samples of running devices (D42 cost model).
@@ -78,7 +81,7 @@ pub struct State {
     /// Serialises budget admission so parallel starts can't both slip in.
     pub(crate) budget_gate: Mutex<()>,
     /// When each running device last saw activity (auto-hibernate).
-    pub(crate) activity: Mutex<HashMap<Uuid, std::time::Instant>>,
+    pub(crate) activity: Mutex<HashMap<Uuid, Instant>>,
     /// Streams, jobs and followed logcats per device ([`crate::idle::Busy`]):
     /// auto-hibernate treats one as an attached client.
     pub(crate) busy: Mutex<HashMap<Uuid, usize>>,
@@ -161,7 +164,7 @@ impl State {
             providers: OnceLock::new(),
             events,
             me: me.clone(),
-            started_at: std::time::Instant::now(),
+            started_at: Instant::now(),
             host_memory,
             footprints: Mutex::new(HashMap::new()),
             budget_gate: Mutex::new(()),
@@ -417,11 +420,46 @@ impl State {
         for info in self.backend.adopt(&self.paths.avd_home()).await {
             let id = self.with_store(|s| s.all().iter().find(|d| d.avd == info.avd).map(|d| d.id));
             let Some(id) = id else { continue };
-            lock(&self.instances).insert(id, info.clone());
-            self.set_status(id, DeviceStatus::Running, Some(Some(info.runtime())));
-            self.watch_crash(id, info);
-            self.touch(id);
+            self.adopt(id, info);
         }
+    }
+
+    fn adopt(&self, id: Uuid, info: InstanceInfo) {
+        lock(&self.instances).insert(id, info.clone());
+        self.set_status(id, DeviceStatus::Running, Some(Some(info.runtime())));
+        // The last daemon ended before this start did: the snapshot is in use
+        // already, and resuming it again would undo this run.
+        if self.with_store(|s| s.get(id).is_ok_and(|d| d.launch.resume_snapshot.is_some()))
+            && let Err(e) = self.with_store(|s| s.update(id, |d| d.launch.resume_snapshot = None))
+        {
+            tracing::warn!(avd = %info.avd, "clearing the resumed snapshot: {e}");
+        }
+        self.watch_crash(id, info);
+        self.touch(id);
+    }
+
+    /// Adopts the emulator of a device this daemon thinks is stopped, if one
+    /// runs: one launched just before the last daemon ended wrote its
+    /// discovery file after [`adopt_running`](Self::adopt_running) looked for
+    /// it. Callers hold the device lock, so it isn't a start of this daemon.
+    async fn adopt_late(&self, id: Uuid) -> JidrResult<()> {
+        if self.instance(id).is_some() {
+            return Ok(());
+        }
+        let avd = self.with_store(|s| s.get(id).map(|d| d.avd.clone()))?;
+        let deadline = Instant::now() + LATE_DISCOVERY;
+        while self.avds().is_running(&avd) {
+            let found = self.backend.adopt(&self.paths.avd_home()).await;
+            if let Some(info) = found.into_iter().find(|i| i.avd == avd) {
+                self.adopt(id, info);
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
     }
 
     pub(crate) fn watch_crash(&self, id: Uuid, info: InstanceInfo) {
@@ -463,6 +501,7 @@ impl State {
     /// `shut_down_device`. The flag is true when the emulator was cut off
     /// while saving and the unfinished quick-boot state was removed.
     pub(crate) async fn stop(&self, id: Uuid, shut_down: bool) -> JidrResult<(Device, bool)> {
+        self.adopt_late(id).await?;
         let current = self.with_store(|s| s.get(id).cloned())?;
         if matches!(current.status, DeviceStatus::Hibernated) {
             // Already stopped, with its state saved for the next start.
@@ -687,6 +726,7 @@ impl DaemonContext for State {
     }
 
     async fn start_device(&self, id: Uuid, cold_boot: bool, cancel: &Cancel) -> JidrResult<Device> {
+        self.adopt_late(id).await?;
         let device = self.with_store(|s| s.get(id).cloned())?;
         if let Some(info) = self.instance(id) {
             if self.backend.is_alive(&info).await {
