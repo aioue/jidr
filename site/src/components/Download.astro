@@ -50,6 +50,7 @@ const files = (kinds: readonly Kind[]) =>
       })}
     </div>
     {release.homebrew && <div class="w-brew"><Terminal title={d.brew} lines={["brew install --cask abdurahmanalmehdi/tap/jidr"]} /></div>}
+    <div class="w-brew"><Terminal title={d.winget} lines={["winget install Jidr.Jidr"]} /></div>
     <p><a href={`${t.home}releases/`}>{d.all}</a></p>
   </div>
 </section>

@@ -76,7 +76,7 @@ jidr device start Phone
 
 ## Windows
 
-On x86_64 Windows, Jidr ships as an unsigned per-user MSI and as a zip (D54). The MSI, `jidr-<version>-x86_64.msi`, holds the desktop app `jidr-gui.exe`, `jidr.exe` (the CLI, the daemon and the MCP server), the on-device helper and the licences. The zip, `jidr-<version>-x86_64-pc-windows-msvc.zip`, is for a CLI-only install. GitHub releases carry the MSI from the first release after the installer landed; check the release's assets. winget is coming, but not available yet. Everything in the Quick start above works the same way.
+On x86_64 Windows, Jidr ships as an unsigned per-user MSI and as a zip (D54). The MSI, `jidr-<version>-x86_64.msi`, holds the desktop app `jidr-gui.exe`, `jidr.exe` (the CLI, the daemon and the MCP server), the on-device helper and the licences. The zip, `jidr-<version>-x86_64-pc-windows-msvc.zip`, is for a CLI-only install. GitHub releases carry the MSI from the first release after the installer landed; check the release's assets. `winget install Jidr.Jidr` installs the same MSI, and `winget upgrade Jidr.Jidr` updates it; Microsoft reviews each version first, so winget can be behind the latest release. Everything in the Quick start above works the same way.
 
 You need:
 

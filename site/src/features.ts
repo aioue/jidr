@@ -115,7 +115,7 @@ const en = {
     head: ["", "Mac", "Linux", "Windows"],
     rows: [
       ["You need", "macOS 14 or later, Apple Silicon", "x86_64, KVM, glibc 2.35 or later", "Windows 11 on x64, Windows Hypervisor Platform"],
-      ["Comes as", "DMG, Homebrew", "AppImage, .deb, tarball", "MSI, zip (command line only)"],
+      ["Comes as", "DMG, Homebrew", "AppImage, .deb, tarball", "MSI, winget, zip (command line only)"],
       ["App, CLI, MCP server", "Yes", "Yes", "Yes"],
       ["Shell root and Full root", "Yes", "Yes", "Yes"],
       ["Android images", "arm64", "x86_64", "x86_64"],
@@ -233,7 +233,7 @@ const ar: Features = {
     head: ["", "ماك", "لينكس", "ويندوز"],
     rows: [
       ["المتطلبات", "macOS 14 أو أحدث، Apple Silicon", "x86_64 وKVM وglibc 2.35 أو أحدث", "ويندوز 11 على x64 مع Windows Hypervisor Platform"],
-      ["يأتي بصيغة", "DMG وHomebrew", "AppImage و‎.deb وأرشيف tar", "MSI وzip (سطر الأوامر فقط)"],
+      ["يأتي بصيغة", "DMG وHomebrew", "AppImage و‎.deb وأرشيف tar", "MSI وwinget وzip (سطر الأوامر فقط)"],
       ["التطبيق وسطر الأوامر وMCP", "نعم", "نعم", "نعم"],
       ["جذر Shell وجذر كامل", "نعم", "نعم", "نعم"],
       ["صور أندرويد", "arm64", "x86_64", "x86_64"],
