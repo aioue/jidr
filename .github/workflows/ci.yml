@@ -14,10 +14,33 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
-  # Full gate: fmt, clippy, tests, license-check. `xtask ci` builds
+  # `cargo xtask ci` in two halves, this one and `check`: clippy and the tests
+  # share almost no compiled code, and the emulator tests wait for both. Not a
+  # required check by itself, but the emulator gate fails when it does.
+  lint:
+    name: fmt, clippy (Linux)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: GUI build deps
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libudev-dev
+      - run: cargo xtask ci lint
+
+  # The tests and the licence, skills and translation checks. `xtask ci` builds
   # jidr-fake-tool once and sets JIDR_FAKE_TOOL for the tests. Skipped, which
   # branch protection counts as passed, when only the site or docs that no
-  # build or test reads change.
+  # build or test reads change. `lint` has fmt and clippy; the name stays
+  # because branch protection requires it.
   check:
     name: fmt, clippy, tests, license-check (Linux)
     needs: changes
@@ -44,7 +67,7 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - name: GUI build deps
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libudev-dev
-      - run: cargo xtask ci
+      - run: cargo xtask ci test
 
   # Does this change touch anything but docs/, site/ or Markdown?
   changes:
@@ -332,10 +355,11 @@ jobs:
     # The arm64 run happens on an Apple Silicon Mac via `cargo xtask e2e-mac` before release.
     # Skipped when only docs/site/Markdown change, like clippy-macos.
     name: emulator tests (Linux KVM, API ${{ matrix.api }}, ${{ matrix.shard.name }})
-    # After `check` too: it takes about as long as `emulator-build`, so the
-    # shards start no later, and a change that fails fmt, clippy or the
-    # offline tests doesn't spend 20 runners on booting emulators.
-    needs: [changes, check, emulator-build]
+    # After `lint` and `check` too: they take about as long as
+    # `emulator-build`, so the shards start no later, and a change that fails
+    # fmt, clippy or the offline tests doesn't spend runners on booting
+    # emulators.
+    needs: [changes, lint, check, emulator-build]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
