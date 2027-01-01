@@ -2982,7 +2982,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jidr"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "assert_cmd",
  "async-trait",
@@ -3011,7 +3011,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-adb"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "jidr-core",
  "jidr-testkit",
@@ -3024,7 +3024,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-backend"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3046,7 +3046,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-client"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3074,7 +3074,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-core"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3095,7 +3095,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-cpio"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "flate2",
  "liblzma",
@@ -3106,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-daemon"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3146,14 +3146,14 @@ dependencies = [
 
 [[package]]
 name = "jidr-fake-tool"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "jidr-gui"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "jidr-core",
  "jidr-ui",
@@ -3165,7 +3165,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-helper"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "hex",
  "jidr-adb",
@@ -3182,7 +3182,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-mcp"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3210,7 +3210,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-proto"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "prost",
  "tempfile",
@@ -3221,7 +3221,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-root"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3251,7 +3251,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-sdk"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -3277,7 +3277,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-simctl"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "futures",
  "jidr-core",
@@ -3293,7 +3293,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-testkit"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "escargot",
  "serde_json",
@@ -3302,7 +3302,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-tls"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "aws-lc-rs",
  "hex",
@@ -3317,7 +3317,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-ui"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "arboard",
  "chrono",
@@ -3354,7 +3354,7 @@ dependencies = [
 
 [[package]]
 name = "jidr-widgets"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "block2 0.6.2",
@@ -8396,7 +8396,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "clap",
