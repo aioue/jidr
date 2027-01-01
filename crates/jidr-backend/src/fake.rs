@@ -40,6 +40,8 @@ struct FakeState {
     fail_next_stop: Option<JidrError>,
     /// Every instance started, for [`Backend::adopt`].
     instances: Vec<InstanceInfo>,
+    /// The next [`Backend::adopt`] finds nothing.
+    miss_next_adopt: bool,
     footprints: HashMap<String, u64>,
     /// Snapshots saved: (AVD, name).
     saves: Vec<(String, String)>,
@@ -106,6 +108,12 @@ impl FakeBackend {
     /// The next graceful stop fails with `err`, leaving the instance running.
     pub fn fail_next_stop(&self, err: JidrError) {
         self.lock().fail_next_stop = Some(err);
+    }
+
+    /// The next look for running instances finds none, as when an emulator
+    /// hasn't written its discovery file yet.
+    pub fn miss_next_adopt(&self) {
+        self.lock().miss_next_adopt = true;
     }
 
     /// Simulates the emulator `pid` dying.
@@ -365,7 +373,10 @@ impl Backend for FakeBackend {
     }
 
     async fn adopt(&self, _avd_home: &Path) -> Vec<InstanceInfo> {
-        let s = self.lock();
+        let mut s = self.lock();
+        if std::mem::take(&mut s.miss_next_adopt) {
+            return Vec::new();
+        }
         s.instances
             .iter()
             .filter(|i| s.running.contains_key(&i.pid))

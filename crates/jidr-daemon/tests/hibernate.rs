@@ -344,6 +344,72 @@ async fn hibernate_resume_still_saves_after_a_restart_or_a_failed_stop() {
     h.stop().await;
 }
 
+/// Regression: when the daemon ended during a resume, the next one adopted the
+/// device but kept the snapshot to resume, so a later start undid the run.
+#[tokio::test]
+async fn hibernate_resume_cut_off_by_a_restart_is_not_repeated() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "A", "image": "35" }))
+        .await;
+    let d = c.run("device.start", json!({ "device": "A" })).await;
+    let id = d["id"].as_str().unwrap().parse().unwrap();
+    // What a daemon that ends before the boot completes leaves on disk.
+    h.daemon
+        .state()
+        .with_store(|s| {
+            s.update(id, |d| {
+                d.launch.resume_snapshot = Some("jidr-hibernate".into());
+                d.launch.resumed = true;
+            })
+        })
+        .unwrap();
+
+    let h = h.restart().await;
+    let mut c = h.client().await;
+    c.ok("device.stop", json!({ "device": "A" })).await;
+    c.run("device.start", json!({ "device": "A" })).await;
+    let launches = h.backend.launches();
+    assert_eq!(launches.last().unwrap().1.snapshot, None);
+    h.stop().await;
+}
+
+/// Regression: an emulator launched just before the daemon ended wasn't found
+/// by the next one: stop did nothing and start said it was already running.
+#[tokio::test]
+async fn an_emulator_found_late_can_be_stopped_and_started() {
+    let h = Harness::start().await;
+    let mut c = h.client().await;
+    c.ok("device.create", json!({ "name": "O", "image": "35" }))
+        .await;
+    c.run("device.start", json!({ "device": "O" })).await;
+    // The running emulator's own lock, here with a process that lives.
+    let dir = c.ok("device.details", json!({ "device": "O" })).await["avd_dir"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let held = std::path::Path::new(&dir).join("hardware-qemu.ini.lock");
+    std::fs::write(&held, std::process::id().to_string()).unwrap();
+
+    h.backend.miss_next_adopt();
+    let h = h.restart().await;
+    let mut c = h.client().await;
+    let list = c.ok("device.list", json!({})).await;
+    assert_eq!(list[0]["status"]["state"], "stopped", "missed at first");
+    let d = c.run("device.start", json!({ "device": "O" })).await;
+    assert_eq!(d["status"]["state"], "running");
+    assert_eq!(h.backend.launches().len(), 1, "no second emulator");
+
+    h.backend.miss_next_adopt();
+    let h = h.restart().await;
+    let mut c = h.client().await;
+    assert_eq!(h.backend.running().len(), 1);
+    c.ok("device.stop", json!({ "device": "O" })).await;
+    assert!(h.backend.running().is_empty(), "stop ends it");
+    std::fs::remove_file(&held).unwrap();
+    h.stop().await;
+}
+
 /// Regression: the saved record said `stopped`.
 #[tokio::test]
 async fn hibernate_status_survives_a_daemon_restart() {
