@@ -172,7 +172,7 @@ The zip isn't signed either, so SmartScreen may say "Windows protected your PC" 
 | `phone install <phone> <apk> [splits…] [--no-replace] [--grant] [--downgrade]`, `phone push <phone> <local> [remote]`, `phone pull <phone> <remote> <local>` | Apps and files, as `install`, `push` and `pull` do for devices. |
 | `phone logcat <phone> [-n N] [--filter spec…] [-f]`, `phone shell <phone> [command…]`, `phone reboot <phone>` | The log, a shell command (an interactive `adb shell` without one; exit 1 when the command fails; without `--json`, a command on a phone of this machine has its output copied byte for byte as it arrives) and a reboot. On a remote host (`phone shell mini/<serial>`) the interactive shell is a `physical.shell` stream: see [Remote hosts](#remote-hosts). |
 | `phone tap <phone> <x> <y>`, `phone swipe <phone> <x1> <y1> <x2> <y2> [--ms N]`, `phone key <phone> <key>`, `phone text <phone> <text>` | Input in screen pixels; keys as `back`, `home`, `recents`, `power`, `volume_up`, `enter`, a W3C name or a `KEYCODE_*`. |
-| `phone screen <phone>`, `phone tree <phone>` | The screen size with the current rotation applied (`physical.screen`), and the UI hierarchy as uiautomator XML (`physical.ui_dump`). |
+| `phone screen <phone>`, `phone tree <phone>` | The screen size with the current rotation applied (`physical.screen`), and what is on the screen (`physical.ui_dump`), as `input tree` shows it; `--full` prints the XML. |
 | `image list [--installed]`, `image install <img> [--accept-licenses]` | System images, API 29–37 (D23). `image list` prints each one as the `<img>` that `install` and `device create` take, e.g. `37.0:google_apis`. Previews (`-betaN`) aren't listed. When an image needs a newer emulator than the one in use (Android 17 needs 37.2), `image install` downloads it into Jidr's SDK too. |
 | `profile list` | Built-in hardware profiles (D24). `agent-lean` (720×1280, 2 GB, 2 cores, no audio or cameras) costs ~4 GB of host RAM instead of ~7.6 GB. |
 | `budget` | Host RAM, the device budget (`settings set --budget-percent`, 75% by default) and what each running device is expected to use and uses now (D42). Booted iOS simulators count too, at the larger of 1 GB slim or 4 GB stock and their measured footprint (D51), so slim ones leave room for more. |
@@ -197,10 +197,10 @@ The zip isn't signed either, so SmartScreen may say "Windows protected your PC" 
 | `gps route <name> <file.gpx\|kml> [--speed X] [--loop] [--no-wait]`, `gps pause\|resume\|stop <name>`, `gps speed <name> <X>` | Replay a GPX or KML route and control it while it plays (widgets provider, `gps.*`). See [Location and routes](#location-and-routes). |
 | `audio inject <name> <file> [--loop] [--rate Hz [--channels 1\|2]] [--no-wait]`, `audio stop <name>` | Play a WAV as the device's microphone (widgets provider, `audio.*`); `--rate` reads the file as headerless 16-bit PCM. See [Microphone](#microphone). |
 | `input tap <name> <x> <y>`, `input swipe <name> <x1> <y1> <x2> <y2> [--ms N]`, `input text <name> <text>`, `input key <name> <key>` | Input on a running device in screen pixels (`input.*`, `key.press`), as `phone tap` and the others do for phones; `input screen <name>` prints the screen size with the current rotation applied, the space these coordinates use. Keys as `back`, `home`, `recents`, `power`, `volume_up`, `enter` or a W3C name; text is printable ASCII. |
-| `input tree <name>` | The UI hierarchy as uiautomator XML (`ui.dump`): `text`, `resource-id` and `bounds` to find what to tap. |
+| `input tree <name> [--full]` | What is on the screen (`ui.dump`): one line per element that has a text or can be used, with its `#id`, state and center for `input tap` ([the format](mcp.md#the-screen-in-a-few-lines)). `--full` prints uiautomator's XML, about ten times as long. |
 | `gamepad list`, `gamepad connect <name> [--controller ID] [--no-wait]`, `gamepad disconnect <name>` | Drive a running device with a game controller connected to this computer (widgets provider, `input.gamepad.*`). See [Game controller](#game-controller). |
 | `jobs list [--all]`, `jobs wait <job>`, `jobs cancel <job>` | Long-running operations. |
-| `commands` | Every protocol command (what the GUI and MCP see). |
+| `commands [words…]` | Protocol commands (what the GUI and MCP see) with all the words in their id or description (or else their params), one line each; 10 or fewer come with their params: `jidr commands install apk`, `jidr commands device.start`. `--json` prints their JSON Schemas. |
 | `call <method> [params-json]` | Call any protocol command directly, e.g. `jidr call device.start '{"device":"Phone","cold_boot":true}'`. Follows jobs. `stream.open` is refused (usage): it turns the connection into a byte stream; use `device shell`, `phone shell` or `remote adb`. |
 | `daemon [run] [--server]`, `daemon stop`, `daemon status`, `daemon dial` | Run the daemon in the foreground (`--server`: a server host's daemon never exits when idle), stop it (devices keep running), or show it. `dial` is what `ssh <host> jidr daemon dial` runs on a server (D53): it copies stdin and stdout to the local daemon, starting it when none runs (through `launchctl kickstart` on a Mac with the server's LaunchAgent installed; if that fails, it warns on stderr and starts one itself), and ends when either side closes. Its errors go to stderr, never stdout. |
 | `server status` | Check a computer that serves devices to remote hosts (D53): the daemon, whether it runs in server mode, hardware virtualization (KVM on Linux) or Xcode's simulator tools (macOS), the SDK and installed images, the RAM budget, remote connections and the transfers folder's use; it warns about what would stop remote use, including a Mac daemon with no GUI session. A server daemon also shows its TLS listener (`TLS listener: <ip:port> (key sha256:…)`, `not accepting yet (retrying <ip:port>)` while the daemon keeps trying a saved address it can't bind yet, or `off`) and, on the server itself, how many clients are paired (D57). Works with `--host`. `--json` result: `{ daemon, server, hypervisor, xcode, sdk, budget, remote_connections, listen, listen_trying, paired_clients, transfers, gui_session, warnings }`, `listen` being `daemon.status`'s (`{ addr, pin }` or `null`), `listen_trying` the saved address the daemon keeps trying while it doesn't accept (else `null`; also `null` over `--host`), and `paired_clients` a count, or `null` when the daemon doesn't say (over `--host`, a daemon without `--server`, Windows). See [remote.md](remote.md#checking-a-server-jidr-server-status). |
@@ -212,7 +212,7 @@ The zip isn't signed either, so SmartScreen may say "Windows protected your PC" 
 | `shell [script]` | Interactive shell, or run a script of commands; see [Shell](#shell). |
 | `completions <shell>` | Shell completions. |
 
-Global flags: `--json`, `-q/--quiet` (no progress), `--restart-stale` (or `JIDR_RESTART_STALE=1`), `--host <name>` (or `JIDR_HOST=<name>`, [Remote hosts](#remote-hosts)).
+Global flags: `--json`, `--fields <a,b.c>` (JSON with only those fields, [below](#json-output---json)), `-q/--quiet` (no progress), `--restart-stale` (or `JIDR_RESTART_STALE=1`), `--host <name>` (or `JIDR_HOST=<name>`, [Remote hosts](#remote-hosts)).
 
 ## Remote hosts
 
@@ -437,6 +437,13 @@ Every command prints exactly one JSON line (`logcat -f` prints one per log line;
 ```
 
 A command line `jidr` can't parse is one of these too when `--json` is among its arguments (before any `--`): `code` `usage`, exit 2, with the parser's message. `--help` and `--version` stay text.
+
+`--fields name,status.state` turns on `--json` and keeps only those fields of `result`, or of each of its entries when it is a list. A dot goes into an object or a list (`devices.measured_mb`). A field that isn't there is `null`:
+
+```console
+$ jidr device list --fields name,status.state
+{"jidr_json":1,"ok":true,"result":[{"name":"Phone","status":{"state":"running"}}]}
+```
 
 `jidr_json` is the envelope version; it changes only on breaking changes (see the changelog below). `result` is the protocol result of the underlying command (docs/control-protocol.md), except for `remote …` and `device list --all-hosts`, described under [Remote hosts](#remote-hosts). Commands that act on several devices (`device start|stop|delete`) return an array. A `device shell` or `phone shell` command that exits non-zero prints the error object with the `{stdout, stderr, exit_code}` in a `result` field beside `error`.
 

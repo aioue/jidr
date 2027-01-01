@@ -208,9 +208,9 @@ pub async fn run(c: &Client, out: Out, cmd: PhoneCmd) -> JidrResult<()> {
             let v = exec(c, out, "physical.screen", json!({ "device": phone })).await?;
             out.ok(&v, output::screen_size);
         }
-        PhoneCmd::Tree { phone } => {
+        PhoneCmd::Tree { phone, full } => {
             let v = exec(c, out, "physical.ui_dump", json!({ "device": phone })).await?;
-            out.ok(&v, |v| v["xml"].as_str().unwrap_or_default().to_string());
+            out.ok(&v, |v| output::ui_tree(v, full));
         }
     }
     Ok(())

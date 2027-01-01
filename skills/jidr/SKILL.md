@@ -15,7 +15,7 @@ If `jidr` isn't on the `PATH`, ask the user to install Jidr (https://jidr.ly, or
 
 ```bash
 jidr device list                 # NAME, STATUS, IMAGE, ROOT, SERIAL (the adb serial while running)
-jidr --json device list          # the same as JSON
+jidr device list --fields name,status.state,runtime.adb_serial   # JSON with only these fields; works on any command
 jidr profile list                # phone-6.1-fhd, phone-6.7-qhd, small-phone-5, tablet-11, agent-lean
 jidr image list --installed      # images already downloaded (works offline)
 ```
@@ -43,7 +43,7 @@ jidr call sensor.rotate '{"device":"Phone","angle":90}'       # 0, 90, 180 or 27
 jidr input key Phone back                                     # back, home, recents, enter, power, volume_up…
 jidr input tap Phone 540 1200                                 # screen pixels (jidr input screen Phone)
 jidr input text Phone 'hello world'                           # printable ASCII into the focused field
-jidr input tree Phone                                         # the UI tree as uiautomator XML
+jidr input tree Phone                                         # what is on screen: text, #id, state and the x,y to tap
 jidr call app.launch '{"device":"Phone","package":"com.example.app"}'
 jidr logcat Phone -n 200 --filter ActivityManager:I
 jidr logcat Phone --clear
@@ -53,7 +53,7 @@ jidr logcat Phone --clear
 
 To keep a folder on the Mac copied to a running device while you edit it (web assets, fixtures), use `jidr sync start Phone <folder> [device-folder]` (default `/sdcard/Download/<folder name>`); it waits for the first copy, then mirrors each change, deletions included, until `jidr sync stop <id>` or the device stops. It skips `.git`, `node_modules` and `.DS_Store` and refuses folders with more than 10000 files. `jidr sync list` shows what's syncing. Sync only folders the user named.
 
-Other protocol commands work the same way through `jidr call`: `network.set`, `battery.set`, `clipboard.set`, `media.record` / `media.record_stop` (or `jidr record <device>`, with the device's audio unless `--no-audio`) and more. `jidr gps set <device> <lat> <lon>` sets the location, and `jidr gps route <device> <file.gpx|kml> [--speed 2] [--loop]` replays a route (it waits until the end; with `--no-wait` it returns, and `jidr gps pause|resume|stop <device>` and `jidr gps speed <device> 4` control it). `jidr audio inject <device> <file.wav>` plays a WAV as the device's microphone (`jidr audio stop <device>` ends it). `jidr finger scenario <device> recognized|unrecognized|dirty|partial|insufficient|too-fast|too-slow` plays a fingerprint scenario to the app that is asking for one (an enrolled finger is needed; all but the first two need API 31 or later). `jidr gamepad connect <device>` lets a game controller on this computer drive the device until `jidr gamepad disconnect <device>`. `jidr commands` lists them all. A call with a missing param fails with `missing field <name>`, which tells you what to add.
+Other protocol commands work the same way through `jidr call`: `network.set`, `battery.set`, `clipboard.set`, `media.record` / `media.record_stop` (or `jidr record <device>`, with the device's audio unless `--no-audio`) and more. `jidr gps set <device> <lat> <lon>` sets the location, and `jidr gps route <device> <file.gpx|kml> [--speed 2] [--loop]` replays a route (it waits until the end; with `--no-wait` it returns, and `jidr gps pause|resume|stop <device>` and `jidr gps speed <device> 4` control it). `jidr audio inject <device> <file.wav>` plays a WAV as the device's microphone (`jidr audio stop <device>` ends it). `jidr finger scenario <device> recognized|unrecognized|dirty|partial|insufficient|too-fast|too-slow` plays a fingerprint scenario to the app that is asking for one (an enrolled finger is needed; all but the first two need API 31 or later). `jidr gamepad connect <device>` lets a game controller on this computer drive the device until `jidr gamepad disconnect <device>`. `jidr commands <words>` finds one and shows its params (`jidr commands clipboard`); without words it lists them all. A call with a missing param fails with `missing field <name>`, which tells you what to add.
 
 ## Snapshots, stop and clean up
 

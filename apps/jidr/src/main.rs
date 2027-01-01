@@ -30,7 +30,8 @@ use cli::{
     ProfileCmd, ProxyCmd, RemoteCmd, RootCmd, SdkCmd, Selection, ServerCmd, SettingsCmd,
     SnapshotCmd, SyncCmd,
 };
-use jidr_client::{Client, SpawnOptions};
+use jidr_client::{Client, SpawnOptions, pick};
+use jidr_core::provider::CommandSpec;
 use jidr_core::{ErrorCode, JidrError, JidrPaths, JidrResult, Job, JobState, display_path};
 use output::Out;
 use serde_json::{Map, Value, json};
@@ -45,15 +46,13 @@ fn main() -> ExitCode {
             let out = Out {
                 json: true,
                 quiet: false,
+                fields: &[],
             };
             return ExitCode::from(out.err(&usage_error(&e)));
         }
         Err(e) => e.exit(),
     };
-    let out = Out {
-        json: cli.json,
-        quiet: cli.quiet,
-    };
+    let out = Out::of(&cli);
     // `daemon run` never reaches `run()`, which routes everything else.
     if let Err(e) = remote::local_only(&cli.cmd, cli.host.as_deref()) {
         return ExitCode::from(out.err(&e));
@@ -90,12 +89,15 @@ fn main() -> ExitCode {
     })
 }
 
-/// Whether `--json` is among a command line's arguments, for a line clap
+/// Whether `--json` (or `--fields`, which turns it on) is among a command line's arguments, for a line clap
 /// refused. What follows `--` belongs to the command, not to `jidr`.
 pub(crate) fn wants_json<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> bool {
     args.into_iter()
         .take_while(|a| a.as_ref() != "--")
-        .any(|a| a.as_ref() == "--json")
+        .any(|a| {
+            let a = a.as_ref().to_string_lossy();
+            a == "--json" || a == "--fields" || a.starts_with("--fields=")
+        })
 }
 
 /// clap's refusal of a command line, as a usage error.
@@ -291,9 +293,9 @@ async fn input(c: &Client, out: Out, cmd: InputCmd) -> JidrResult<()> {
             let v = exec(c, out, "input.screen", json!({ "device": device })).await?;
             out.ok(&v, output::screen_size);
         }
-        InputCmd::Tree { device } => {
+        InputCmd::Tree { device, full } => {
             let v = exec(c, out, "ui.dump", json!({ "device": device })).await?;
-            out.ok(&v, |v| v["xml"].as_str().unwrap_or_default().to_string());
+            out.ok(&v, |v| output::ui_tree(v, full));
         }
     }
     Ok(())
@@ -2168,9 +2170,10 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
             let v = c.call("host.budget", json!({})).await?;
             out.ok(&v, output::budget);
         }
-        Cmd::Commands => {
-            let v = c.call("commands.list", json!({})).await?;
-            out.ok(&v, output::commands);
+        Cmd::Commands { words } => {
+            let specs: Vec<CommandSpec> = c.call_as("commands.list", json!({})).await?;
+            let found = pick::search(&specs, &words.join(" "));
+            out.ok(&json!(found), |_| pick::list(&found, &specs, "words"));
         }
         Cmd::Call { method, .. } if method == "stream.open" => {
             return Err(JidrError::usage(
