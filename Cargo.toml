@@ -64,7 +64,7 @@ async-trait = "0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 schemars = { version = "1.2", features = ["uuid1", "chrono04"] }
-toml = "0.9"
+toml = "1.2"
 thiserror = "2.0"
 anyhow = "1.0"
 tracing = "0.1.44"
@@ -75,13 +75,13 @@ sha2 = "0.11"
 hex = "0.4.3"
 dirs = "7.0"
 which = "8.0"
-windows-sys = "0.61"
+windows-sys = "0.101"
 # The daemon's PTY shells (D53) and the CLI's terminal. jidr-helper has its own entry.
 rustix = { version = "1.1", features = ["process", "pty", "termios"] }
 # Game controllers (#23). No default features: Windows can't have `wgi` (D54).
 gilrs = { version = "0.11", default-features = false }
 # Watches a host folder for `file.sync` (#27).
-notify = "8.2"
+notify = "9.0"
 # Process control on Windows only (D54): alive, tree, terminate, memory.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # TCP keepalive on the TLS transport's sockets (D57); tokio already locks it. `all` for the probe count.
@@ -98,18 +98,18 @@ clap = { version = "4.6", features = ["derive", "env"] }
 clap_complete = "4.6"
 rustyline = { version = "19.0", default-features = false, features = ["with-file-history"] }
 rmcp = "3.5"
-slint = "1.18"
+slint = "1.19"
 png = "0.18"
 # Screen streams (#140, D53): the daemon encodes frames as JPEG (pure Rust; MIT OR Apache-2.0 AND IJG,
 # attributed in NOTICE); zune-jpeg decodes them (the daemon's tests, then the app).
 jpeg-encoder = "0.7.1"
 zune-jpeg = "0.5.15"
-base64 = "0.22"
+base64 = "0.23"
 # The GUI's translations (issue #29): macOS preferred languages, and the
 # catalogs build.rs compiles in (the same parser Slint uses).
 sys-locale = "0.3.2"
 # The GUI reads Windows' dark-mode and animation settings (cfg(windows), jidr-ui only).
-winreg = "0.55"
+winreg = "0.56"
 rspolib = "0.1.2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sha1 = "0.11"
