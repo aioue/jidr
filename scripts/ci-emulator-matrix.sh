@@ -24,8 +24,8 @@ SHARDS='
 clones            | pool_emulator magisk_base_emulator avd_emulator
 root              | props_emulator magisk_emulator launch_emulator budget_emulator
 modules, system   | module_emulator writable_emulator gamepad_emulator audio_emulator
-helper, adb       | identity_emulator helper_emulator adb_emulator hibernate_emulator
-cacert, mcp, media | cacert_emulator agent_tasks media_emulator resilience_emulator
+helper, adb       | identity_emulator helper_emulator adb_emulator hibernate_emulator proxy_emulator streams_emulator
+cacert, mcp, media | cacert_emulator agent_tasks media_emulator resilience_emulator snapshot_emulator
 '
 APPS='apps | remote_emulator player_emulator agent_tasks'
 
