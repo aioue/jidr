@@ -82,6 +82,8 @@ impl Env {
             .env_remove("JIDR_RESTART_STALE")
             .env_remove("JIDR_HOST")
             .env_remove("JIDR_SSH")
+            // `skill` and `uninstall` would write to the developer's own.
+            .env_remove("CLAUDE_CONFIG_DIR")
             .timeout(std::time::Duration::from_secs(60));
         for (k, v) in &self.envs {
             c.env(k, v);

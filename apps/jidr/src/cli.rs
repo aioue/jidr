@@ -308,6 +308,13 @@ pub enum Cmd {
         /// Only commands with all these words in their id, description or params.
         words: Vec<String>,
     },
+    /// What an AI agent needs to know to use this version of Jidr:
+    /// `jidr skill get jidr`. `jidr skill install` tells the agents on this
+    /// machine about it.
+    Skill {
+        #[command(subcommand)]
+        cmd: Option<SkillCmd>,
+    },
     /// Call any protocol command directly: `jidr call device.list` or
     /// `jidr call device.start '{"device":"Phone"}'`.
     Call {
@@ -508,6 +515,25 @@ pub struct Selection {
     /// Every device.
     #[arg(long, conflicts_with = "names")]
     pub all: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SkillCmd {
+    /// The skills there are (the default).
+    List,
+    /// Print a skill.
+    Get {
+        #[arg(default_value = "jidr")]
+        name: String,
+        /// One of its further files, such as references/ios.md.
+        file: Option<String>,
+    },
+    /// Add each skill to ~/.agents/skills (Codex, Cursor and others) and, if
+    /// Claude Code is used here, its own skills folder: a short file that
+    /// sends the agent to `jidr skill get`. Leaves other skills alone.
+    Install,
+    /// Remove what `skill install` added.
+    Remove,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1817,6 +1843,7 @@ impl Cmd {
             | Cmd::Jobs { .. }
             | Cmd::Mcp { .. }
             | Cmd::Commands { .. }
+            | Cmd::Skill { .. }
             | Cmd::Call { .. }
             | Cmd::Shell { .. }
             | Cmd::Completions { .. } => None,
@@ -1878,6 +1905,7 @@ impl Cmd {
             | Cmd::Jobs { .. }
             | Cmd::Mcp { .. }
             | Cmd::Commands { .. }
+            | Cmd::Skill { .. }
             | Cmd::Call { .. }
             | Cmd::Shell { .. }
             | Cmd::Completions { .. } => &mut [],

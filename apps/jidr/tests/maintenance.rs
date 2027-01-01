@@ -145,3 +145,34 @@ fn uninstall_without_purge_keeps_devices() {
     assert!(e.home.join("data/devices.json").is_file());
     assert_eq!(v["result"]["kept"][0], json!(e.home.join("data")));
 }
+
+/// D43: an agent reads the skills from `jidr` itself; `skill install` leaves
+/// a pointer to them where agents look, and `uninstall` takes it away.
+#[test]
+fn skills_come_from_the_binary() {
+    let e = Env::new();
+    let home = e.home.parent().unwrap().join("user-home");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let list = e.ok(&["skill"]);
+    assert_eq!(list[0]["name"], "jidr");
+    let text = String::from_utf8(e.jidr(&["skill", "get"]).stdout).unwrap();
+    assert!(text.starts_with("# Jidr\n"), "{text:.80}");
+    let ios = e.ok(&["skill", "get", "jidr", "references/ios.md"]);
+    assert!(
+        ios["text"]
+            .as_str()
+            .unwrap()
+            .contains("jidr --json sim lease")
+    );
+    e.fail(&["skill", "get", "nope"], 3);
+    e.fail(&["--host", "mini", "skill", "install"], 2);
+
+    let (code, v) = e.json_with_home(&["skill", "install"], &home);
+    assert_eq!(code, 0, "{v}");
+    let stub = home.join(".claude/skills/jidr/SKILL.md");
+    assert!(stub.is_file() && home.join(".agents/skills/jidr-root/SKILL.md").is_file());
+    let (code, v) = e.json_with_home(&["uninstall", "--yes"], &home);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["skills"].as_array().unwrap().len(), 8, "{v}");
+    assert!(!stub.exists());
+}
