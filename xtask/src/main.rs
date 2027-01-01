@@ -1,5 +1,7 @@
 //! `cargo xtask <task>`: build automation for the Jidr workspace.
 
+#[cfg(test)]
+mod ci_matrix;
 mod fingerprint_dex;
 mod helper;
 mod i18n;
