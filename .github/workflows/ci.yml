@@ -14,10 +14,33 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
-  # Full gate: fmt, clippy, tests, license-check. `xtask ci` builds
+  # `cargo xtask ci` in two halves, this one and `check`: clippy and the tests
+  # share almost no compiled code, and the emulator tests wait for both. Not a
+  # required check by itself, but the emulator gate fails when it does.
+  lint:
+    name: fmt, clippy (Linux)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: GUI build deps
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libudev-dev
+      - run: cargo xtask ci lint
+
+  # The tests and the licence, skills and translation checks. `xtask ci` builds
   # jidr-fake-tool once and sets JIDR_FAKE_TOOL for the tests. Skipped, which
   # branch protection counts as passed, when only the site or docs that no
-  # build or test reads change.
+  # build or test reads change. `lint` has fmt and clippy; the name stays
+  # because branch protection requires it.
   check:
     name: fmt, clippy, tests, license-check (Linux)
     needs: changes
@@ -44,7 +67,7 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - name: GUI build deps
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libudev-dev
-      - run: cargo xtask ci
+      - run: cargo xtask ci test
 
   # Does this change touch anything but docs/, site/ or Markdown?
   changes:
@@ -52,6 +75,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      apis: ${{ steps.emulator.outputs.apis }}
+      shards: ${{ steps.emulator.outputs.shards }}
+      windows_shards: ${{ steps.emulator.outputs.windows_shards }}
       checked_docs: ${{ steps.release.outputs.checked_docs }}
       release: ${{ steps.release.outputs.release }}
     steps:
@@ -66,6 +92,26 @@ jobs:
               - '!docs/**'
               - '!site/**'
               - '!**/*.md'
+            # Code that is not only in the crates nothing else depends on.
+            # xtask's tests compare this with the crates' dependencies.
+            shared:
+              - '**'
+              - '!docs/**'
+              - '!site/**'
+              - '!**/*.md'
+              - '!apps/jidr/**'
+              - '!apps/jidr-gui/**'
+              - '!crates/jidr-mcp/**'
+              - '!crates/jidr-ui/**'
+      - name: Pick the emulator tests
+        # A pull request runs them on the oldest and the newest Android; main
+        # and the release pull requests run them on every version. Label a pull
+        # request `all-android` to do the same there (then push or re-run).
+        id: emulator
+        env:
+          ALL_APIS: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please') || contains(github.event.pull_request.labels.*.name, 'all-android') }}
+          APPS_ONLY: ${{ github.event_name == 'pull_request' && steps.filter.outputs.shared == 'false' }}
+        run: scripts/ci-emulator-matrix.sh | tee -a "$GITHUB_OUTPUT"
       # A separate step because `every` (above) needs a file to match all of a
       # filter's patterns, so a list of alternatives would never match. The
       # default quantifier, `some`, matches a file against any of them.
@@ -332,42 +378,22 @@ jobs:
     # The arm64 run happens on an Apple Silicon Mac via `cargo xtask e2e-mac` before release.
     # Skipped when only docs/site/Markdown change, like clippy-macos.
     name: emulator tests (Linux KVM, API ${{ matrix.api }}, ${{ matrix.shard.name }})
-    # After `check` too: it takes about as long as `emulator-build`, so the
-    # shards start no later, and a change that fails fmt, clippy or the
-    # offline tests doesn't spend 20 runners on booting emulators.
-    needs: [changes, check, emulator-build]
+    # After `lint` and `check` too: they take about as long as
+    # `emulator-build`, so the shards start no later, and a change that fails
+    # fmt, clippy or the offline tests doesn't spend runners on booting
+    # emulators.
+    needs: [changes, lint, check, emulator-build]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # Since Android 17 Google names images with a minor version
-        # (`android-37.0`), so the API is a string here (#123).
-        api: [30, 33, 35, "37.0"]
-        # Every emulator test boots its own device, so the tests are split
-        # across five jobs per API level, balanced by measured run times
-        # (each about 12 minutes of tests on API 37.0, the slowest). `rest`
-        # takes every binary the other shards don't name, so a new
-        # `*_emulator` binary always runs; keep its exclusion list in sync and
-        # move binaries out when it gets slow.
-        shard:
-          - name: daemon
-            filter: binary(~pool_emulator) | binary(~budget_emulator) | binary(~hibernate_emulator) | binary(~resilience_emulator) | binary(~launch_emulator) | binary(~avd_emulator)
-          - name: root
-            filter: binary(~props_emulator) | binary(~magisk_emulator) | binary(~adb_emulator) | binary(~magisk_base_emulator)
-          - name: cacert, mcp, ui
-            filter: binary(~cacert_emulator) | binary(agent_tasks) | binary(~player_emulator) | binary(~media_emulator)
-          - name: root, helper
-            filter: binary(~module_emulator) | binary(~writable_emulator) | binary(~helper_emulator) | binary(~identity_emulator)
-          - name: rest
-            filter: >-
-              (binary(~_emulator) | binary(agent_tasks))
-              - (binary(~pool_emulator) | binary(~budget_emulator) | binary(~hibernate_emulator) | binary(~resilience_emulator)
-              | binary(~launch_emulator) | binary(~avd_emulator)
-              | binary(~props_emulator) | binary(~magisk_emulator) | binary(~adb_emulator) | binary(~magisk_base_emulator)
-              | binary(~cacert_emulator) | binary(agent_tasks) | binary(~player_emulator) | binary(~media_emulator)
-              | binary(~module_emulator) | binary(~writable_emulator) | binary(~helper_emulator) | binary(~identity_emulator))
+        # From `scripts/ci-emulator-matrix.sh`. Since Android 17 Google names
+        # images with a minor version (`android-37.0`), so the API is a string
+        # (#123).
+        api: ${{ fromJSON(needs.changes.outputs.apis) }}
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -375,20 +401,25 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Put temp files on the larger disk
-        # Tests create their AVDs in temp dirs. ext4 can't make copy-on-write
-        # clones, so the pool tests copy whole AVDs (about 5 GB each), and
-        # after the SDK, the image and the build the root disk has ~3 GB left.
-        # The runner's /mnt disk is much larger; use it when it has more room.
+      - name: Put temp files on a copy-on-write disk
+        # Jidr clones devices copy-on-write, but the runner's ext4 can't, so
+        # every clone copied a whole AVD (about 5 GB). XFS can: three clones at
+        # once are ready in 10 to 31 s instead of 128 to 152 s. The image file
+        # is sparse and takes only what is written. It is mounted on /tmp,
+        # where the tests put their devices (socket paths must stay short).
+        if: matrix.shard.name == 'clones'
         run: |
-          df -h / /mnt || true
-          root_free=$(df --output=avail -k / | tail -1)
-          mnt_free=$(df --output=avail -k /mnt 2>/dev/null | tail -1 || echo 0)
-          if [ "${mnt_free:-0}" -gt "$root_free" ]; then
-            sudo mkdir -p /mnt/tmp
-            sudo chown "$USER" /mnt/tmp
-            echo "TMPDIR=/mnt/tmp" >> "$GITHUB_ENV"
+          command -v mkfs.xfs > /dev/null || { sudo apt-get update && sudo apt-get install -y xfsprogs; }
+          dir=$RUNNER_TEMP
+          # Some runners have a larger disk on /mnt.
+          if [ "$(df --output=avail -k /mnt | tail -1)" -gt "$(df --output=avail -k "$dir" | tail -1)" ]; then
+            dir=/mnt
           fi
+          sudo truncate -s 70G "$dir/tmp.xfs"
+          sudo mkfs.xfs -q -m reflink=1 "$dir/tmp.xfs"
+          sudo mount -o loop "$dir/tmp.xfs" /tmp
+          sudo chmod 1777 /tmp
+          df -hT "$dir" /tmp
       - name: Install Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: taiki-e/install-action@v2
@@ -396,9 +427,9 @@ jobs:
           tool: cargo-nextest
       - name: ffmpeg for media_emulator
         # It checks recordings with ffprobe: WebM on Linux (D55), as the
-        # Mac's release gate checks MP4. Only this shard runs media_emulator;
-        # keep the name in sync if it moves.
-        if: matrix.shard.name == 'cacert, mcp, ui'
+        # Mac's release gate checks MP4. `rest` only names media_emulator to
+        # leave it out.
+        if: contains(matrix.shard.filter, 'media_emulator') && matrix.shard.name != 'rest'
         run: sudo apt-get install -y ffmpeg
       - uses: android-actions/setup-android@v3
         with:
@@ -513,12 +544,7 @@ jobs:
     # part of `emulator-gate`, so a red run here never blocks a merge.
     # Skipped when only docs/site/Markdown change, like the Linux job.
     #
-    # Six shards, written out (the Linux `rest` catch-all is not reused), each
-    # about 12 minutes of tests or less: a test takes 3 to 8 minutes under WHPX.
-    # Left out on purpose; docs/parity.md lists them:
-    #   cacert_emulator, agent_tasks, module_emulator, writable_emulator,
-    #   helper_emulator, media_emulator, identity_emulator, screen_emulator, and
-    #   the widget binaries audio, gamepad, gps, proxy and widgets_emulator.
+    # The shards and what they leave out: scripts/ci-emulator-matrix.sh.
     #
     # No on-device helper and no fingerprint dex steps: nothing in these
     # shards uses them. The helper is started by `root.helper.status`,
@@ -540,19 +566,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard:
-          - name: daemon
-            filter: binary(~budget_emulator) | binary(~hibernate_emulator) | binary(~resilience_emulator)
-          - name: pool, snapshot
-            filter: binary(~pool_emulator) | binary(~snapshot_emulator)
-          - name: root
-            filter: binary(~props_emulator) | binary(~magisk_emulator)
-          - name: root, base
-            filter: binary(~adb_emulator) | binary(~magisk_base_emulator)
-          - name: lifecycle
-            filter: binary(~launch_emulator) | binary(~avd_emulator)
-          - name: ui
-            filter: binary(~player_emulator)
+        shard: ${{ fromJSON(needs.changes.outputs.windows_shards) }}
     steps:
       - name: Allow long paths in the git checkout
         run: git config --global core.longpaths true
@@ -646,10 +660,12 @@ jobs:
     # per API level. The emulator job is sharded (its checks carry a shard
     # suffix), so these report the result of all of its shards under the
     # required names. A matrix job's result covers every shard and API, so a
-    # failure anywhere fails all three. Skipped emulator tests pass only for
-    # docs-only changes. The tests are also skipped when `changes` fails, so
-    # the gate needs that job too and passes a skip only when it says so. A
-    # failed build also skips the shards, which fails here the same way.
+    # failure anywhere fails all of them. On a pull request API 33 and 35 repeat
+    # the result of 30 and 37.0, because those two run on main only (see
+    # `changes`). Skipped emulator tests pass only for docs-only changes. The
+    # tests are also skipped when `changes`, `lint`, `check` or the build fails,
+    # so the gate looks at `changes` too and passes a skip only when that says
+    # no code changed.
     name: emulator tests (Linux KVM, API ${{ matrix.api }})
     needs: [changes, emulator-build, emulator]
     if: always()
