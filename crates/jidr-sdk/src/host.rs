@@ -415,6 +415,21 @@ pub fn parse_windows(text: &str) -> JidrResult<HostMemory> {
     })
 }
 
+/// The total of `footprint --vmObjectDirty --noCategories -f bytes` in MB: its summary line for
+/// several processes, else the one process's own line.
+pub fn parse_footprint(text: &str) -> Option<u64> {
+    let bytes = |l: &str| -> Option<u64> {
+        let (_, v) = l.split_once("Footprint: ")?;
+        v.split_whitespace().next()?.parse().ok()
+    };
+    let total = text
+        .lines()
+        .find(|l| l.starts_with("Summary Footprint:"))
+        .or_else(|| text.lines().find(|l| l.contains(" Footprint: ")))?;
+    let mb = (bytes(total)? as f64 / (1024.0 * 1024.0)).round() as u64;
+    (mb > 0).then_some(mb)
+}
+
 /// `top`'s MEM column (`4643M`, `812K+`, `2G-`) in MB.
 pub fn parse_top_mem(v: &str) -> Option<u64> {
     let v = v.trim_end_matches(['+', '-']);
@@ -499,6 +514,41 @@ Pages purgeable:                                   8.
         assert_eq!(parse_top_mem("1.5G"), Some(1536));
         assert_eq!(parse_top_mem("-"), None);
         assert_eq!(parse_top_mem("12"), None);
+    }
+
+    #[test]
+    fn footprint_output() {
+        // Two processes, as macOS 27.3 prints them (rules shortened).
+        let two = "\
+====
+emulator [57327]: 64-bit    Footprint: 10485760 B (16384 bytes per page)
+====
+
+Auxiliary data:
+    phys_footprint: 11010048 B
+    phys_footprint_peak: 11421423 B
+
+====
+qemu-system-aarch64-headless [57328]: 64-bit    Footprint: 3959422976 B (16384 bytes per page)
+====
+
+Auxiliary data:
+    phys_footprint: 8246001664 B
+    phys_footprint_peak: 8247050240 B
+
+====
+Summary Footprint: 3969908736 B
+====
+";
+        assert_eq!(
+            parse_footprint(two),
+            Some(3786),
+            "the total, not phys_footprint's 7.7 GB"
+        );
+        let one = "qemu [7]: 64-bit    Footprint: 2628780032 B (16384 bytes per page)\n";
+        assert_eq!(parse_footprint(one), Some(2507));
+        assert_eq!(parse_footprint(""), None, "no such process");
+        assert_eq!(parse_footprint("qemu [7]: 64-bit    Footprint: 0 B"), None);
     }
 
     #[test]

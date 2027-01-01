@@ -1,5 +1,6 @@
-# The lean profile for agents and many devices at once (D42): about 4 GB of
-# host memory instead of ~7.6 GB for the default phone.
+# The lean profile for agents and many devices at once (D42). A device from
+# Android 17 on gets 3 GB instead of these 2 (MIN_PROFILE_RAM_MB in
+# crates/jidr-daemon/src/core_provider.rs).
 id = "agent-lean"
 name = "Lean phone 720p"
 form_factor = "phone"

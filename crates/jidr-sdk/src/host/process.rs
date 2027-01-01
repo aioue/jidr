@@ -121,15 +121,36 @@ mod unix {
     }
 
     /// Host memory a process and its direct children use now, in MB: the
-    /// emulator launcher runs QEMU as a child. macOS counts the physical
-    /// footprint (`top`; RSS misses guest RAM mapped through HVF), Linux `VmRSS`
-    /// (KVM guest RAM is in QEMU's RSS). `None` when it can't be measured.
+    /// emulator launcher runs QEMU as a child. macOS asks `footprint`, and
+    /// `top` when that fails; Linux reads `VmRSS` (KVM guest RAM is in QEMU's
+    /// RSS). `None` when it can't be measured.
     pub fn footprint_mb(pid: u32) -> Option<u64> {
         footprint_of(&tree(pid))
     }
 
+    /// macOS counts guest RAM for QEMU, which allocated it, and again for its
+    /// virtual machine, so `top` and Activity Monitor show about 2 GB more than
+    /// stopping the emulator gives back. `footprint` alone leaves out the pages
+    /// only the guest touched. With `--vmObjectDirty` it asks the kernel for the
+    /// memory itself, each page once, which is what comes back. `top` stays as
+    /// the fallback: too high is safer for the RAM budget (D42) than nothing.
     #[cfg(target_os = "macos")]
     fn footprint_of(pids: &[u32]) -> Option<u64> {
+        // By full path, like the system tool it is. It needs no privileges for
+        // the user's own processes.
+        let out = Command::new("/usr/bin/footprint")
+            .args(["--vmObjectDirty", "--noCategories", "-f", "bytes"])
+            .args(pids.iter().flat_map(|p| ["-p".into(), p.to_string()]))
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success());
+        out.and_then(|o| crate::host::parse_footprint(&String::from_utf8_lossy(&o.stdout)))
+            .or_else(|| top_of(pids))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn top_of(pids: &[u32]) -> Option<u64> {
         let mut args = vec![
             "-l".to_string(),
             "1".into(),
