@@ -3066,6 +3066,7 @@ dependencies = [
  "jidr-testkit",
  "jidr-tls",
  "notify",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",

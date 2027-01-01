@@ -113,6 +113,7 @@ winreg = "0.55"
 rspolib = "0.1.2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sha1 = "0.11"
+roxmltree = "0.21"
 
 # Remote hosts over TLS (D57): TLS 1.3, raw public keys, the aws-lc-rs provider only, at the
 # versions `reqwest` already locks. No `ring` and no `tls12` from these entries.
