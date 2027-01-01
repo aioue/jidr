@@ -28,7 +28,7 @@
     }
   },
   "tools": [
-    { "name": "command_list", "description": "Every Jidr command with its params schema and flags" },
+    { "name": "command_list", "description": "Find a Jidr command by words or prefix, with its params" },
     { "name": "command_run", "description": "Run any Jidr command; long-running ones are waited for or returned as a job" },
     { "name": "hosts_list", "description": "This machine and every saved host: connection, OS, version and free RAM budget" },
     { "name": "pool_get", "description": "Lease a throwaway clone of a base device, booted from its snapshot in seconds, here, on a saved host or on the host with the most room" },
@@ -43,7 +43,7 @@
     { "name": "swipe", "description": "Swipe or drag between two points" },
     { "name": "type_text", "description": "Type text into the focused field" },
     { "name": "press_key", "description": "Press Home, Back, Enter, volume, arrows and other keys" },
-    { "name": "ui_dump", "description": "The uiautomator UI tree: text, ids and bounds" },
+    { "name": "ui_dump", "description": "What is on the screen in a few lines: text, ids, state and where to tap" },
     { "name": "logcat_tail", "description": "Recent log lines, optionally filtered" },
     { "name": "proxy_set", "description": "Send the device's HTTP(S) traffic through Burp or mitmproxy on the machine the device runs on" },
     { "name": "proxy_clear", "description": "Remove the device's HTTP proxy" },
