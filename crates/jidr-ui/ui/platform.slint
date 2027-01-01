@@ -3,6 +3,8 @@
 
 export global Platform {
     /// macOS: room for the native traffic lights and ⌘ in shortcut labels.
+    /// They stay on the left in RTL: macOS places them by the bundle's
+    /// language, not the app's.
     /// Elsewhere the window manager draws the title bar and labels say Ctrl.
     /// Slint maps ⌘ to `control` on macOS, so only the labels differ.
     in-out property <bool> mac: true;

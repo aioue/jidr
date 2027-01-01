@@ -71,8 +71,14 @@ pub const LOCALE_SCREENS: [&str; 6] = [
     "settings-general",
 ];
 /// More right-to-left checks in Arabic: English logcat lines inside the
-/// mirrored player, and the sensors panel's sliders.
-pub const ARABIC_SCREENS: [&str; 2] = ["player-logcat", "widgets-sensors"];
+/// mirrored player, the sensors panel's sliders, and the longest texts of the
+/// RAM card and the root mode cards.
+pub const ARABIC_SCREENS: [&str; 4] = [
+    "player-logcat",
+    "widgets-sensors",
+    "budget-full",
+    "create-play-store",
+];
 pub const LOCALE_VARIANTS: [Variant; 2] = [Variant::Dark, Variant::Light];
 
 /// `(language, case)` for every locale golden, named `<case>.<lang>.<variant>`.
@@ -794,4 +800,26 @@ pub fn cases() -> Vec<Case> {
     ];
     cases.extend(crate::root::goldens::cases());
     cases
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// macOS keeps its window buttons at the top left in Arabic too.
+    #[test]
+    fn the_arabic_title_bar_leaves_room_for_the_window_buttons() {
+        offscreen::init().unwrap();
+        i18n::set(Lang::Ar);
+        let library = populated(Variant::Light).unwrap();
+        let player = device_tab(Variant::Light, 0).unwrap();
+        for app in [library, player] {
+            app.set_draw_lights(false);
+            let buf = shot(&app, 1440, 900).unwrap();
+            let px = |x: usize, y: usize| buf.as_slice()[y * 1440 + x];
+            for (x, y) in (0..66).flat_map(|x| (0..43).map(move |y| (x, y))) {
+                assert_eq!(px(x, y), px(0, 0), "something is drawn at {x}, {y}");
+            }
+        }
+    }
 }
