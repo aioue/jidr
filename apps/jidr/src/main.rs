@@ -14,6 +14,7 @@ mod remote;
 mod server;
 mod shell;
 mod sim;
+mod skill;
 mod term;
 mod uninstall;
 
@@ -27,7 +28,7 @@ use clap::Parser;
 use cli::{
     AudioCmd, BaseCmd, CacheCmd, CertCmd, Cli, ClientsCmd, Cmd, DaemonCmd, DeviceCmd, FingerCmd,
     GamepadCmd, GpsCmd, Hardware, ImageCmd, InputCmd, JobsCmd, ModuleCmd, NetworkCmd, PoolCmd,
-    ProfileCmd, ProxyCmd, RemoteCmd, RootCmd, SdkCmd, Selection, ServerCmd, SettingsCmd,
+    ProfileCmd, ProxyCmd, RemoteCmd, RootCmd, SdkCmd, Selection, ServerCmd, SettingsCmd, SkillCmd,
     SnapshotCmd, SyncCmd,
 };
 use jidr_client::{Client, SpawnOptions, pick};
@@ -1056,6 +1057,10 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
         out.ok(&v, |_| doctor::text(&report));
         return Ok(true);
     }
+    if let Cmd::Skill { cmd } = cmd {
+        skills(cmd.as_ref(), out)?;
+        return Ok(true);
+    }
     if let Cmd::Uninstall { purge, yes } = cmd {
         let what = if *purge {
             "Remove Jidr's daemon, MCP entries, caches, logs AND all Jidr devices, the iOS simulators it created and its private SDK"
@@ -1068,6 +1073,7 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
         let server_service = remove_server_service(&home)?;
         let mut report = uninstall::run(paths, &home, *purge).await?;
         report.server_service = server_service;
+        report.skills = skill::remove(&skill_folders(&home));
         let v = serde_json::to_value(&report).unwrap_or(Value::Null);
         out.ok(&v, |_| {
             let mut lines = Vec::new();
@@ -1086,7 +1092,7 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
             for m in &report.mcp {
                 lines.push(format!("Removed MCP entries {:?} from {} (backup: {}).", m.removed, m.file.display(), m.backup.display()));
             }
-            for p in &report.removed {
+            for p in report.skills.iter().chain(&report.removed) {
                 lines.push(format!("Deleted {}.", p.display()));
             }
             for p in &report.kept {
@@ -1102,6 +1108,46 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Where the agents on this machine read skills.
+fn skill_folders(home: &Path) -> Vec<PathBuf> {
+    let claude = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty());
+    skill::folders(home, claude.map(PathBuf::from))
+}
+
+/// `jidr skill …`: needs no daemon.
+fn skills(cmd: Option<&SkillCmd>, out: Out) -> JidrResult<()> {
+    match cmd {
+        None | Some(SkillCmd::List) => {
+            let list = skill::list();
+            out.ok(&json!(list), |_| skill::list_text(&list));
+        }
+        Some(SkillCmd::Get { name, file }) => {
+            let text = skill::get(name, file.as_deref())?;
+            out.ok(&json!({ "name": name, "file": file, "text": text }), |_| {
+                text.to_owned()
+            });
+        }
+        Some(SkillCmd::Install) => {
+            let report = skill::install(&skill_folders(&dirs_home()?))?;
+            out.ok(&json!(report), |_| skill::install_text(&report));
+        }
+        Some(SkillCmd::Remove) => {
+            let removed = skill::remove(&skill_folders(&dirs_home()?));
+            out.ok(&json!({ "removed": removed }), |_| {
+                if removed.is_empty() {
+                    return "No skills to remove.".into();
+                }
+                let lines: Vec<String> = removed
+                    .iter()
+                    .map(|d| format!("Removed {}", d.display()))
+                    .collect();
+                lines.join("\n")
+            });
+        }
+    }
+    Ok(())
 }
 
 /// `jidr uninstall`: runs `jidr server uninstall` when this machine has the
@@ -1499,6 +1545,7 @@ async fn dispatch(c: &Client, cmd: Cmd, out: Out) -> JidrResult<()> {
         Cmd::Completions { .. }
         | Cmd::Remote { .. }
         | Cmd::Doctor
+        | Cmd::Skill { .. }
         | Cmd::Uninstall { .. }
         | Cmd::Server {
             cmd: ServerCmd::Install | ServerCmd::Uninstall,

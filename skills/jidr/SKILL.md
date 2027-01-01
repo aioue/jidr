@@ -7,7 +7,7 @@ description: "Run, watch and drive Android emulators with Jidr (CLI `jidr`, the 
 
 Jidr (جذر) runs Android emulators, optionally rooted. A daemon owns every device. The desktop app, the `jidr` CLI and the MCP server (`jidr mcp`) are thin clients over the same protocol, so a device started from one shows up in all of them. Today Jidr ships for macOS on Apple Silicon (arm64 images), for x86_64 Linux, and for x86_64 Windows 11 (the desktop app and `jidr.exe` in an unsigned per-user MSI, in releases that list one). Docs: https://github.com/jidr-dev/jidr (`docs/cli.md`, `docs/mcp.md`, `docs/control-protocol.md`).
 
-If `jidr` isn't on the `PATH`, ask the user to install Jidr (https://jidr.ly, or `brew install --cask abdurahmanalmehdi/tap/jidr`). The macOS app also carries the CLI at `Jidr.app/Contents/Helpers/jidr`. On Windows (GitHub releases carry the MSI from the first release after the installer landed, so check the release's assets; winget is coming, not available yet) it is `jidr-<version>-x86_64.msi` from https://github.com/jidr-dev/jidr/releases/latest: check its `.sha256`, double-click it (no admin rights; SmartScreen may say "Windows protected your PC" because it is unsigned: "More info", then "Run anyway"), open a new terminal and run `jidr doctor`; the command is `jidr` or `jidr.exe`, and `jidr.exe mcp` is the MCP server. If the zip was installed before, it goes first: `jidr daemon stop`, delete `$HOME\Jidr\bin`, remove it from the user `Path` and update MCP entries that name it, then install the MSI. Upgrading or uninstalling the MSI closes the app and (on uninstall) stops devices and the daemon; agent apps running `jidr mcp` from its folder must be quit first. For a CLI-only install take `jidr-<version>-x86_64-pc-windows-msvc.zip`, unzip it and put the folder on the `PATH`. Windows needs the Windows Hypervisor Platform turned on, and has no iOS simulators.
+If `jidr` isn't on the `PATH`, ask the user to install Jidr (https://jidr.ly, or `brew install --cask abdurahmanalmehdi/tap/jidr`; the Mac app also carries it at `Jidr.app/Contents/Helpers/jidr`). Windows and Linux: [references/install.md](references/install.md).
 
 **Prefer the CLI.** It covers every command, needs no setup and works in scripts. `jidr call <method> '<json>'` reaches any protocol command that has no subcommand. A Jidr device is not an Android Studio AVD: `emulator -list-avds` doesn't list it. A `.jidr` file is a script for `jidr shell` (one `jidr` command per line, without the `jidr`); `jidr shell file.jidr` runs it and stops at the first failing line. Interactively, prefer one-shot `jidr` commands over the shell.
 
@@ -65,42 +65,14 @@ jidr device stop Phone                       # saves the quick-boot state
 jidr device delete Phone --yes               # only a device you created
 ```
 
-## USB phones
+## More
 
-Jidr also lists Android phones plugged into this Mac with USB debugging on, with what plain adb can do (no root, snapshots or sensor widgets):
+Read one of these when the task needs it, here or with `jidr skill get`:
 
-```bash
-jidr phone list                               # SERIAL, STATE, MODEL, ANDROID, BATTERY
-jidr phone screenshot R5CT40ABCDE -o shot.png # read the PNG to see the screen
-jidr phone tap R5CT40ABCDE 540 1200           # screen pixels; also swipe, key, text
-jidr phone install R5CT40ABCDE app.apk
-jidr phone logcat R5CT40ABCDE -n 200
-```
-
-`R5CT40ABCDE` stands for the serial from `jidr phone list`; the model name works too when only one connected phone has it.
-
-A phone listed as `unauthorized` needs the user: they unlock it and tap Allow on the USB debugging prompt. A phone is the user's own device: use it only when they ask, never reboot it or run destructive shell commands on it without asking, and keep files you push under `/sdcard/Download/`.
-
-## iOS simulators
-
-On a Mac with full Xcode, Jidr also drives iOS simulators. Get one of your own, so parallel sessions never share a simulator:
-
-```bash
-jidr --json sim lease --slim                  # creates, boots and slims a fresh iPhone; result.udid is yours
-jidr sim screenshot 0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30 -o shot.png
-jidr sim install 0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30 build/MyApp.app
-jidr sim launch 0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30 com.example.myapp
-jidr sim tap 0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30 600 1400
-jidr sim tree 0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30
-jidr sim open-url 0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30 myapp://settings
-jidr sim release 0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30
-```
-
-`0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30` stands for the UDID from `jidr sim lease` (or `jidr sim list`). Read the screenshot's PNG to see the screen. `install` takes a simulator build (an `.app`, or a zip of one), not an App Store `.ipa`. `tap` and `swipe` take screenshot pixels; there are also `text`, `key` (`home`, `enter`, `backspace`), `rotate` and `tree`, the UI elements of the app in front with frames in pixels. Pick a device with `--type "iPad Air 11-inch (M3)"` or a runtime with `--runtime 26.1` (`jidr sim device-types`, `jidr sim runtimes`). The first tap, text or tree on a simulator builds Jidr's XCTest runner (a minute or two, once per Xcode version); `jidr sim lease` does it for you. A CLI lease lasts 2 hours (`--ttl`); with MCP, `simulator_lease` lasts as long as your session. `jidr sim release` shuts it down and deletes it. `--slim` turns off about 170 background services a test doesn't need (iOS 18.5 or later), so the simulator uses about 1 GB of RAM instead of 4; leave it out only when the test needs remote push from APNs, StoreKit, iCloud or Siri. Tell the user they can watch it in the Jidr app's Simulators list or with `jidr sim open 0D3F5A1C-7E2B-4C91-9A64-2B8E1F6D7C30`. Never drive, erase or delete simulators you didn't lease: the others are the user's.
-
-## Remote hosts
-
-Another Mac or Linux machine running Jidr, reached over ssh. `jidr remote add mini ssh://me@mini.local` saves it (and checks it), `jidr remote ls` lists them. A server with a TLS listener is paired instead: the user runs `jidr server pair` on it and gives you the printed line, `jidr remote add mini jidr://100.64.0.5:7444 --pair <token>` (the token works once and expires in 10 minutes; never pair or remove clients on your own, and `jidr server listen`, `pair` and `clients` only run on the server itself). Then `jidr --host mini device list` (or `JIDR_HOST=mini`) runs a command there, and `host/device` (`jidr device details mini/Pixel`) names one device on it. `jidr device list --all-hosts` shows every machine's devices. Files move by themselves: `jidr --host mini install Pixel app.apk` uploads the apk, and `screenshot -o`, `pull` and `record` download their output to the path you gave. `jidr remote adb mini/Pixel` keeps running: it forwards the emulator's adb port to `127.0.0.1:<port>` on this computer and runs `adb connect` to it, so `adb -s 127.0.0.1:<port> …` works until you stop it (Ctrl-C disconnects); with `--json` it prints `{host, device, port, adb_connected, adb}` (`adb`: the path of the adb it used) once and keeps running, so start it in the background. `jidr device shell mini/Pixel [command…]` runs a command on the host's emulator like `phone shell` does (no stdin; a failing command is exit 1 with `details.exit_code`; `--json` prints `{stdout, stderr, exit_code}`); without a command it is an interactive shell that needs a terminal on a macOS or Linux client and can't run inside `jidr shell`. `jidr --host mini sync start Pixel <folder>` keeps running while it syncs (start it in the background; `--json` prints the sync once the first copy is on the host) and stops the sync on Ctrl-C; there is no `--no-wait` on a host, and it can't run inside `jidr shell`. `jidr server status` (with `--host mini` for a remote one) shows whether that machine is set up to serve: server mode, KVM or Xcode, images, RAM budget, remote connections, and warnings.
+- [references/ios.md](references/ios.md) (`jidr skill get jidr references/ios.md`): an iOS simulator of your own, on a Mac with Xcode.
+- [references/phones.md](references/phones.md) (`jidr skill get jidr references/phones.md`): a phone plugged in over USB. It is the user's own: use it only when they ask.
+- [references/remote.md](references/remote.md) (`jidr skill get jidr references/remote.md`): devices on another Mac or Linux machine, `--host` and `host/device`.
+- [references/install.md](references/install.md) (`jidr skill get jidr references/install.md`): installing Jidr, mostly on Windows.
 
 ## MCP instead of the CLI
 
