@@ -178,3 +178,32 @@ async fn requests_in_flight_finish_after_the_client_closes() {
     reaches(&done, 2).await;
     d.stop().await;
 }
+
+/// A connection outlives its daemon until its requests have answered. On
+/// Windows it is an instance of the pipe, and while one is left the next daemon
+/// can't create the pipe: `TestDaemon::stop` waits for it.
+#[tokio::test]
+async fn a_daemon_restarts_after_a_request_in_flight() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gate = Gate {
+        permits: Arc::new(Semaphore::new(0)),
+        started: Arc::new(AtomicUsize::new(0)),
+        done: Arc::new(AtomicUsize::new(0)),
+    };
+    let (permits, started) = (gate.permits.clone(), gate.started.clone());
+    let d = TestDaemon::start_with_providers(tmp.path(), vec![Arc::new(gate)])
+        .await
+        .unwrap();
+    let mut c = local(&d).await;
+    let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "gate.wait", "params": {} });
+    c.send_raw(&req.to_string()).await;
+    reaches(&started, 1).await;
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        permits.add_permits(1);
+    });
+    d.stop().await;
+    let d = TestDaemon::start(tmp.path()).await.unwrap();
+    local(&d).await.ok("daemon.status", json!({})).await;
+    d.stop().await;
+}
