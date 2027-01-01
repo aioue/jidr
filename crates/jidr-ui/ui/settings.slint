@@ -347,7 +347,7 @@ export component SettingsWindow inherits Window {
         background: Theme.surface-chrome;
         TrafficLights {
             drawn: root.draw-lights;
-            x: Theme.rtl ? parent.width - 14px - self.width : 14px;
+            x: 14px;
             y: 16px;
         }
         T {
@@ -391,7 +391,7 @@ export component SettingsWindow inherits Window {
         spacing: 18px;
         Row {
             label: @tr("Default root mode");
-            row-height: 64px;
+            row-height: root-hint.y + root-hint.height + 3px;
             RootModeSelector {
                 y: 0px;
                 compact: true;
@@ -399,9 +399,11 @@ export component SettingsWindow inherits Window {
                 selected: root.default-root;
                 changed(c) => { root.default-root-changed(c); }
             }
-            Hint {
+            root-hint := Hint {
+                x: 0px;
                 y: 46px;
-                height: 15px;
+                width: parent.cw;
+                height: max(15px, self.preferred-height);
                 text: @tr("Used by New device and by jidr device create when --root is not given.");
             }
         }
@@ -427,7 +429,9 @@ export component SettingsWindow inherits Window {
                 accepted(t) => { root.tiles-changed(root.tile-choice, t); }
             }
             Hint {
+                x: 0px;
                 y: 76px;
+                width: parent.cw;
                 height: 24px;
                 text: @tr("Pick Custom to use your own tile server. The attribution stays visible on the GPS map.");
             }
@@ -446,7 +450,7 @@ export component SettingsWindow inherits Window {
         }
         Row {
             label: @tr("Language");
-            row-height: 52px;
+            row-height: language-hint.y + language-hint.height + 1px;
             Select {
                 x: Theme.rtl ? parent.cw - self.width : 0px;
                 y: 0px;
@@ -458,15 +462,17 @@ export component SettingsWindow inherits Window {
                     root.language-changed(i);
                 }
             }
-            Hint {
+            language-hint := Hint {
+                x: 0px;
                 y: 36px;
-                height: 15px;
+                width: parent.cw;
+                height: max(15px, self.preferred-height);
                 text: Platform.mac ? @tr("System follows the order of your Mac's preferred languages.") : @tr("System follows your desktop's language.");
             }
         }
         Row {
             label: @tr("Quick boot");
-            row-height: 44px;
+            row-height: boot-hint.y + boot-hint.height + 3px;
             Toggle {
                 x: Theme.rtl ? parent.cw - self.width : 0px;
                 y: 6px;
@@ -480,17 +486,17 @@ export component SettingsWindow inherits Window {
                 width: parent.cw - 44px;
                 text: @tr("Save a quick-boot snapshot when a device stops");
             }
-            Hint {
+            boot-hint := Hint {
                 x: Theme.rtl ? 0px : 44px;
                 y: 26px;
-                height: 15px;
+                height: max(15px, self.preferred-height);
                 width: parent.cw - 44px;
                 text: @tr("Starts take seconds instead of a full boot. Uses disk per device.");
             }
         }
         Row {
             label: @tr("Auto-hibernate");
-            row-height: 52px;
+            row-height: hibernate-hint.y + hibernate-hint.height + 1px;
             Select {
                 x: Theme.rtl ? parent.cw - self.width : 0px;
                 y: 0px;
@@ -499,15 +505,17 @@ export component SettingsWindow inherits Window {
                 selected: root.hibernate-choice;
                 changed(i) => { root.hibernate-changed(i); }
             }
-            Hint {
+            hibernate-hint := Hint {
+                x: 0px;
                 y: 36px;
-                height: 15px;
+                width: parent.cw;
+                height: max(15px, self.preferred-height);
                 text: @tr("Hibernates running devices left idle that long, freeing their RAM. Devices can override it.");
             }
         }
         Row {
             label: @tr("Recording");
-            row-height: 44px;
+            row-height: audio-hint.y + audio-hint.height + 3px;
             Toggle {
                 x: Theme.rtl ? parent.cw - self.width : 0px;
                 y: 6px;
@@ -521,10 +529,10 @@ export component SettingsWindow inherits Window {
                 width: parent.cw - 44px;
                 text: @tr("Include audio");
             }
-            Hint {
+            audio-hint := Hint {
                 x: Theme.rtl ? 0px : 44px;
                 y: 26px;
-                height: 15px;
+                height: max(15px, self.preferred-height);
                 width: parent.cw - 44px;
                 text: @tr("Screen recordings also capture what the device plays.");
             }

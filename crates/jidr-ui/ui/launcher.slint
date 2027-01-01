@@ -329,6 +329,7 @@ export component DeviceDetail inherits Rectangle {
         property <length> gw: (cw - 32px) / 3;
         for p[j] in 3: Panel {
             property <int> i: Theme.rtl ? 2 - j : j;
+            property <length> kw: Theme.arabic ? 96px : 64px;
             x: px + j * (gw + 16px);
             y: 172px;
             width: gw;
@@ -346,10 +347,10 @@ export component DeviceDetail inherits Rectangle {
                 width: parent.width - 32px;
                 spacing: 6px;
                 alignment: LayoutAlignment.start;
-                if i == 0: KV { key: @tr("Version"); value: device.android; }
-                if i == 0: KV { key: @tr("Image"); value: device.image; }
-                if i == 0: KV { key: @tr("Profile"); value: device.profile; }
-                if i == 0: KV { key: @tr("Serial"); value: device.serial; mono: true; }
+                if i == 0: KV { key: @tr("Version"); value: device.android; key-width: kw; }
+                if i == 0: KV { key: @tr("Image"); value: device.image; key-width: kw; }
+                if i == 0: KV { key: @tr("Profile"); value: device.profile; key-width: kw; }
+                if i == 0: KV { key: @tr("Serial"); value: device.serial; mono: true; key-width: kw; }
                 if i == 1: KV { key: @tr("RAM"); value: device.ram; mono: true; }
                 if i == 1: KV { key: @tr("CPU"); value: device.cpus; mono: true; }
                 if i == 1: KV { key: @tr("Screen"); value: device.screen; mono: true; }

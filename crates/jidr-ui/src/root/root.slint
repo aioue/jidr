@@ -578,6 +578,9 @@ component ModeCard inherits Rectangle {
     in property <bool> focused;
     callback clicked();
     property <length> pad: compact ? 10px : 14px;
+    min-height: compact ? 40px
+        : note != "" ? note-t.y + note-t.height + 6px
+        : body-t.y + body-t.height + pad;
     border-radius: Theme.radius-lg;
     border-width: on ? 1px : 1px;
     border-color: on ? Theme.accent-fill
@@ -645,38 +648,37 @@ component ModeCard inherits Rectangle {
         y: pad;
         text: @tr("Beta");
     }
-    if !compact: T {
+    body-t := T {
+        visible: !compact;
         x: pad;
         y: pad + 24px;
         width: parent.width - 2 * pad;
-        height: 34px;
+        height: max(34px, self.preferred-height);
         text: root.body;
         font-size: 12px;
         color: disabled ? Theme.text-disabled
             : featured && !on ? Theme.status-root-soft-on-container
             : Theme.text-secondary;
         wrap: word-wrap;
-        overflow: clip;
         vertical-alignment: top;
     }
     if !compact && note != "": Rectangle {
         x: pad;
-        y: pad + 61px;
+        y: body-t.y + body-t.height + 3px;
         width: parent.width - 2 * pad;
         height: 1px;
         background: Theme.border-subtle;
     }
-    if !compact && note != "": T {
+    note-t := T {
+        visible: !compact && note != "";
         x: pad;
-        y: pad + 66px;
+        y: body-t.y + body-t.height + 8px;
         width: parent.width - 2 * pad;
-        // Up to three lines in the 134 px Play Store card.
-        height: parent.height - pad - 66px - 6px;
+        height: self.preferred-height;
         text: root.note;
         font-size: 11px;
         color: Theme.text-tertiary;
         wrap: word-wrap;
-        overflow: clip;
         vertical-alignment: top;
     }
     touch := TouchArea {
@@ -698,7 +700,7 @@ export component RootModeSelector inherits Rectangle {
     in property <bool> compact: false;
     in property <bool> long-copy: true;
     callback changed(RootChoice);
-    height: compact ? 40px : (play-store ? 120px : 96px);
+    height: compact ? 40px : max(play-store ? 134px : 96px, cards.preferred-height);
     accessible-role: list;
     accessible-label: @tr("Root mode");
     property <length> w: (self.width - 20px) / 3;
@@ -730,28 +732,29 @@ export component RootModeSelector inherits Rectangle {
             reject
         }
     }
-    for slot[j] in 3: ModeCard {
-        property <int> i: Theme.rtl ? 2 - j : j;
-        x: j * (w + 10px);
-        width: w;
-        height: parent.height;
-        compact: root.compact;
-        focused: keys.has-focus && i == root.index;
-        icon: i == 0 ? Icons.minus : i == 1 ? Icons.terminal : Icons.key-round;
-        title: i == 0 ? @tr("None") : i == 1 ? (root.long-copy ? @tr("Shell root (adb)") : @tr("Shell root")) : @tr("Full root");
-        body: i == 0 ? (root.long-copy ? @tr("A stock device. Test apps as users see them.") : @tr("A stock device."))
-            : i == 1 ? (root.long-copy ? @tr("adb root works. Nothing on the system changes.") : @tr("adb root works. Nothing changes."))
-            : (root.long-copy ? @tr("Installs and verifies Magisk {}. Reboots once (about 40 s).", root.magisk-version) : @tr("Magisk, verified. One reboot."));
-        note: i == 1 && !root.shell-allowed ? @tr("Play Store images don't allow adb root.")
-            : i == 2 && root.play-store ? @tr("Rooted emulators can't pass Play Integrity. Apps that check it will refuse to run.")
-            : "";
-        on: i == root.index;
-        featured: i == 2;
-        disabled: i == 1 && !root.shell-allowed;
-        beta: i == 2 && root.play-store;
-        clicked => {
-            keys.focus();
-            root.pick(i);
+    cards := HorizontalLayout {
+        spacing: 10px;
+        for slot[j] in 3: ModeCard {
+            property <int> i: Theme.rtl ? 2 - j : j;
+            width: w;
+            compact: root.compact;
+            focused: keys.has-focus && i == root.index;
+            icon: i == 0 ? Icons.minus : i == 1 ? Icons.terminal : Icons.key-round;
+            title: i == 0 ? @tr("None") : i == 1 ? (root.long-copy ? @tr("Shell root (adb)") : @tr("Shell root")) : @tr("Full root");
+            body: i == 0 ? (root.long-copy ? @tr("A stock device. Test apps as users see them.") : @tr("A stock device."))
+                : i == 1 ? (root.long-copy ? @tr("adb root works. Nothing on the system changes.") : @tr("adb root works. Nothing changes."))
+                : (root.long-copy ? @tr("Installs and verifies Magisk {}. Reboots once (about 40 s).", root.magisk-version) : @tr("Magisk, verified. One reboot."));
+            note: i == 1 && !root.shell-allowed ? @tr("Play Store images don't allow adb root.")
+                : i == 2 && root.play-store ? @tr("Rooted emulators can't pass Play Integrity. Apps that check it will refuse to run.")
+                : "";
+            on: i == root.index;
+            featured: i == 2;
+            disabled: i == 1 && !root.shell-allowed;
+            beta: i == 2 && root.play-store;
+            clicked => {
+                keys.focus();
+                root.pick(i);
+            }
         }
     }
 }

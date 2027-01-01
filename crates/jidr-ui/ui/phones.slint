@@ -259,6 +259,7 @@ export component PhoneDetail inherits Rectangle {
         property <length> gw: (cw - 32px) / 3;
         for p[j] in phone.ready ? 3 : 0: Panel {
             property <int> i: Theme.rtl ? 2 - j : j;
+            property <length> kw: Theme.arabic ? 96px : 80px;
             x: px + j * (gw + 16px);
             y: 172px;
             width: gw;
@@ -275,16 +276,16 @@ export component PhoneDetail inherits Rectangle {
                 width: parent.width - 32px;
                 spacing: 6px;
                 alignment: LayoutAlignment.start;
-                if i == 0: KV { key: @tr("Version"); value: phone.android; key-width: 80px; }
-                if i == 0: KV { key: @tr("ABI"); value: phone.abi; mono: true; key-width: 80px; }
-                if i == 0: KV { key: @tr("Serial"); value: phone.serial; mono: true; key-width: 80px; }
-                if i == 1: KV { key: @tr("Maker"); value: phone.manufacturer; key-width: 80px; }
-                if i == 1: KV { key: @tr("Model"); value: phone.model; key-width: 80px; }
-                if i == 1: KV { key: @tr("Screen"); value: phone.screen; mono: true; key-width: 80px; }
-                if i == 1: KV { key: @tr("Battery"); value: phone.battery; key-width: 80px; }
-                if i == 2: KV { key: @tr("Via"); value: phone.via; key-width: 80px; }
-                if i == 2: KV { key: @tr("State"); value: phone.state; key-width: 80px; }
-                if i == 2: KV { key: @tr("Root"); value: @tr("Not available"); key-width: 80px; }
+                if i == 0: KV { key: @tr("Version"); value: phone.android; key-width: kw; }
+                if i == 0: KV { key: @tr("ABI"); value: phone.abi; mono: true; key-width: kw; }
+                if i == 0: KV { key: @tr("Serial"); value: phone.serial; mono: true; key-width: kw; }
+                if i == 1: KV { key: @tr("Maker"); value: phone.manufacturer; key-width: kw; }
+                if i == 1: KV { key: @tr("Model"); value: phone.model; key-width: kw; }
+                if i == 1: KV { key: @tr("Screen"); value: phone.screen; mono: true; key-width: kw; }
+                if i == 1: KV { key: @tr("Battery"); value: phone.battery; key-width: kw; }
+                if i == 2: KV { key: @tr("Via"); value: phone.via; key-width: kw; }
+                if i == 2: KV { key: @tr("State"); value: phone.state; key-width: kw; }
+                if i == 2: KV { key: @tr("Root"); value: @tr("Not available"); key-width: kw; }
             }
         }
 

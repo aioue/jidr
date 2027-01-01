@@ -26,8 +26,6 @@ export component DeviceSheet inherits Sheet {
     /// The Lean preset (D42).
     callback lean(DeviceForm) -> DeviceForm;
     property <bool> ps: form.edit ? form.play-store : (form.image >= 0 && form.image < images.length && images[form.image].play-store);
-    // Root cards: three lines of note on Play Store images.
-    property <length> cards-h: ps ? 134px : 96px;
     // Edit has no image list: the root mode follows name and profile.
     property <length> root-y: form.edit ? 69px : 300px;
     title: form.edit ? @tr("Edit {}", device-name) : @tr("New device");
@@ -106,12 +104,11 @@ export component DeviceSheet inherits Sheet {
         height: 16px;
         text: @tr("Root mode");
     }
-    RootModeSelector {
+    cards := RootModeSelector {
         layer: root.layer;
         x: 20px;
         y: root-y + 21px;
         width: cw;
-        height: root.cards-h;
         selected: root.form.root;
         shell-allowed: !root.ps;
         play-store: root.ps;
@@ -120,7 +117,7 @@ export component DeviceSheet inherits Sheet {
     }
 
     // Hardware.
-    property <length> hw-y: root-y + 21px + cards-h + 18px;
+    property <length> hw-y: root-y + 21px + cards.height + 18px;
     Field {
         x: colx(0, third, 14px);
         y: hw-y;

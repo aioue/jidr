@@ -160,7 +160,7 @@ export component SetupWindow inherits Window {
         background: Theme.surface-chrome;
         TrafficLights {
             drawn: root.draw-lights;
-            x: Theme.rtl ? parent.width - 14px - self.width : 14px;
+            x: 14px;
         }
         T {
             text: @tr("Set up Jidr");
@@ -423,25 +423,24 @@ export component SetupWindow inherits Window {
         height: 16px;
         text: @tr("Root mode");
     }
-    if root.step == 4: RootModeSelector {
+    if root.step == 4: VerticalLayout {
         x: bx;
         y: by + 223px;
         width: bw;
-        long-copy: false;
-        selected: root.form.root;
-        shell-allowed: !root.image-play-store;
-        play-store: root.image-play-store;
-        // Three lines of note on Play Store images.
-        height: root.image-play-store ? 134px : 96px;
-        changed(c) => { root.form.root = c; }
-    }
-    if root.step == 4 && root.error != "": T {
-        x: bx;
-        y: by + (root.image-play-store ? 368px : 330px);
-        width: bw;
-        height: 18px;
-        text: root.error;
-        color: Theme.negative;
+        spacing: 11px;
+        alignment: start;
+        RootModeSelector {
+            long-copy: false;
+            selected: root.form.root;
+            shell-allowed: !root.image-play-store;
+            play-store: root.image-play-store;
+            changed(c) => { root.form.root = c; }
+        }
+        if root.error != "": T {
+            height: 18px;
+            text: root.error;
+            color: Theme.negative;
+        }
     }
 
     // Footer (`.setup-f`).

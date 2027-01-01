@@ -110,7 +110,7 @@ export component TitleBar inherits Rectangle {
     }
     lights := TrafficLights {
         drawn: root.draw-lights;
-        x: Theme.rtl ? parent.width - 14px - self.width : 14px;
+        x: 14px;
         y: (parent.height - self.height) / 2;
     }
     // Tabs sit on the bottom edge.
@@ -118,7 +118,7 @@ export component TitleBar inherits Rectangle {
         // Room for the traffic lights on macOS, a margin elsewhere.
         property <length> lead: Platform.mac ? lights.width + 34px : 14px;
         x: Theme.rtl ? tools.x + tools.width + 10px : self.lead;
-        width: parent.width - self.lead - 20px - tools.width;
+        width: Theme.rtl ? parent.width - self.x - 14px : parent.width - self.lead - 20px - tools.width;
         y: parent.height - 33px;
         height: 33px;
         spacing: 4px;
@@ -137,7 +137,7 @@ export component TitleBar inherits Rectangle {
         }
     }
     tools := HorizontalLayout {
-        x: Theme.rtl ? 10px : parent.width - 10px - self.width;
+        x: !Theme.rtl ? parent.width - 10px - self.width : Platform.mac ? lights.x + lights.width + 10px : 10px;
         width: self.preferred-width;
         y: (parent.height - 32px) / 2;
         height: 32px;
@@ -234,7 +234,7 @@ export component BudgetMeter inherits Rectangle {
     property <Tone> tone: budget.level == BudgetLevel.full ? Tone.negative
         : budget.level == BudgetLevel.near ? Tone.warning
         : Tone.positive;
-    height: 82px;
+    height: max(82px, note.y + note.height + 6px);
     border-radius: Theme.radius-lg;
     background: Theme.surface-raised;
     border-width: 1px;
@@ -262,11 +262,11 @@ export component BudgetMeter inherits Rectangle {
         value: root.budget.fraction;
         fill: Tones.on(root.tone);
     }
-    T {
+    note := T {
         x: 12px;
         y: 44px;
         width: parent.width - 24px;
-        height: 32px;
+        height: max(32px, self.preferred-height);
         wrap: word-wrap;
         overflow: clip;
         vertical-alignment: top;
@@ -286,7 +286,7 @@ export component JobRow inherits Rectangle {
         : job.tone == JobTone.done ? Tone.positive
         : job.tone == JobTone.failed ? Tone.negative
         : Tone.neutral;
-    height: 64px;
+    height: stacked ? 80px : 64px;
     border-radius: Theme.radius-lg;
     background: Theme.surface-raised;
     border-width: 1px;
@@ -309,6 +309,8 @@ export component JobRow inherits Rectangle {
     }
     property <length> text-x: Theme.rtl ? (job.cancellable ? 40px : 12px) : 50px;
     property <length> text-w: root.width - 62px - (job.cancellable ? 28px : 0px);
+    /// The time left goes under the size when both don't fit on one line.
+    property <bool> stacked: job.eta != "" && detail.preferred-width + 8px + eta.preferred-width > text-w;
     T {
         x: text-x;
         y: 11px;
@@ -325,7 +327,7 @@ export component JobRow inherits Rectangle {
         value: job.progress;
         visible: job.tone == JobTone.running;
     }
-    T {
+    detail := T {
         x: text-x;
         y: 39px;
         width: text-w;
@@ -335,15 +337,15 @@ export component JobRow inherits Rectangle {
         mono: true;
         color: Theme.text-secondary;
     }
-    T {
+    eta := T {
         x: text-x;
-        y: 39px;
+        y: stacked ? 55px : 39px;
         width: text-w;
         height: 14px;
         text: job.eta;
         role: Role.caption;
         color: Theme.text-tertiary;
-        horizontal-alignment: Theme.rtl ? TextHorizontalAlignment.left : TextHorizontalAlignment.right;
+        horizontal-alignment: Theme.rtl == stacked ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
     }
     if job.cancellable: Button {
         x: Theme.rtl ? 8px : parent.width - 8px - self.width;

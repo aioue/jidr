@@ -286,7 +286,7 @@ fn generate_theme(tokens_path: &Path, bundle_css: &Path) -> Res<String> {
                 .trim_matches('"');
             writeln!(
                 s,
-                "    out property <string> font-ui: arabic ? \"{ar}\" : \"{first}\";"
+                "    out property <string> font-ui: arabic ? \"{ar}\" : \"{first}\";\n    out property <string> font-latin: \"{first}\";"
             )?;
         } else {
             writeln!(s, "    out property <string> font-{key}: \"{first}\";")?;
