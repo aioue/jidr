@@ -66,4 +66,10 @@ export const pages = [
     source: "docs/control-protocol.md",
     except: ["Changelog"],
   },
+  {
+    slug: "code-signing",
+    title: "Code signing policy",
+    description: "What Jidr signs on Windows, macOS and Linux, who approves a release, and what the app connects to.",
+    source: "docs/code-signing.md",
+  },
 ];

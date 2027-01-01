@@ -138,6 +138,7 @@ const en = {
     brew: "Or with Homebrew",
     winget: "Or with winget, on Windows",
     all: "What's new in each release",
+    signing: "Code signing policy (SignPath Foundation)",
   },
   copy: { label: "Copy", done: "Copied" },
   docs: {
@@ -314,6 +315,7 @@ const ar: Strings = {
     brew: "أو عبر Homebrew",
     winget: "أو عبر winget على ويندوز",
     all: "الجديد في كل إصدار",
+    signing: "سياسة توقيع الملفات (SignPath Foundation)",
   },
   copy: { label: "نسخ", done: "نُسخ" },
   docs: {
