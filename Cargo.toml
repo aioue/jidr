@@ -57,7 +57,7 @@ jidr-testkit = { path = "crates/jidr-testkit" }
 jidr-ui = { path = "crates/jidr-ui" }
 
 # Runtime + serialization
-tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "fs", "sync", "time", "signal", "io-std"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "fs", "sync", "time", "signal", "io-std"] }
 tokio-stream = "0.1.19"
 futures = "0.3.34"
 async-trait = "0.1"
