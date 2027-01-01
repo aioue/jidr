@@ -66,9 +66,18 @@ fn secs(v: &Value) -> f64 {
 /// Makes the guest play a sound: an incoming call rings. Stock images have
 /// no ringtone set (telecom logs `isRingtonePresent=false` and stays
 /// silent), so one of the image's own sounds becomes the ringtone first.
+/// A new device lists them only when its first media scan is done, which can
+/// be half a minute after the boot; if none turn up, the call stays silent.
 async fn ring(env: &common::Env) {
-    let rows =
-        env.shell("content query --uri content://media/internal/audio/media --projection _id");
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+    let rows = loop {
+        let rows =
+            env.shell("content query --uri content://media/internal/audio/media --projection _id");
+        if rows.contains("_id=") || std::time::Instant::now() > deadline {
+            break rows;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
     if let Some(id) = rows
         .split("_id=")
         .nth(1)
