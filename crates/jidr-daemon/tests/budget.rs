@@ -98,6 +98,79 @@ async fn budget_lean_profile_launch_options() {
     h.stop().await;
 }
 
+/// Regression: the emulator gave every Android 17 phone 4 GB, so a lean one
+/// wasn't lean. It gets 3 GB and `-lowram`, and so does any RAM under 4 GB the
+/// user picks; a default phone and older images launch as before.
+#[tokio::test]
+async fn android_17_devices_keep_the_ram_they_are_given() {
+    let h = Harness::start().await;
+    let image = jidr_core::ImageRef {
+        minor: Some(0),
+        ..jidr_core::ImageRef::new(37, "google_apis", jidr_sdk::host::host_abi())
+    };
+    let dir = h.tmp.path().join("studio").join(image.sysdir());
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["source.properties", "system.img", "ramdisk.img"] {
+        std::fs::write(dir.join(f), b"x").unwrap();
+    }
+    let mut c = h.client().await;
+    let mut ram_and_args = async |params: serde_json::Value| {
+        let d = c.ok("device.create", params).await;
+        let details = c.ok("device.details", json!({ "device": d["id"] })).await;
+        (
+            details["config"]["hw.ramSize"].as_str().unwrap().to_owned(),
+            d["launch"]["extra_args"].clone(),
+        )
+    };
+    let lowram = json!(["-lowram"]);
+    let none = serde_json::Value::Null;
+    for (name, image, extra, want) in [
+        (
+            "Lean 17",
+            "37",
+            json!({ "profile": "agent-lean" }),
+            ("3072", &lowram),
+        ),
+        (
+            "Lean 15",
+            "35",
+            json!({ "profile": "agent-lean" }),
+            ("2048", &none),
+        ),
+        ("Phone 17", "37", json!({}), ("4096", &none)),
+        (
+            "Picked 17",
+            "37",
+            json!({ "ram_mb": 2048 }),
+            ("2048", &lowram),
+        ),
+    ] {
+        let mut p = json!({ "name": name, "image": image });
+        p.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (ram, args) = ram_and_args(p).await;
+        assert_eq!((ram.as_str(), &args), want, "{name}");
+    }
+
+    // An edit of the RAM follows; any other edit leaves the launch as it was,
+    // since a saved snapshot needs the RAM it was taken with.
+    let mut edit = async |params| c.ok("device.edit", params).await["launch"]["extra_args"].clone();
+    assert_eq!(
+        edit(json!({ "device": "Phone 17", "ram_mb": 3072 })).await,
+        lowram
+    );
+    assert_eq!(
+        edit(json!({ "device": "Phone 17", "cpus": 2 })).await,
+        lowram
+    );
+    assert_eq!(
+        edit(json!({ "device": "Phone 17", "ram_mb": 4096 })).await,
+        none
+    );
+    h.stop().await;
+}
+
 /// The measured footprint corrects the cost model: live while running, and
 /// the last run's peak afterwards.
 #[tokio::test]

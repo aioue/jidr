@@ -5,7 +5,7 @@ description: "Get an Android emulator of your own with Jidr instead of using the
 
 # Devices of your own
 
-Many devices can share one machine (D42), but RAM is the limit: a default phone costs about 7.6 GB of host memory, a lean one about 4 GB. Use a device that is yours, never one the user is working on. Don't attach to `emulator-5554` or any serial you didn't get from the commands below, and don't stop, hibernate or delete the user's devices.
+Many devices can share one machine (D42), but RAM is the limit: a default phone costs about 4 to 6 GB of host memory, a lean one about 2.5 to 4 GB. Use a device that is yours, never one the user is working on. Don't attach to `emulator-5554` or any serial you didn't get from the commands below, and don't stop, hibernate or delete the user's devices.
 
 ## Throwaway: lease a clone of a base
 
