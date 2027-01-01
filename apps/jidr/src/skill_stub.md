@@ -8,7 +8,7 @@ description: "Runs and drives Android emulators with the `jidr` CLI: create, sta
 This file only points to the guide. Before any other `jidr` command, print the guide that matches the installed version, and follow it:
 
 ```bash
-jidr skill get jidr
+jidr skill
 ```
 
 It covers the basics and says which guide to print next: testing an app, devices for agents, root and HTTPS, iOS simulators, USB phones, remote hosts.

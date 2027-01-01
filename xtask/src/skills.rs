@@ -6,7 +6,7 @@
 //! against the real CLI, and every `jidr call <method>` must name a command in
 //! the protocol reference, so a renamed subcommand, flag or method fails CI.
 //! So must those in its `references/`, and in the `SKILL.md` that
-//! `jidr skill install` writes.
+//! `jidr skill --out` writes.
 
 use std::collections::BTreeSet;
 

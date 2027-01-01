@@ -308,12 +308,18 @@ pub enum Cmd {
         /// Only commands with all these words in their id, description or params.
         words: Vec<String>,
     },
-    /// What an AI agent needs to know to use this version of Jidr:
-    /// `jidr skill get jidr`. `jidr skill install` tells the agents on this
-    /// machine about it.
+    /// Print what an AI agent needs to know to use this version of Jidr, or
+    /// one of its further guides. With `--out`, write a skill that tells an
+    /// agent to read it here: `jidr skill --out .claude/skills` for Claude Code
+    /// in this project, `.agents/skills` for Codex and Cursor, and the same
+    /// folders in your home folder for every project.
     Skill {
-        #[command(subcommand)]
-        cmd: Option<SkillCmd>,
+        /// A further guide, instead of the basics.
+        guide: Option<Guide>,
+        /// Write a short skill to <DIR>/jidr/SKILL.md instead of printing. It
+        /// stays right after an upgrade.
+        #[arg(long, value_name = "DIR", conflicts_with = "guide")]
+        out: Option<PathBuf>,
     },
     /// Call any protocol command directly: `jidr call device.list` or
     /// `jidr call device.start '{"device":"Phone"}'`.
@@ -517,23 +523,22 @@ pub struct Selection {
     pub all: bool,
 }
 
-#[derive(Debug, Subcommand)]
-pub enum SkillCmd {
-    /// The skills there are (the default).
-    List,
-    /// Print a skill.
-    Get {
-        #[arg(default_value = "jidr")]
-        name: String,
-        /// One of its further files, such as references/ios.md.
-        file: Option<String>,
-    },
-    /// Add one short skill to ~/.agents/skills (Codex, Cursor and others) and,
-    /// if Claude Code is used here, its own skills folder. It sends the agent
-    /// to `jidr skill get`. Leaves other skills alone.
-    Install,
-    /// Remove what `skill install` added.
-    Remove,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Guide {
+    /// Install an app and check a screen or flow.
+    AppTesting,
+    /// Devices of an agent's own, and several at once.
+    AgentDevices,
+    /// Root, Magisk, an app's HTTPS traffic.
+    Root,
+    /// iOS simulators.
+    Ios,
+    /// Phones on USB.
+    Phones,
+    /// Devices on another machine.
+    Remote,
+    /// Installing Jidr.
+    Setup,
 }
 
 #[derive(Debug, Subcommand)]

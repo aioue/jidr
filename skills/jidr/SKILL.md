@@ -49,7 +49,7 @@ jidr logcat Phone -n 200 --filter ActivityManager:I
 jidr logcat Phone --clear
 ```
 
-`jidr screenshot` takes `-o <file.png>`; without it the PNG goes to the user's Pictures/Jidr folder. `jidr input swipe Phone 540 1600 540 600` scrolls; `jidr skill get jidr-app-testing` has the loop.
+`jidr screenshot` takes `-o <file.png>`; without it the PNG goes to the user's Pictures/Jidr folder. `jidr input swipe Phone 540 1600 540 600` scrolls; `jidr skill app-testing` has the loop.
 
 To keep a folder on the Mac copied to a running device while you edit it (web assets, fixtures), use `jidr sync start Phone <folder> [device-folder]` (default `/sdcard/Download/<folder name>`); it waits for the first copy, then mirrors each change, deletions included, until `jidr sync stop <id>` or the device stops. It skips `.git`, `node_modules` and `.DS_Store` and refuses folders with more than 10000 files. `jidr sync list` shows what's syncing. Sync only folders the user named.
 
@@ -69,17 +69,17 @@ jidr device delete Phone --yes               # only a device you created
 
 Read one of these before you start, when the task needs it:
 
-- `jidr skill get jidr-app-testing`: install an app, or run a Flutter or React Native one, and check a screen or flow.
-- `jidr skill get jidr-agent-devices`: a device of your own instead of the user's, several at once, or a start that failed with exit 9 (not enough RAM).
-- `jidr skill get jidr-root`: root, Magisk and its modules, an app's HTTPS traffic through a proxy, packet loss, the Android ID.
-- [references/ios.md](references/ios.md) (`jidr skill get jidr references/ios.md`): an iOS simulator of your own, on a Mac with Xcode.
-- [references/phones.md](references/phones.md) (`jidr skill get jidr references/phones.md`): a phone plugged in over USB. It is the user's own: use it only when they ask.
-- [references/remote.md](references/remote.md) (`jidr skill get jidr references/remote.md`): devices on another Mac or Linux machine, `--host` and `host/device`.
-- [references/install.md](references/install.md) (`jidr skill get jidr references/install.md`): installing Jidr, mostly on Windows.
+- `jidr skill app-testing`: install an app, or run a Flutter or React Native one, and check a screen or flow.
+- `jidr skill agent-devices`: a device of your own instead of the user's, several at once, or a start that failed with exit 9 (not enough RAM).
+- `jidr skill root`: root, Magisk and its modules, an app's HTTPS traffic through a proxy, packet loss, the Android ID.
+- [references/ios.md](references/ios.md) (`jidr skill ios`): an iOS simulator of your own, on a Mac with Xcode.
+- [references/phones.md](references/phones.md) (`jidr skill phones`): a phone plugged in over USB. It is the user's own: use it only when they ask.
+- [references/remote.md](references/remote.md) (`jidr skill remote`): devices on another Mac or Linux machine, `--host` and `host/device`.
+- [references/install.md](references/install.md) (`jidr skill setup`): installing Jidr, mostly on Windows.
 
 ## MCP instead of the CLI
 
-If the Jidr MCP server is connected (Claude Code: `claude mcp add jidr -- jidr mcp`), its tools do the same: `command_run` runs any protocol command (`device.create`, `device.start`…), and `screenshot`, `tap`, `swipe`, `type_text`, `press_key`, `ui_dump` and `logcat_tail` drive a device directly (or a USB phone, by its serial, or an iOS simulator, by its UDID). `simulator_lease` and `simulator_release` get and give back an iOS simulator of your own. `screenshot` returns the image itself, so you don't need to read a file. Plain `jidr mcp` also serves every saved host: name a device there `host/device` (`hosts_list` lists the hosts), use the `device_ref` that `pool_get` and `simulator_lease` return, and see `jidr skill get jidr-agent-devices` for `host: "any"`, which leases on whichever host has room. For a device on a host (and with `jidr mcp --host`), the file paths you give (an apk to install, a screenshot to save) are local paths on this machine: the files are moved to and from the host for you. Devices and simulators created through `command_run device.create` or `simulator.create` are agent-owned automatically.
+If the Jidr MCP server is connected (Claude Code: `claude mcp add jidr -- jidr mcp`), its tools do the same: `command_run` runs any protocol command (`device.create`, `device.start`…), and `screenshot`, `tap`, `swipe`, `type_text`, `press_key`, `ui_dump` and `logcat_tail` drive a device directly (or a USB phone, by its serial, or an iOS simulator, by its UDID). `simulator_lease` and `simulator_release` get and give back an iOS simulator of your own. `screenshot` returns the image itself, so you don't need to read a file. Plain `jidr mcp` also serves every saved host: name a device there `host/device` (`hosts_list` lists the hosts), use the `device_ref` that `pool_get` and `simulator_lease` return, and see `jidr skill agent-devices` for `host: "any"`, which leases on whichever host has room. For a device on a host (and with `jidr mcp --host`), the file paths you give (an apk to install, a screenshot to save) are local paths on this machine: the files are moved to and from the host for you. Devices and simulators created through `command_run device.create` or `simulator.create` are agent-owned automatically.
 
 ## Exit codes (with `--json`)
 

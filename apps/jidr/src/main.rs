@@ -28,7 +28,7 @@ use clap::Parser;
 use cli::{
     AudioCmd, BaseCmd, CacheCmd, CertCmd, Cli, ClientsCmd, Cmd, DaemonCmd, DeviceCmd, FingerCmd,
     GamepadCmd, GpsCmd, Hardware, ImageCmd, InputCmd, JobsCmd, ModuleCmd, NetworkCmd, PoolCmd,
-    ProfileCmd, ProxyCmd, RemoteCmd, RootCmd, SdkCmd, Selection, ServerCmd, SettingsCmd, SkillCmd,
+    ProfileCmd, ProxyCmd, RemoteCmd, RootCmd, SdkCmd, Selection, ServerCmd, SettingsCmd,
     SnapshotCmd, SyncCmd,
 };
 use jidr_client::{Client, SpawnOptions, pick};
@@ -1057,8 +1057,19 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
         out.ok(&v, |_| doctor::text(&report));
         return Ok(true);
     }
-    if let Cmd::Skill { cmd } = cmd {
-        skills(cmd.as_ref(), out)?;
+    if let Cmd::Skill { guide, out: folder } = cmd {
+        if let Some(folder) = folder {
+            let file = skill::write(folder)?;
+            out.ok(&json!({ "written": file }), |_| {
+                format!("Wrote {}", file.display())
+            });
+        } else {
+            let text = skill::text(*guide);
+            out.ok(
+                &json!({ "guide": guide.map(skill::name), "text": text }),
+                |_| text.to_owned(),
+            );
+        }
         return Ok(true);
     }
     if let Cmd::Uninstall { purge, yes } = cmd {
@@ -1073,7 +1084,8 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
         let server_service = remove_server_service(&home)?;
         let mut report = uninstall::run(paths, &home, *purge).await?;
         report.server_service = server_service;
-        report.skills = skill::remove(&skill_folders(&home));
+        let claude = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty());
+        report.skills = skill::remove(&skill::user_folders(&home, claude.map(PathBuf::from)));
         let v = serde_json::to_value(&report).unwrap_or(Value::Null);
         out.ok(&v, |_| {
             let mut lines = Vec::new();
@@ -1108,46 +1120,6 @@ async fn before_connect(paths: &JidrPaths, cmd: &Cmd, out: Out) -> JidrResult<bo
         return Ok(true);
     }
     Ok(false)
-}
-
-/// Where the agents on this machine read skills.
-fn skill_folders(home: &Path) -> Vec<PathBuf> {
-    let claude = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty());
-    skill::folders(home, claude.map(PathBuf::from))
-}
-
-/// `jidr skill …`: needs no daemon.
-fn skills(cmd: Option<&SkillCmd>, out: Out) -> JidrResult<()> {
-    match cmd {
-        None | Some(SkillCmd::List) => {
-            let list = skill::list();
-            out.ok(&json!(list), |_| skill::list_text(&list));
-        }
-        Some(SkillCmd::Get { name, file }) => {
-            let text = skill::get(name, file.as_deref())?;
-            out.ok(&json!({ "name": name, "file": file, "text": text }), |_| {
-                text.to_owned()
-            });
-        }
-        Some(SkillCmd::Install) => {
-            let report = skill::install(&skill_folders(&dirs_home()?))?;
-            out.ok(&json!(report), |_| skill::install_text(&report));
-        }
-        Some(SkillCmd::Remove) => {
-            let removed = skill::remove(&skill_folders(&dirs_home()?));
-            out.ok(&json!({ "removed": removed }), |_| {
-                if removed.is_empty() {
-                    return "No skills to remove.".into();
-                }
-                let lines: Vec<String> = removed
-                    .iter()
-                    .map(|d| format!("Removed {}", d.display()))
-                    .collect();
-                lines.join("\n")
-            });
-        }
-    }
-    Ok(())
 }
 
 /// `jidr uninstall`: runs `jidr server uninstall` when this machine has the

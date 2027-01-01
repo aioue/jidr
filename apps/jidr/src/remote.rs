@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use tokio::task::JoinSet;
 
-use crate::cli::{Cmd, DaemonCmd, DeviceCmd, RemoteCmd, ServerCmd, SkillCmd};
+use crate::cli::{Cmd, DaemonCmd, DeviceCmd, RemoteCmd, ServerCmd};
 use crate::output::{self, Out};
 
 /// How long one host gets to answer `device list --all-hosts`.
@@ -170,12 +170,7 @@ pub fn local_only(cmd: &Cmd, host: Option<&str>) -> JidrResult<()> {
     let name = match cmd {
         Cmd::Doctor => "doctor",
         Cmd::Uninstall { .. } => "uninstall",
-        Cmd::Skill {
-            cmd: Some(SkillCmd::Install),
-        } => "skill install",
-        Cmd::Skill {
-            cmd: Some(SkillCmd::Remove),
-        } => "skill remove",
+        Cmd::Skill { out: Some(_), .. } => "skill --out",
         Cmd::Server {
             cmd: ServerCmd::Install,
         } => "server install",
