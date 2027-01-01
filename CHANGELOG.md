@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.16.0](https://github.com/jidr-dev/jidr/compare/v0.15.0...v0.16.0) (2027-01-01)
+
+
+### Features
+
+* **client:** a short outline of the screen, and a search over the commands ([766ccd0](https://github.com/jidr-dev/jidr/commit/766ccd0ec8739a7ef0b585d0b49c11c89a35b542))
+* **cli:** install one skill that leads to the others ([c10eaaf](https://github.com/jidr-dev/jidr/commit/c10eaaff3b670961d594363b42157dd53a8ce024))
+* **cli:** jidr skill prints the agent skills, and tells agents about them ([076b321](https://github.com/jidr-dev/jidr/commit/076b321fab60ee93d2772860d7474e8116b263d6))
+* **cli:** jidr skill prints the guides and writes the skill where told ([32f4721](https://github.com/jidr-dev/jidr/commit/32f4721c4e18c0149d7d1eec1dcafb610d17b68e))
+* **cli:** short answers for agents and scripts ([3482cd2](https://github.com/jidr-dev/jidr/commit/3482cd2c03397b4c17601e53c4223186f7c882f3))
+* less memory, short answers for agents, jidr skill, and a faster CI ([28840ba](https://github.com/jidr-dev/jidr/commit/28840bac473b66497474d34bc4789d10b211f7e8))
+* **mcp:** answer once, briefly, and with what the next call needs ([f9dd026](https://github.com/jidr-dev/jidr/commit/f9dd0269fdb6d39a106a7f07bf2a042de98d0152))
+* **site:** light pages everywhere, a dark mode, and an updated Genymotion comparison ([d0ef726](https://github.com/jidr-dev/jidr/commit/d0ef7268b235de15302dd25fae0a32b7a251ccfb))
+
+
+### Bug Fixes
+
+* **adb:** retry a UI dump while the screen is still moving ([e56c475](https://github.com/jidr-dev/jidr/commit/e56c4753a8a1ae1c6900d29596ea5095e1302543))
+* **backend:** wait for Android's first-boot setup before a device counts as booted ([89e0d68](https://github.com/jidr-dev/jidr/commit/89e0d68b19cc5ba3483ceac907301f8bf4cb2d45))
+* **daemon:** count a phone's guest RAM once on macOS ([e250929](https://github.com/jidr-dev/jidr/commit/e2509297af5e31ea5544c4e10a55a9e430f69be9))
+* **daemon:** don't lose or roll back a device when the daemon restarts during its start ([9327690](https://github.com/jidr-dev/jidr/commit/932769090d0259022922a3c516cc11a52911b76a))
+* **daemon:** let an Android 17 phone keep less than 4 GB of RAM ([ca623c5](https://github.com/jidr-dev/jidr/commit/ca623c5f89f7c885c63205e41742bbc9cc8be118))
+* **deps:** update ab_glyph to match owned_ttf_parser ([d1fc2ae](https://github.com/jidr-dev/jidr/commit/d1fc2ae647a0edb5b99bdfdd2dfbb12a7e138854))
+* join 6 fixes from aioue, and update every crate ([b0e8468](https://github.com/jidr-dev/jidr/commit/b0e8468dd74054f0e79541021a65cb859bc36d79))
+* make widgets_core_commands reliable ([94c3ee7](https://github.com/jidr-dev/jidr/commit/94c3ee75dda81086ec9fb897f08f0f74bc5a0fbd))
+
 ## [0.15.0](https://github.com/jidr-dev/jidr/compare/v0.14.0...v0.15.0) (2026-12-30)
 
 
