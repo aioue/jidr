@@ -46,8 +46,8 @@ Tests named `*_emulator` run on a real emulator: on Linux KVM in CI (API 30, 33,
 | Device Link | Free | ❌ | Rejected (D37) |
 | Clipboard sharing | Free | 🚧 | `clipboard.get` / `clipboard.set` tested in `widgets_core_commands`; the two-way sharing toggle in the player (`crates/jidr-ui/src/player/session.rs`) isn't. Windows: the app comes in the MSI on releases, not yet hand-checked on a PC |
 | Drag-drop APK / files | Free | ✅ | `crates/jidr-ui/src/player/drop.rs:79` `drops_route_by_type_and_root`; manual check (a dropped APK installed and opened). Windows: the app comes in the MSI on releases, not yet hand-checked on a PC; `jidr install` and `jidr push` work |
-| Screenshot | Free | ✅ | `crates/jidr-widgets/tests/media_emulator.rs` `media_screenshot_and_five_minute_recording` |
-| Screen recording | Free | ✅ | `media_screenshot_and_five_minute_recording` (ffprobe: h264, 300 s, 9000 frames). Audio: ⏭️ [#28](https://github.com/jidr-dev/jidr/issues/28). Linux (D55): WebM from the emulator's own recorder, up to 180 s, in the same test (ffprobe: vp9, the 180 s cap, `.webm` paths only). Windows (D54): the same WebM recorder, not yet run there |
+| Screenshot | Free | ✅ | `crates/jidr-widgets/tests/media_emulator.rs` `media_screenshot_and_recording` |
+| Screen recording | Free | ✅ | `media_screenshot_and_recording` (ffprobe: h264, 30 s, 900 frames; 300 s and 9000 frames in `e2e-mac`). Audio: ⏭️ [#28](https://github.com/jidr-dev/jidr/issues/28). Linux (D55): WebM from the emulator's own recorder, up to 180 s, in the same test (ffprobe: vp9, the 180 s cap, `.webm` paths only). Windows (D54): the same WebM recorder, not yet run there |
 | Snapshot manager | — (Jidr only) | ✅ | `crates/jidr-widgets/tests/snapshot_emulator.rs` `snapshot_round_trip_and_cross_root_refusal` |
 | Shared folders | — (Jidr only) | ⏭️ | [#27](https://github.com/jidr-dev/jidr/issues/27) |
 | Multitouch via modifiers | Free | 🚧 | ⌥ pinch and ⇧⌥ pan: `crates/jidr-ui/src/player/input.rs` `gestures_add_a_second_finger` (unit test only). Windows: the app comes in the MSI on releases, not yet hand-checked on a PC |

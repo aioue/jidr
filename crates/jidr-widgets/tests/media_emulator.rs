@@ -1,7 +1,9 @@
-//! Phase 10a: a screenshot is a PNG of the screen, and a 5-minute
-//! recording passes ffprobe (h264, 300 ± 2 s, ≥ 30 × 300 × 0.9 frames).
+//! Phase 10a: a screenshot is a PNG of the screen, and a recording passes
+//! ffprobe (h264, its length ± 2 s, ≥ 30 × seconds × 0.9 frames): 30 seconds,
+//! or 5 minutes with `JIDR_TEST_LONG_RECORDING=1`, as `cargo xtask e2e-mac`
+//! sets before a release.
 //! #28: the emulator streams audio in the format the recorder asks for, and
-//! recordings carry an AAC track as long as the video (the 5-minute one is
+//! recordings carry an AAC track as long as the video (the long one is
 //! mostly silence, so it also checks the audio doesn't drift).
 #![cfg(feature = "emulator")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -148,7 +150,7 @@ async fn shot_matches_screencap(env: &common::Env, what: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn media_screenshot_and_five_minute_recording() {
+async fn media_screenshot_and_recording() {
     let env = common::Env::boot("widgets10a").await;
 
     // Screenshot.
@@ -339,29 +341,40 @@ async fn media_screenshot_and_five_minute_recording() {
     assert_eq!(a["streams"], json!([]), "{a}");
 
     // Recording at a constant 30 fps (the last frame repeats while the screen is still).
+    // The full five minutes are for the release gate: they were a fifth of a
+    // local run of all emulator tests.
+    let seconds = if std::env::var_os("JIDR_TEST_LONG_RECORDING").is_some() {
+        300
+    } else {
+        30
+    };
+    let least_frames = seconds * 30 * 9 / 10;
     let mp4 = env.tmp.path().join("rec.mp4");
     let started = std::time::Instant::now();
     let rec = env
         .run(
             "media.record",
-            json!({ "path": mp4, "max_seconds": 300, "fps": 30 }),
+            json!({ "path": mp4, "max_seconds": seconds, "fps": 30 }),
         )
         .await;
     println!(
         "recorded in {:.1} s: {rec}",
         started.elapsed().as_secs_f64()
     );
-    assert!(rec["frames"].as_i64().unwrap() >= 8100, "{rec}");
+    assert!(rec["frames"].as_u64().unwrap() >= least_frames, "{rec}");
     assert_eq!(rec["audio"], true, "{rec}");
 
     let v = probe(&mp4, "v");
     let stream = &v["streams"][0];
     assert_eq!(stream["codec_name"], "h264");
     let duration: f64 = v["format"]["duration"].as_str().unwrap().parse().unwrap();
-    assert!((298.0..=302.0).contains(&duration), "duration {duration}");
+    assert!(
+        (duration - seconds as f64).abs() <= 2.0,
+        "duration {duration}"
+    );
     let frames: u64 = stream["nb_read_frames"].as_str().unwrap().parse().unwrap();
-    assert!(frames >= 8100, "frames {frames}");
-    // Five minutes of mostly silence: the audio still ends with the video.
+    assert!(frames >= least_frames, "frames {frames}");
+    // Mostly silence: the audio still ends with the video.
     let a = probe(&mp4, "a");
     let audio_s = secs(&a["streams"][0]["duration"]);
     assert!(

@@ -164,7 +164,10 @@ fn e2e_mac() -> Result<()> {
             "emulator",
             "--no-tests=pass",
         ],
-        &[(FAKE_TOOL_ENV, &fake_tool)],
+        &[
+            (FAKE_TOOL_ENV, &fake_tool),
+            ("JIDR_TEST_LONG_RECORDING", Path::new("1")),
+        ],
     )?;
     for script in [
         "scripts/e2e-cli.sh",
