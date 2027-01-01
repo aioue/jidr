@@ -375,6 +375,8 @@ jidr audio inject Phone capture.pcm --rate 16000      # headerless 16-bit little
 
 Jidr streams the file over the emulator's gRPC `injectAudio`. WAV files can be 8- or 16-bit PCM (sent as they are), or 24/32-bit PCM or 32/64-bit float (converted to 16-bit), mono or stereo, at 8–48 kHz. Other files, other rates and more channels exit 2; convert them first, e.g. `afconvert -f WAVE -d LEI16@44100 in.m4a out.wav`. The audio plays as the device reads its microphone: start the app's recording before or after, and if nothing records, playback waits (the progress stops) until something does or you stop it. `--loop` repeats until `audio stop`; `jobs cancel` also ends it. One file plays at a time per device; a second `audio inject` exits 4. The Mac's own microphone isn't routed to the device (yet).
 
+With an Android 37 image, Android Emulator 37.2.13 crashes if `audio inject` runs while no app is recording, and the device stops. Update the emulator (37.3.10 waits as described above), or start the recording first.
+
 ## Game controller
 
 Play a game on the device with a controller connected to this computer (USB or Bluetooth: Xbox, PlayStation, Switch Pro and others macOS sees):
