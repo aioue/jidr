@@ -104,8 +104,12 @@ jobs:
               - '!crates/jidr-mcp/**'
               - '!crates/jidr-ui/**'
       - name: Pick the emulator tests
+        # A pull request runs them on the oldest and the newest Android; main
+        # and the release pull requests run them on every version. Label a pull
+        # request `all-android` to do the same there (then push or re-run).
         id: emulator
         env:
+          ALL_APIS: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please') || contains(github.event.pull_request.labels.*.name, 'all-android') }}
           APPS_ONLY: ${{ github.event_name == 'pull_request' && steps.filter.outputs.shared == 'false' }}
         run: scripts/ci-emulator-matrix.sh | tee -a "$GITHUB_OUTPUT"
       # A separate step because `every` (above) needs a file to match all of a
@@ -656,10 +660,12 @@ jobs:
     # per API level. The emulator job is sharded (its checks carry a shard
     # suffix), so these report the result of all of its shards under the
     # required names. A matrix job's result covers every shard and API, so a
-    # failure anywhere fails all of them. Skipped emulator tests pass only for
-    # docs-only changes. The tests are also skipped when `changes`, `lint`,
-    # `check` or the build fails, so the gate looks at `changes` too and passes
-    # a skip only when that says no code changed.
+    # failure anywhere fails all of them. On a pull request API 33 and 35 repeat
+    # the result of 30 and 37.0, because those two run on main only (see
+    # `changes`). Skipped emulator tests pass only for docs-only changes. The
+    # tests are also skipped when `changes`, `lint`, `check` or the build fails,
+    # so the gate looks at `changes` too and passes a skip only when that says
+    # no code changed.
     name: emulator tests (Linux KVM, API ${{ matrix.api }})
     needs: [changes, emulator-build, emulator]
     if: always()

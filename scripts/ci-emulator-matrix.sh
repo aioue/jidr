@@ -2,6 +2,9 @@
 # Picks the emulator tests a CI run does, and prints them as JSON for the
 # matrices in .github/workflows/ci.yml: apis=…, shards=…, windows_shards=….
 #
+#   ALL_APIS=true   every Android version; else the oldest and the newest. Each
+#                   version costs about 50 minutes of runner time, and GitHub
+#                   runs 20 jobs at once for the whole organization.
 #   APPS_ONLY=true  the change is only in crates nothing else depends on
 #                   (apps/, jidr-ui, jidr-mcp), so only their tests can tell a
 #                   difference. xtask's tests check that this stays true.
@@ -9,7 +12,8 @@ set -euo pipefail
 
 # Every emulator test boots its own device, so the tests are split over jobs
 # balanced by measured run times (8 to 10 minutes of tests each on API 37.0, the
-# slowest; January 2027). One line each: name | test binaries. `rest` gets every
+# slowest; January 2027). With two versions that is 12 jobs, which leaves room
+# for the Windows ones. One line each: name | test binaries. `rest` gets every
 # binary the others don't name, so a new one always runs; name it here when
 # `rest` gets slow.
 #
@@ -45,7 +49,11 @@ to_json() {
         filter: (.[1] | [splits("\\s+") | select(. != "") | "binary(~\(.))"] | join(" | ")) }]'
 }
 
-apis='["30","33","35","37.0"]'
+if [ "${ALL_APIS:-true}" = true ]; then
+  apis='["30","33","35","37.0"]'
+else
+  apis='["30","37.0"]'
+fi
 
 if [ "${APPS_ONLY:-false}" = true ]; then
   shards=$(to_json <<<"$APPS")

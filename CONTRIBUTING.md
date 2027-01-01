@@ -85,7 +85,7 @@ A fake that keeps real state (the root tests' adbd and Magisk, the helper's forw
 2. Write [conventional commits](https://www.conventionalcommits.org/): `feat(widgets): …`, `fix(root): …`, `docs: …`, `test: …`, `ci: …`. The type decides the next version and the release notes.
 3. Run `cargo xtask ci` and, if you touched a crate with emulator tests and have an image, its emulator tests.
 4. Update the docs your change affects.
-5. Open the pull request against `main`. CI runs fmt, clippy, tests and the licence check on Linux, clippy on macOS, and the emulator tests on Linux KVM (API 30, 33, 35 and 37.0). A change only in `apps/`, `jidr-ui` or `jidr-mcp` runs only their emulator tests. A non-required job also runs part of the emulator tests on a Windows runner (`windows-2025`, API 35 under WHPX, six shards); `docs/parity.md` lists what it leaves out. PRs that only touch docs, the site or Markdown skip the emulator jobs.
+5. Open the pull request against `main`. CI runs fmt, clippy, tests and the licence check on Linux, clippy on macOS, and the emulator tests on Linux KVM (API 30 and 37.0; `main` and release pull requests also run 33 and 35, and so does a pull request with the label `all-android`). A change only in `apps/`, `jidr-ui` or `jidr-mcp` runs only their emulator tests. A non-required job also runs part of the emulator tests on a Windows runner (`windows-2025`, API 35 under WHPX, six shards); `docs/parity.md` lists what it leaves out. PRs that only touch docs, the site or Markdown skip the emulator jobs.
 6. A maintainer review is required before merging.
 
 Emulator tests on shared CI runners can be slow. If one fails in code you didn't touch, say so in the PR; a maintainer can re-run it.
